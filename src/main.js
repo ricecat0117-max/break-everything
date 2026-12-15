@@ -685,7 +685,7 @@ function spawnDebris(x,y,z,color,force=7,kind='stone'){
  debris.push({p:new THREE.Vector3(x+.5,y+.5,z+.5),
   v:new THREE.Vector3(rand(-1,1),rand(.4,1.5),rand(-1,1)).normalize().multiplyScalar(rand(force*.4,force)),
   q:new THREE.Quaternion(),av:new THREE.Vector3(rand(-6,6),rand(-6,6),rand(-6,6)),
-  s:rand(.78,.96),color,life:rand(4,7),rest:RESTITUTION[kind]??.3,sleep:false});
+  s:rand(.26,.5),color,life:rand(4,7),rest:RESTITUTION[kind]??.3,sleep:false});
 }
 const P_MAX=1200,pPos=new Float32Array(P_MAX*3),pVel=[],pLife=new Float32Array(P_MAX);
 let pHead=0;
@@ -754,7 +754,9 @@ function movePlayer(dt){
  tryMove(player.pos.x+vx*dt,player.pos.z);
  tryMove(player.pos.x,player.pos.z+vz*dt);
  player.pos.y+=player.vel.y*dt;
- const g=groundHeightAt(player.pos.x,player.pos.z,prevY+.4);
+ let g=groundHeightAt(player.pos.x,player.pos.z,prevY+.4);
+ const pile=pileTopAt(player.pos.x,player.pos.z);
+ if(pile>g&&pile<=prevY+1.3)g=pile;
  if(player.vel.y<=0&&player.pos.y<=g&&prevY>=g-1.3){
   if(!player.onGround&&player.vel.y<-17)damage((-player.vel.y-17)*2.2,'落下');
   player.pos.y=g;player.vel.y=0;player.onGround=true;}
@@ -809,111 +811,93 @@ function updateHUD(){
 const skillCost=s=>Math.floor(s.base*Math.pow(s.growth,S.skills[s.id]));
 const lampLocked=s=>s.id==='lamp'&&S.skills.lamp===0&&!S.owned.includes(LAMP_UNLOCK_TOOL);
 
-/* ---------- rubble: debris piles up and stays ----------
-   Broken stone does not vanish. It lands, stacks into piles with an angle
-   of repose, rolls downhill when the slope is too steep, collapses under
-   the player's feet, can be climbed, and can be smashed again. */
-const rubbleSet=new Set();
-const dirtyChunks=new Set();
-function markChunkDirty(x,z){
- const [cx,cz]=chunkOf(x,z);dirtyChunks.add(chunkKey(cx,cz));
+/* ---------- rubble: blocks shatter into small fragments that pile up ----------
+   A destroyed block does NOT come back as a block. It breaks into small
+   fragments (0.25-0.5m) that fly, land, and accumulate into piles with an
+   angle of repose. Piles slump when too steep, shift under the player's
+   feet, can be climbed, and can be smashed again. */
+const rubblePieces=[];               /* {x,y,z,s,color,rx,ry,rz} settled fragments */
+const pileHeight=new Map();          /* "x,z" -> pile surface height (world y) */
+const PILE_MAX=14000;
+function pileTopAt(x,z){
+ return pileHeight.get(Math.floor(x)+','+Math.floor(z))||0;
 }
-function flushDirtyChunks(){
- for(const k of dirtyChunks){const ch=chunks.get(k);if(ch)buildChunkMesh(ch);}
- dirtyChunks.clear();
-}
-function rubbleTopY(x,z){
- let y=groundHeightAt(x+.5,z+.5,200)-1;
- while(y>0&&voxelAt(x,y,z)?.kind==='rubble')y--;
- return y;
-}
-function placeRubble(x,y,z,color){
- /* settle: fall to the lowest free cell, then roll down steep slopes */
- let cx=x,cz=z,cy=y;
- for(let guard=0;guard<40;guard++){
-  while(cy>3&&!voxelAt(cx,cy-1,cz))cy--;
-  if(voxelAt(cx,cy,cz)){cy++;continue;}
-  const myTop=cy;
-  let moved=false;
+function settleFragment(fx,fy,fz,size,color){
+ /* roll downhill until the slope is gentle enough (angle of repose) */
+ let x=fx,z=fz;
+ for(let guard=0;guard<24;guard++){
+  const cx=Math.floor(x),cz=Math.floor(z);
+  const ground=groundHeightAt(x,z,fy+3);
+  const myTop=Math.max(ground,pileTopAt(x,z));
+  let best=null,bestTop=myTop-.55;
   for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
-   const nx=cx+dx,nz=cz+dz;
-   const nGround=groundHeightAt(nx+.5,nz+.5,myTop+2);
-   if(myTop-nGround>=2&&!voxelAt(nx,nGround,nz)){
-    cx=nx;cz=nz;cy=nGround;moved=true;break;
-   }
+   const nx=cx+dx+.5,nz=cz+dz+.5;
+   const nTop=Math.max(groundHeightAt(nx,nz,myTop+2),pileTopAt(nx,nz));
+   if(nTop<bestTop){bestTop=nTop;best=[nx,nz];}
   }
-  if(!moved)break;
+  if(!best)break;
+  x=best[0]+rand(-.3,.3);z=best[1]+rand(-.3,.3);
  }
- if(voxelAt(cx,cy,cz))return false;
- const [ccx,ccz]=chunkOf(cx,cz),ch=chunks.get(chunkKey(ccx,ccz));
- if(!ch)return false;
- const k=key3(cx,cy,cz);
- ch.vox.set(k,{x:cx,y:cy,z:cz,kind:'rubble',color});
- removed.delete(k);rubbleSet.add(k);
- lightCache.delete(k);markChunkDirty(cx,cz);
- if(rubbleSet.size>9000){ /* oldest rubble compacts away */
-  const old=rubbleSet.values().next().value;
-  const [ox,oy,oz]=old.split(',').map(Number);
-  const och=chunks.get(chunkKey(Math.floor(ox/16),Math.floor(oz/16)));
-  if(och)och.vox.delete(old);
-  rubbleSet.delete(old);markChunkDirty(ox,oz);
+ const ground=groundHeightAt(x,z,fy+3);
+ const base=Math.max(ground,pileTopAt(x,z));
+ const y=base+size/2;
+ rubblePieces.push({x,y,z,s:size,color,
+  rx:rand(0,3.14),ry:rand(0,3.14),rz:rand(0,3.14)});
+ pileHeight.set(Math.floor(x)+','+Math.floor(z),base+size*.62);
+ if(rubblePieces.length>PILE_MAX)rubblePieces.splice(0,rubblePieces.length-PILE_MAX);
+ rubbleDirty=true;
+}
+let rubbleMesh=null,rubbleDirty=true;
+function renderRubble(){
+ if(!rubbleMesh){
+  rubbleMesh=new THREE.InstancedMesh(boxGeo,voxMat,PILE_MAX);
+  rubbleMesh.frustumCulled=false;rubbleMesh.castShadow=true;
+  rubbleMesh.receiveShadow=true;scene.add(rubbleMesh);
  }
- return true;
+ if(!rubbleDirty)return;
+ rubbleDirty=false;
+ const m=new THREE.Matrix4(),q=new THREE.Quaternion(),
+  e=new THREE.Euler(),pv=new THREE.Vector3(),sv=new THREE.Vector3(),
+  col=new THREE.Color();
+ let i=0;
+ for(const f of rubblePieces){
+  if(Math.abs(f.x-player.pos.x)>85||Math.abs(f.z-player.pos.z)>85)continue;
+  if(i>=PILE_MAX)break;
+  e.set(f.rx,f.ry,f.rz);q.setFromEuler(e);
+  pv.set(f.x,f.y,f.z);sv.set(f.s,f.s*.8,f.s);
+  m.compose(pv,q,sv);rubbleMesh.setMatrixAt(i,m);
+  const lv=lightAt(Math.floor(f.x),Math.floor(f.y),Math.floor(f.z))[0];
+  rubbleMesh.setColorAt(i,col.set(f.color).multiplyScalar(Math.max(.12,lv)));
+  i++;
+ }
+ rubbleMesh.count=i;
+ rubbleMesh.instanceMatrix.needsUpdate=true;
+ if(rubbleMesh.instanceColor)rubbleMesh.instanceColor.needsUpdate=true;
 }
-function removeRubbleAt(x,y,z){
- const k=key3(x,y,z);
- if(!rubbleSet.has(k))return false;
- const ch=chunks.get(chunkKey(Math.floor(x/16),Math.floor(z/16)));
- if(ch)ch.vox.delete(k);
- rubbleSet.delete(k);markChunkDirty(x,z);
- return true;
-}
-/* rubble near the player keeps settling: unsupported falls, steep piles slump */
+/* stepping on a pile makes fragments shift and the pile slump */
 let rubbleTimer=0;
 function updateRubble(dt){
+ renderRubble();
  rubbleTimer-=dt;
  if(rubbleTimer>0)return;
- rubbleTimer=.22;
- let changed=0;
- for(const k of [...rubbleSet]){
-  if(changed>60)break;
-  const [x,y,z]=k.split(',').map(Number);
-  if(Math.abs(x-player.pos.x)>70||Math.abs(z-player.pos.z)>70)continue;
-  const below=voxelAt(x,y-1,z);
-  if(!below){ /* unsupported: falls as debris */
-   const v=voxelAt(x,y,z);
-   removeRubbleAt(x,y,z);
-   spawnDebris(x,y,z,v?.color??0x8a8578,1.5,'rubble');
-   changed++;continue;
-  }
-  for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
-   const nx=x+dx,nz=z+dz;
-   const nGround=groundHeightAt(nx+.5,nz+.5,y+2);
-   if(y-nGround>=2&&!voxelAt(nx,nGround,nz)&&!voxelAt(x,y+1,z)){
-    const v=voxelAt(x,y,z);
-    removeRubbleAt(x,y,z);
-    placeRubble(nx,nGround,nz,v?.color??0x8a8578);
-    changed++;break;
+ rubbleTimer=.25;
+ const px=player.pos.x,pz=player.pos.z;
+ const top=pileTopAt(px,pz);
+ if(top>0&&player.onGround&&Math.abs(player.pos.y-top)<1.2&&Math.random()<.7){
+  let shifted=0;
+  for(const f of rubblePieces){
+   if(shifted>=5)break;
+   if(Math.hypot(f.x-px,f.z-pz)<1.1&&f.y>top-1){
+    f.x+=rand(-1,1)*.8;f.z+=rand(-1,1)*.8;
+    f.y=Math.max(groundHeightAt(f.x,f.z,f.y+2),pileTopAt(f.x,f.z))+f.s/2;
+    shifted++;
    }
   }
- }
- /* stepping on rubble makes it shift and slump */
- const px=Math.floor(player.pos.x),pz=Math.floor(player.pos.z);
- const under=voxelAt(px,Math.floor(player.pos.y-.5),pz);
- if(under?.kind==='rubble'&&player.onGround&&Math.random()<.5){
-  const y=Math.floor(player.pos.y-.5);
-  for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]].sort(()=>Math.random()-.5)){
-   const nx=px+dx,nz=pz+dz;
-   const nGround=groundHeightAt(nx+.5,nz+.5,y+2);
-   if(nGround<y&&!voxelAt(nx,nGround,nz)){
-    removeRubbleAt(px,y,pz);
-    spawnDebris(px,y,pz,under.color,2,'rubble');
-    sound(3);shake=Math.min(2,shake+.15);
-    break;
-   }
+  if(shifted){
+   pileHeight.set(Math.floor(px)+','+Math.floor(pz),Math.max(0,top-.18));
+   rubbleDirty=true;sound(3);shake=Math.min(2,shake+.12);
   }
  }
- flushDirtyChunks();
 }
 
 /* falling rigid bodies (building sections that lost support) */
@@ -1033,7 +1017,7 @@ function destroySphere(c,radius,crit=false,comboMul=1){
   if(v.kind==='barrel')
    pendingExplosions.push({pos:new THREE.Vector3(x+.5,y+.5,z+.5),
     at:performance.now()+140+Math.random()*160,radius:5.2});
-  if(count<=80)spawnDebris(x,y,z,v.color??KIND_COLOR[v.kind],4+radius*1.6,v.kind);
+  if(count<=46)for(let fi=0;fi<3;fi++)spawnDebris(x+rand(-.3,.3),y+rand(-.3,.3),z+rand(-.3,.3),v.color??KIND_COLOR[v.kind],4+radius*1.6,v.kind);
   const [cx,cz]=chunkOf(x,z);affected.add(chunkKey(cx,cz));
  }
  if(!count)return{count:0,earn:0,fell:0};
@@ -1717,7 +1701,7 @@ function animate(){
    if(w>.01){_q.setFromAxisAngle(_v.copy(d.av).normalize(),w*dt);d.q.premultiply(_q);}
   }
   if(d.sleep||(d.life<=0&&d.p.y<groundHeightAt(d.p.x,d.p.z,d.p.y+2)+2)){
-   placeRubble(Math.floor(d.p.x),Math.floor(d.p.y),Math.floor(d.p.z),d.color);
+   settleFragment(d.p.x,d.p.y,d.p.z,d.s,d.color);
    debris.splice(i,1);continue;
   }
   if(d.life<=0)d.life=1.5; /* still flying: keep simulating */
@@ -1741,7 +1725,7 @@ function animate(){
   if(b.pos.y-b.halfH<=g){
    const impact=Math.abs(b.vel.y);
    b.voxels.forEach((v,j)=>{
-    if(j<130)spawnDebris(b.pos.x+v.dx,b.pos.y+v.dy,b.pos.z+v.dz,v.color,2+impact*.55,v.kind);
+    if(j<90)for(let fi=0;fi<2;fi++)spawnDebris(b.pos.x+v.dx+rand(-.3,.3),b.pos.y+v.dy,b.pos.z+v.dz+rand(-.3,.3),v.color,2+impact*.55,v.kind);
    });
    spawnParticles(b.pos,Math.min(90,b.voxels.length),9,0xd8c49a);
    shake=Math.min(2,shake+Math.min(1,b.voxels.length/90));
@@ -1804,7 +1788,7 @@ window.__breakEverything={smash,streamChunks,heightAt,biomeAt,
  waterTiles:()=>waterCells.size,
  exposure:()=>exposure,lightAt:(x,y,z)=>lightAt(x,y,z)[0],
  torches:()=>({held:S.torches,placed:S.placedTorches.length}),placeTorchAt,buyTorches,
- rubble:()=>rubbleSet.size,
+ rubble:()=>rubblePieces.length,rubbleMaxSize:()=>Math.max(0,...rubblePieces.map(f=>f.s)),pileTopAt,
  dropDebris:(x,y,z,n=30)=>{for(let i=0;i<n;i++)spawnDebris(x+rand(-2,2),y+rand(0,3),z+rand(-2,2),0x8a8578,2,'stone');},
  physics:()=>({debris:debris.length,fallingBodies:fallingBodies.length,
   waterCells:waterCells.size,lavaCells:lavaCells.size,fallingTotal}),
