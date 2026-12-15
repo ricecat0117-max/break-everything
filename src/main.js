@@ -36,7 +36,7 @@ const MILESTONES=[
  [0,'砂場の王者'],[300,'穴掘り名人'],[1500,'村を壊せる男'],[6000,'町を壊せる男'],
  [25000,'都市を壊せる男'],[90000,'島を壊せる男'],[300000,'大陸を壊せる男'],[1000000,'惑星を壊せる男'],
 ];
-const VALUE={sand:1,grass:2,dirt:2,leaves:1,wood:6,planks:7,brick:11,concrete:16,glass:9,steel:34,stone:7,snow:1,roof:13,asphalt:8,gold:120,bedrock:60,barrel:25,flower:3,chest:600,coal:15,iron:45,goldOre:140,diamond:450,emerald:320,lava:5,ruin:20};
+const VALUE={sand:1,grass:2,dirt:2,leaves:1,wood:6,planks:7,brick:11,concrete:16,glass:9,steel:34,stone:7,snow:1,roof:13,asphalt:8,gold:120,bedrock:60,barrel:25,flower:3,chest:600,coal:15,iron:45,goldOre:140,diamond:450,emerald:320,lava:5,ruin:20,rubble:1};
 
 /* ---------- save ---------- */
 let S={money:0,tool:0,owned:[0],skills:{drone:0,blast:0,money:0,crit:0,jet:0,boots:0,rope:0,lamp:0},
@@ -109,7 +109,7 @@ function terrainKind(x,y,z,h){
 }
 const KIND_COLOR={sand:0xe6cf96,grass:0x62b34e,dirt:0x8a5a36,leaves:0x2e8b47,wood:0x7a4f28,
  planks:0xb98a52,brick:0xb5523c,concrete:0xb9bec6,glass:0x9fd8ef,steel:0x8d99a8,stone:0x7d7d84,
- snow:0xffffff,roof:0x8a3b46,asphalt:0x3c4148,gold:0xffd23f,bedrock:0x33333d,barrel:0xd92b2b,flower:0xff6b9d,chest:0x8a5a1e,coal:0x2b2b30,iron:0xc9a689,goldOre:0xffd23f,diamond:0x6ff2e8,emerald:0x2ee66b,lava:0xff5a00,ruin:0x6f7a72};
+ snow:0xffffff,roof:0x8a3b46,asphalt:0x3c4148,gold:0xffd23f,bedrock:0x33333d,barrel:0xd92b2b,flower:0xff6b9d,chest:0x8a5a1e,coal:0x2b2b30,iron:0xc9a689,goldOre:0xffd23f,diamond:0x6ff2e8,emerald:0x2ee66b,lava:0xff5a00,ruin:0x6f7a72,rubble:0x8a8578};
 
 /* ---------- structures (per chunk, deterministic) ---------- */
 /* ---------- underground empire (rare) ---------- */
@@ -480,7 +480,7 @@ function lightAt(x,y,z){
  if(y>=top)level=1;
  else{
   let cover=0;
-  for(let yy=y+1;yy<=top+4;yy++){
+  for(let yy=y+1;yy<=Math.min(top+4,y+10);yy++){ /* cover beyond 10m is darkness anyway */
    const v=voxelAt(x,yy,z);
    if(!v)continue;
    cover+=v.kind==='leaves'?.35:v.kind==='glass'?.15:1;
@@ -808,6 +808,113 @@ function updateHUD(){
 }
 const skillCost=s=>Math.floor(s.base*Math.pow(s.growth,S.skills[s.id]));
 const lampLocked=s=>s.id==='lamp'&&S.skills.lamp===0&&!S.owned.includes(LAMP_UNLOCK_TOOL);
+
+/* ---------- rubble: debris piles up and stays ----------
+   Broken stone does not vanish. It lands, stacks into piles with an angle
+   of repose, rolls downhill when the slope is too steep, collapses under
+   the player's feet, can be climbed, and can be smashed again. */
+const rubbleSet=new Set();
+const dirtyChunks=new Set();
+function markChunkDirty(x,z){
+ const [cx,cz]=chunkOf(x,z);dirtyChunks.add(chunkKey(cx,cz));
+}
+function flushDirtyChunks(){
+ for(const k of dirtyChunks){const ch=chunks.get(k);if(ch)buildChunkMesh(ch);}
+ dirtyChunks.clear();
+}
+function rubbleTopY(x,z){
+ let y=groundHeightAt(x+.5,z+.5,200)-1;
+ while(y>0&&voxelAt(x,y,z)?.kind==='rubble')y--;
+ return y;
+}
+function placeRubble(x,y,z,color){
+ /* settle: fall to the lowest free cell, then roll down steep slopes */
+ let cx=x,cz=z,cy=y;
+ for(let guard=0;guard<40;guard++){
+  while(cy>3&&!voxelAt(cx,cy-1,cz))cy--;
+  if(voxelAt(cx,cy,cz)){cy++;continue;}
+  const myTop=cy;
+  let moved=false;
+  for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
+   const nx=cx+dx,nz=cz+dz;
+   const nGround=groundHeightAt(nx+.5,nz+.5,myTop+2);
+   if(myTop-nGround>=2&&!voxelAt(nx,nGround,nz)){
+    cx=nx;cz=nz;cy=nGround;moved=true;break;
+   }
+  }
+  if(!moved)break;
+ }
+ if(voxelAt(cx,cy,cz))return false;
+ const [ccx,ccz]=chunkOf(cx,cz),ch=chunks.get(chunkKey(ccx,ccz));
+ if(!ch)return false;
+ const k=key3(cx,cy,cz);
+ ch.vox.set(k,{x:cx,y:cy,z:cz,kind:'rubble',color});
+ removed.delete(k);rubbleSet.add(k);
+ lightCache.delete(k);markChunkDirty(cx,cz);
+ if(rubbleSet.size>9000){ /* oldest rubble compacts away */
+  const old=rubbleSet.values().next().value;
+  const [ox,oy,oz]=old.split(',').map(Number);
+  const och=chunks.get(chunkKey(Math.floor(ox/16),Math.floor(oz/16)));
+  if(och)och.vox.delete(old);
+  rubbleSet.delete(old);markChunkDirty(ox,oz);
+ }
+ return true;
+}
+function removeRubbleAt(x,y,z){
+ const k=key3(x,y,z);
+ if(!rubbleSet.has(k))return false;
+ const ch=chunks.get(chunkKey(Math.floor(x/16),Math.floor(z/16)));
+ if(ch)ch.vox.delete(k);
+ rubbleSet.delete(k);markChunkDirty(x,z);
+ return true;
+}
+/* rubble near the player keeps settling: unsupported falls, steep piles slump */
+let rubbleTimer=0;
+function updateRubble(dt){
+ rubbleTimer-=dt;
+ if(rubbleTimer>0)return;
+ rubbleTimer=.22;
+ let changed=0;
+ for(const k of [...rubbleSet]){
+  if(changed>60)break;
+  const [x,y,z]=k.split(',').map(Number);
+  if(Math.abs(x-player.pos.x)>70||Math.abs(z-player.pos.z)>70)continue;
+  const below=voxelAt(x,y-1,z);
+  if(!below){ /* unsupported: falls as debris */
+   const v=voxelAt(x,y,z);
+   removeRubbleAt(x,y,z);
+   spawnDebris(x,y,z,v?.color??0x8a8578,1.5,'rubble');
+   changed++;continue;
+  }
+  for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
+   const nx=x+dx,nz=z+dz;
+   const nGround=groundHeightAt(nx+.5,nz+.5,y+2);
+   if(y-nGround>=2&&!voxelAt(nx,nGround,nz)&&!voxelAt(x,y+1,z)){
+    const v=voxelAt(x,y,z);
+    removeRubbleAt(x,y,z);
+    placeRubble(nx,nGround,nz,v?.color??0x8a8578);
+    changed++;break;
+   }
+  }
+ }
+ /* stepping on rubble makes it shift and slump */
+ const px=Math.floor(player.pos.x),pz=Math.floor(player.pos.z);
+ const under=voxelAt(px,Math.floor(player.pos.y-.5),pz);
+ if(under?.kind==='rubble'&&player.onGround&&Math.random()<.5){
+  const y=Math.floor(player.pos.y-.5);
+  for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]].sort(()=>Math.random()-.5)){
+   const nx=px+dx,nz=pz+dz;
+   const nGround=groundHeightAt(nx+.5,nz+.5,y+2);
+   if(nGround<y&&!voxelAt(nx,nGround,nz)){
+    removeRubbleAt(px,y,pz);
+    spawnDebris(px,y,pz,under.color,2,'rubble');
+    sound(3);shake=Math.min(2,shake+.15);
+    break;
+   }
+  }
+ }
+ flushDirtyChunks();
+}
 
 /* falling rigid bodies (building sections that lost support) */
 const fallingBodies=[];let fallingTotal=0;
@@ -1529,6 +1636,7 @@ function animate(){
  mobSpawnTimer-=dt;
  if(mobSpawnTimer<=0){mobSpawnTimer=.45;for(let i=0;i<4;i++)trySpawnMob();}
  updateMobs(dt,t);
+ updateRubble(dt);
  fluidFrame++;
  if(fluidFrame%6===0){fluidStep(waterCells,1);renderFluids();}
  if(fluidFrame%20===0){fluidStep(lavaCells,.45);coolLava();renderFluids();}
@@ -1608,7 +1716,11 @@ function animate(){
    const w=d.av.length();
    if(w>.01){_q.setFromAxisAngle(_v.copy(d.av).normalize(),w*dt);d.q.premultiply(_q);}
   }
-  if(d.life<=0)debris.splice(i,1);
+  if(d.sleep||(d.life<=0&&d.p.y<groundHeightAt(d.p.x,d.p.z,d.p.y+2)+2)){
+   placeRubble(Math.floor(d.p.x),Math.floor(d.p.y),Math.floor(d.p.z),d.color);
+   debris.splice(i,1);continue;
+  }
+  if(d.life<=0)d.life=1.5; /* still flying: keep simulating */
  }
  debrisMesh.count=debris.length;
  debris.forEach((d,i)=>{
@@ -1692,6 +1804,8 @@ window.__breakEverything={smash,streamChunks,heightAt,biomeAt,
  waterTiles:()=>waterCells.size,
  exposure:()=>exposure,lightAt:(x,y,z)=>lightAt(x,y,z)[0],
  torches:()=>({held:S.torches,placed:S.placedTorches.length}),placeTorchAt,buyTorches,
+ rubble:()=>rubbleSet.size,
+ dropDebris:(x,y,z,n=30)=>{for(let i=0;i<n;i++)spawnDebris(x+rand(-2,2),y+rand(0,3),z+rand(-2,2),0x8a8578,2,'stone');},
  physics:()=>({debris:debris.length,fallingBodies:fallingBodies.length,
   waterCells:waterCells.size,lavaCells:lavaCells.size,fallingTotal}),
  addWater:(x,y,z,level=8)=>addFluid(waterCells,x,y,z,level,true),
