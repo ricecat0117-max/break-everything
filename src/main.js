@@ -33,7 +33,7 @@ const MILESTONES=[
  [0,'砂場の王者'],[300,'穴掘り名人'],[1500,'村を壊せる男'],[6000,'町を壊せる男'],
  [25000,'都市を壊せる男'],[90000,'島を壊せる男'],[300000,'大陸を壊せる男'],[1000000,'惑星を壊せる男'],
 ];
-const VALUE={sand:1,grass:2,dirt:2,leaves:1,wood:6,planks:7,brick:11,concrete:16,glass:9,steel:34,stone:7,snow:1,roof:13,asphalt:8,gold:120,bedrock:60};
+const VALUE={sand:1,grass:2,dirt:2,leaves:1,wood:6,planks:7,brick:11,concrete:16,glass:9,steel:34,stone:7,snow:1,roof:13,asphalt:8,gold:120,bedrock:60,barrel:25,flower:3,chest:600};
 
 /* ---------- save ---------- */
 let S={money:0,tool:0,owned:[0],skills:{drone:0,blast:0,money:0,crit:0,jet:0,boots:0},
@@ -89,7 +89,7 @@ function terrainKind(x,y,z,h){
 }
 const KIND_COLOR={sand:0xe6cf96,grass:0x62b34e,dirt:0x8a5a36,leaves:0x2e8b47,wood:0x7a4f28,
  planks:0xb98a52,brick:0xb5523c,concrete:0xb9bec6,glass:0x9fd8ef,steel:0x8d99a8,stone:0x7d7d84,
- snow:0xffffff,roof:0x8a3b46,asphalt:0x3c4148,gold:0xffd23f,bedrock:0x33333d};
+ snow:0xffffff,roof:0x8a3b46,asphalt:0x3c4148,gold:0xffd23f,bedrock:0x33333d,barrel:0xd92b2b,flower:0xff6b9d,chest:0x8a5a1e};
 
 /* ---------- structures (per chunk, deterministic) ---------- */
 function genStructures(cx,cz){
@@ -176,12 +176,17 @@ function genStructures(cx,cz){
   building(ox+2+(R()*3|0),oz+2+(R()*3|0),8+(R()*5|0),8+(R()*5|0),9+(R()*26|0));
   if(R()<.45)building(ox+9,oz+9,5,5,6+(R()*14|0));
   if(R()<.06)tower(ox+8,oz+8);
+  for(let i=0;i<3;i++){const bx=ox+1+(R()*14|0),bz=oz+1+(R()*14|0);
+   put(bx,groundY(bx,bz)+1,bz,'barrel');if(R()<.4)put(bx,groundY(bx,bz)+2,bz,'barrel');}
+  if(R()<.35)put(ox+8,groundY(ox+8,oz+8)+1,oz+8,'chest');
   for(let i=0;i<3;i++)tree(ox+1+(R()*14|0),oz+1+(R()*14|0));
  }else if(centerH>SEA+1&&city>.55){
   /* 村 */
   house(ox+2,oz+2,6,5,'planks','roof');
   if(R()<.7)house(ox+9,oz+9,5,5,'brick','roof');
   for(let i=0;i<5;i++)tree(ox+(R()*16|0),oz+(R()*16|0));
+  put(ox+8,groundY(ox+8,oz+8)+1,oz+3,'barrel');
+  if(R()<.4)put(ox+4,groundY(ox+4,oz+4)+1,oz+4,'chest');
  }else if(centerH>SEA){
   const m=moistureAt(ox+8,oz+8);
   if(m<.30&&centerH<17){
@@ -193,6 +198,9 @@ function genStructures(cx,cz){
    for(let i=0;i<n;i++)tree(ox+(R()*16|0),oz+(R()*16|0),centerH>=20);
    if(R()<.5)for(let i=0;i<3;i++){const x=ox+(R()*16|0),z=oz+(R()*16|0);
     put(x,groundY(x,z)+1,z,'stone');}
+   const flowerCols=[0xff6b9d,0xffd23f,0xb388ff,0xff8a5e,0xffffff];
+   for(let i=0;i<9;i++){const x=ox+(R()*16|0),z=oz+(R()*16|0),g=groundY(x,z);
+    if(g>SEA)put(x,g+1,z,'flower',flowerCols[R()*flowerCols.length|0]);}
   }
   if(centerH<=SEA+2&&R()<.10)lighthouse(ox+8,oz+8);
  }
@@ -216,7 +224,8 @@ const camera=new THREE.PerspectiveCamera(72,1,.1,500);
 const sun=new THREE.DirectionalLight(0xffffff,2.7);
 sun.castShadow=true;sun.shadow.mapSize.set(isTouch?1024:2048,isTouch?1024:2048);
 Object.assign(sun.shadow.camera,{left:-70,right:70,top:70,bottom:-70,near:1,far:220});
-scene.add(sun,sun.target,new THREE.HemisphereLight(0xcfe8ff,0x6a5138,1.1));
+const hemiLight=new THREE.HemisphereLight(0xcfe8ff,0x6a5138,1.1);
+scene.add(sun,sun.target,hemiLight);
 
 function noiseTex(){
  const c=document.createElement('canvas');c.width=c.height=64;const x=c.getContext('2d');
@@ -242,6 +251,17 @@ const clouds=new THREE.InstancedMesh(boxGeo,
  for(let i=0;i<90;i++){p.set(rand(-220,220),rand(52,68),rand(-220,220));
   s.set(rand(9,26),rand(1.4,2.6),rand(6,15));m.compose(p,q,s);clouds.setMatrixAt(i,m);}}
 scene.add(clouds);
+
+/* stars (night) */
+const starGeo=new THREE.BufferGeometry();
+{const pts=[];for(let i=0;i<900;i++){
+ const a=rand(0,6.28),e=Math.acos(rand(0,1)),r=380;
+ pts.push(Math.cos(a)*Math.sin(e)*r,Math.cos(e)*r,Math.sin(a)*Math.sin(e)*r);}
+ starGeo.setAttribute('position',new THREE.Float32BufferAttribute(pts,3));}
+const stars=new THREE.Points(starGeo,new THREE.PointsMaterial(
+ {color:0xffffff,size:1.6,sizeAttenuation:false,transparent:true,opacity:0}));
+stars.frustumCulled=false;scene.add(stars);
+
 
 /* ---------- chunks ---------- */
 const chunks=new Map();           /* "cx,cz" -> {cx,cz,vox,mesh} */
@@ -487,6 +507,43 @@ function aimPoint(range){
  }
  return null;
 }
+const pendingExplosions=[];
+let lastBlast={pos:new THREE.Vector3(0,-99,0),time:-9};
+function destroySphere(c,radius,crit=false,comboMul=1){
+ const r2=radius*radius,affected=new Set();let count=0,earn=0;
+ const x0=Math.floor(c.x-radius),x1=Math.floor(c.x+radius);
+ const y0=Math.max(0,Math.floor(c.y-radius)),y1=Math.floor(c.y+radius);
+ const z0=Math.floor(c.z-radius),z1=Math.floor(c.z+radius);
+ for(let x=x0;x<=x1;x++)for(let y=y0;y<=y1;y++)for(let z=z0;z<=z1;z++){
+  const dx=x+.5-c.x,dy=y+.5-c.y,dz=z+.5-c.z;
+  if(dx*dx+dy*dy+dz*dz>r2)continue;
+  const v=voxelAt(x,y,z);if(!v)continue;
+  if(v.kind==='bedrock'&&S.tool<TOOLS.length-1)continue;
+  removed.add(key3(x,y,z));count++;
+  earn+=(VALUE[v.kind]||5)*moneyMul()*comboMul*(crit?3:1);
+  if(v.kind==='barrel')
+   pendingExplosions.push({pos:new THREE.Vector3(x+.5,y+.5,z+.5),
+    at:performance.now()+140+Math.random()*160,radius:5.2});
+  if(count<=80)spawnDebris(x,y,z,v.color??KIND_COLOR[v.kind],4+radius*1.6);
+  const [cx,cz]=chunkOf(x,z);affected.add(chunkKey(cx,cz));
+ }
+ if(!count)return{count:0,earn:0,fell:0};
+ const earnRef={amount:0,fell:0};
+ for(const k of affected){const ch=chunks.get(k);if(ch)collapseChunk(ch,earnRef);}
+ earn+=earnRef.amount;
+ for(const k of affected){const ch=chunks.get(k);if(ch)buildChunkMesh(ch);}
+ S.money+=earn;S.destroyed+=count;
+ lastBlast={pos:c.clone(),time:performance.now()};
+ launchMobs(c,radius);
+ return{count,earn,fell:earnRef.fell};
+}
+function explodeAt(pos,radius){
+ const res=destroySphere(pos,radius);
+ shake=Math.min(2,shake+.8);
+ spawnParticles(pos,90,16,0xffa63f);spawnParticles(pos,40,10,0x555555);
+ sound(10);updateHUD();saveSoon();
+ return res;
+}
 function smash(auto=false){
  if(transitioning)return false;
  const now=performance.now(),tool=TOOLS[S.tool];
@@ -499,39 +556,191 @@ function smash(auto=false){
  combo=now<comboUntil?combo+1:1;comboUntil=now+1500;
  const comboMul=1+Math.min(combo,50)*.01;
  const radius=tool.radius*blastMul()*(crit?1.9:1);
- const c=hit.point,r2=radius*radius;
- const affected=new Set();let count=0,earn=0;
- const x0=Math.floor(c.x-radius),x1=Math.floor(c.x+radius);
- const y0=Math.max(0,Math.floor(c.y-radius)),y1=Math.floor(c.y+radius);
- const z0=Math.floor(c.z-radius),z1=Math.floor(c.z+radius);
- for(let x=x0;x<=x1;x++)for(let y=y0;y<=y1;y++)for(let z=z0;z<=z1;z++){
-  const dx=x+.5-c.x,dy=y+.5-c.y,dz=z+.5-c.z;
-  if(dx*dx+dy*dy+dz*dz>r2)continue;
-  const v=voxelAt(x,y,z);if(!v)continue;
-  if(v.kind==='bedrock'&&S.tool<TOOLS.length-1)continue;
-  removed.add(key3(x,y,z));count++;
-  earn+=(VALUE[v.kind]||5)*moneyMul()*comboMul*(crit?3:1);
-  if(count<=80)spawnDebris(x,y,z,v.color??KIND_COLOR[v.kind],4+radius*1.6);
-  const [cx,cz]=chunkOf(x,z);affected.add(chunkKey(cx,cz));
- }
- if(!count)return false;
- const earnRef={amount:0,fell:0};
- for(const k of affected){
-  const ch=chunks.get(k);if(!ch)continue;
-  collapseChunk(ch,earnRef);
- }
- earn+=earnRef.amount;
- for(const k of affected){const ch=chunks.get(k);if(ch)buildChunkMesh(ch);}
- S.money+=earn;S.destroyed+=count;
+ const res=destroySphere(hit.point,radius,crit,comboMul);
+ if(!res.count)return false;
  shake=Math.min(1.6,.18+radius*.13+(crit?.5:0));
- spawnParticles(c,crit?70:34,crit?13:8,crit?0xff5ee1:0xe8dcc0);
- popup((crit?'CRITICAL ':'')+fmt(earn)+(earnRef.fell?`（崩落 ${earnRef.fell}塊）`:''),crit);
+ spawnParticles(hit.point,crit?70:34,crit?13:8,crit?0xff5ee1:0xe8dcc0);
+ popup((crit?'CRITICAL ':'')+fmt(res.earn)+(res.fell?`（崩落 ${res.fell}塊）`:''),crit);
  $('combo').textContent=combo>=4?`${combo} COMBO ×${comboMul.toFixed(2)}`:'';
  sound(S.tool);
- const before=scaleTitle();
  updateHUD();saveSoon();
  return true;
 }
+
+/* ---------- mobs ---------- */
+const MOB_TYPES={
+ sheep:{name:'羊',speed:1.6,bonus:60,parts:[
+  {s:[.95,.75,1.25],o:[0,.85,0],c:0xf5f2ea},{s:[.5,.5,.55],o:[0,1.05,.85],c:0x4a4038},
+  {s:[.18,.55,.18],o:[-.3,.28,.42],c:0x4a4038,leg:0},{s:[.18,.55,.18],o:[.3,.28,.42],c:0x4a4038,leg:1},
+  {s:[.18,.55,.18],o:[-.3,.28,-.42],c:0x4a4038,leg:1},{s:[.18,.55,.18],o:[.3,.28,-.42],c:0x4a4038,leg:0}]},
+ pig:{name:'豚',speed:1.7,bonus:60,parts:[
+  {s:[.9,.7,1.2],o:[0,.75,0],c:0xf2a7bb},{s:[.55,.5,.5],o:[0,.85,.8],c:0xf2a7bb},
+  {s:[.34,.26,.12],o:[0,.78,1.08],c:0xe87a9a},
+  {s:[.2,.45,.2],o:[-.28,.22,.4],c:0xe87a9a,leg:0},{s:[.2,.45,.2],o:[.28,.22,.4],c:0xe87a9a,leg:1},
+  {s:[.2,.45,.2],o:[-.28,.22,-.4],c:0xe87a9a,leg:1},{s:[.2,.45,.2],o:[.28,.22,-.4],c:0xe87a9a,leg:0}]},
+ cow:{name:'牛',speed:1.5,bonus:90,parts:[
+  {s:[1.05,.85,1.45],o:[0,1.05,0],c:0xf0ead8},{s:[.6,.6,.6],o:[0,1.3,1.0],c:0x8a5a36},
+  {s:[.5,.5,.1],o:[.2,1.15,.55],c:0x8a5a36},{s:[.45,.45,.1],o:[-.25,1.0,-.4],c:0x8a5a36},
+  {s:[.22,.65,.22],o:[-.34,.32,.5],c:0x8a5a36,leg:0},{s:[.22,.65,.22],o:[.34,.32,.5],c:0x8a5a36,leg:1},
+  {s:[.22,.65,.22],o:[-.34,.32,-.5],c:0x8a5a36,leg:1},{s:[.22,.65,.22],o:[.34,.32,-.5],c:0x8a5a36,leg:0}]},
+ chicken:{name:'鶏',speed:2.1,bonus:40,parts:[
+  {s:[.5,.5,.65],o:[0,.55,0],c:0xffffff},{s:[.34,.36,.36],o:[0,.95,.3],c:0xffffff},
+  {s:[.16,.2,.1],o:[0,1.2,.3],c:0xe23b3b},{s:[.2,.12,.24],o:[0,.9,.55],c:0xffa63f},
+  {s:[.08,.3,.08],o:[-.14,.15,0],c:0xffa63f,leg:0},{s:[.08,.3,.08],o:[.14,.15,0],c:0xffa63f,leg:1}]},
+ villager:{name:'村人',speed:1.9,bonus:150,human:true,parts:[
+  {s:[.55,.7,.34],o:[0,1.05,0],c:0x5e8c4a},{s:[.48,.5,.48],o:[0,1.68,0],c:0xe8b98a},
+  {s:[.52,.18,.52],o:[0,1.98,0],c:0x8a6a3a},
+  {s:[.2,.72,.24],o:[-.15,.36,0],c:0x5a4a7a,leg:0},{s:[.2,.72,.24],o:[.15,.36,0],c:0x5a4a7a,leg:1},
+  {s:[.16,.62,.2],o:[-.38,1.05,0],c:0x5e8c4a,leg:1},{s:[.16,.62,.2],o:[.38,1.05,0],c:0x5e8c4a,leg:0}]},
+ citizen:{name:'市民',speed:2.2,bonus:150,human:true,parts:[
+  {s:[.55,.7,.34],o:[0,1.05,0],c:0x3a6ea8},{s:[.48,.5,.48],o:[0,1.68,0],c:0xe8b98a},
+  {s:[.52,.16,.52],o:[0,1.96,0],c:0x333333},
+  {s:[.2,.72,.24],o:[-.15,.36,0],c:0x33404f,leg:0},{s:[.2,.72,.24],o:[.15,.36,0],c:0x33404f,leg:1},
+  {s:[.16,.62,.2],o:[-.38,1.05,0],c:0x3a6ea8,leg:1},{s:[.16,.62,.2],o:[.38,1.05,0],c:0x3a6ea8,leg:0}]},
+ dog:{name:'犬',speed:3.0,bonus:80,parts:[
+  {s:[.55,.5,.9],o:[0,.62,0],c:0xc98d4e},{s:[.42,.42,.45],o:[0,.85,.62],c:0xc98d4e},
+  {s:[.14,.3,.14],o:[-.2,1.05,.55],c:0x8a5a2a},{s:[.14,.3,.14],o:[.2,1.05,.55],c:0x8a5a2a},
+  {s:[.12,.45,.12],o:[0,.85,-.55],c:0xc98d4e},
+  {s:[.16,.42,.16],o:[-.18,.21,.3],c:0xc98d4e,leg:0},{s:[.16,.42,.16],o:[.18,.21,.3],c:0xc98d4e,leg:1},
+  {s:[.16,.42,.16],o:[-.18,.21,-.3],c:0xc98d4e,leg:1},{s:[.16,.42,.16],o:[.18,.21,-.3],c:0xc98d4e,leg:0}]},
+ cat:{name:'猫',speed:2.7,bonus:80,parts:[
+  {s:[.42,.4,.72],o:[0,.52,0],c:0xf0f0f0},{s:[.36,.36,.38],o:[0,.72,.5],c:0xf0f0f0},
+  {s:[.12,.2,.08],o:[-.13,.98,.45],c:0xf0f0f0},{s:[.12,.2,.08],o:[.13,.98,.45],c:0xf0f0f0},
+  {s:[.1,.55,.1],o:[0,.8,-.45],c:0xdddddd},
+  {s:[.13,.36,.13],o:[-.14,.18,.24],c:0xf0f0f0,leg:0},{s:[.13,.36,.13],o:[.14,.18,.24],c:0xf0f0f0,leg:1},
+  {s:[.13,.36,.13],o:[-.14,.18,-.24],c:0xf0f0f0,leg:1},{s:[.13,.36,.13],o:[.14,.18,-.24],c:0xf0f0f0,leg:0}]},
+ gull:{name:'カモメ',speed:6,bonus:70,fly:true,parts:[
+  {s:[.45,.35,.85],o:[0,0,0],c:0xffffff},{s:[.32,.32,.36],o:[0,.14,.55],c:0xffffff},
+  {s:[.14,.1,.3],o:[0,.1,.85],c:0xffa63f},
+  {s:[1.15,.08,.42],o:[-.75,.14,0],c:0xe8e8e8,wing:-1},{s:[1.15,.08,.42],o:[.75,.14,0],c:0xe8e8e8,wing:1}]},
+ fish:{name:'魚',speed:2.4,bonus:50,swim:true,parts:[
+  {s:[.3,.42,.85],o:[0,0,0],c:0x53b7e8},{s:[.08,.5,.4],o:[0,0,-.58],c:0x2b7fd4},
+  {s:[.34,.3,.34],o:[0,.05,.45],c:0x7fd0f0}]},
+ penguin:{name:'ペンギン',speed:1.4,bonus:100,parts:[
+  {s:[.58,.85,.5],o:[0,.62,0],c:0x2b2f3a},{s:[.42,.62,.14],o:[0,.58,.24],c:0xffffff},
+  {s:[.42,.42,.42],o:[0,1.28,0],c:0x2b2f3a},{s:[.2,.12,.28],o:[0,1.22,.32],c:0xffa63f},
+  {s:[.24,.12,.36],o:[-.17,.06,.06],c:0xffa63f,leg:0},{s:[.24,.12,.36],o:[.17,.06,.06],c:0xffa63f,leg:1}]},
+ rabbit:{name:'うさぎ',speed:2.9,bonus:60,parts:[
+  {s:[.45,.42,.62],o:[0,.45,0],c:0xe8dcc8},{s:[.36,.36,.36],o:[0,.68,.42],c:0xe8dcc8},
+  {s:[.11,.5,.08],o:[-.12,1.1,.38],c:0xe8dcc8},{s:[.11,.5,.08],o:[.12,1.1,.38],c:0xf2c9d8},
+  {s:[.15,.3,.15],o:[-.15,.15,.2],c:0xe8dcc8,leg:0},{s:[.15,.3,.15],o:[.15,.15,.2],c:0xe8dcc8,leg:1}]},
+};
+const mobs=[];
+const MOB_MAX=30;
+function spawnMob(type,x,y,z){
+ const def=MOB_TYPES[type];
+ const mesh=new THREE.InstancedMesh(boxGeo,voxMat,def.parts.length);
+ const col=new THREE.Color();
+ def.parts.forEach((pt,i)=>mesh.setColorAt(i,col.set(pt.c)));
+ if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true;
+ mesh.castShadow=true;scene.add(mesh);
+ const mob={type,def,mesh,pos:new THREE.Vector3(x,y,z),vel:new THREE.Vector3(),
+  yaw:rand(0,6.28),targetYaw:0,timer:rand(0,3),state:'wander',phase:rand(0,6.28),spin:0,dizzy:0};
+ mob.targetYaw=mob.yaw;mobs.push(mob);return mob;
+}
+function mobPoolFor(x,z){
+ const h=heightAt(x,z),b=biomeAt(x,z,h);
+ if(h<=SEA)return['gull','gull','fish','fish'];
+ if(b==='都市')return['citizen','citizen','citizen','dog','cat','gull'];
+ if(b==='村')return['villager','villager','dog','cat','chicken','sheep'];
+ if(b==='砂漠')return['rabbit','rabbit','gull'];
+ if(b==='雪山')return['penguin','penguin','rabbit'];
+ if(b==='岩山')return['sheep','rabbit','gull'];
+ return['sheep','pig','cow','chicken','dog','rabbit','cat'];
+}
+function trySpawnMob(){
+ if(mobs.length>=MOB_MAX)return;
+ const a=rand(0,6.28),d=rand(16,44);
+ const x=Math.floor(player.pos.x+Math.cos(a)*d),z=Math.floor(player.pos.z+Math.sin(a)*d);
+ const pool=mobPoolFor(x,z),type=pool[Math.random()*pool.length|0];
+ const h=heightAt(x,z);
+ const y=MOB_TYPES[type].fly?SEA+rand(9,20):MOB_TYPES[type].swim?SEA-.4:groundHeightAt(x+.5,z+.5);
+ spawnMob(type,x+.5,y,z+.5);
+}
+function launchMobs(center,radius){
+ for(const mob of mobs){
+  const d=mob.pos.distanceTo(center);
+  if(d<radius+1.6){
+   const dir=mob.pos.clone().sub(center);dir.y=Math.abs(dir.y)+1.2;dir.normalize();
+   mob.vel.copy(dir.multiplyScalar(9+radius*1.7));
+   mob.state='launched';mob.spin=rand(6,13);mob.dizzy=2.2;
+   const bonus=Math.floor(mob.def.bonus*moneyMul());
+   S.money+=bonus;
+   popup(`${mob.def.name}が吹っ飛んだ！ +${fmt(bonus)}`);
+   spawnParticles(mob.pos.clone().add(new THREE.Vector3(0,1,0)),18,6,0xffd23f);
+  }else if(d<radius+13){
+   mob.state='flee';mob.timer=rand(1.6,3);
+   mob.targetYaw=Math.atan2(-(mob.pos.x-center.x),-(mob.pos.z-center.z))+Math.PI;
+  }
+ }
+}
+const _m4=new THREE.Matrix4(),_q=new THREE.Quaternion(),_e=new THREE.Euler(),
+ _v=new THREE.Vector3(),_s=new THREE.Vector3();
+function updateMobs(dt,t){
+ for(let i=mobs.length-1;i>=0;i--){
+  const mob=mobs[i],def=mob.def;
+  if(mob.pos.distanceTo(player.pos)>78){
+   scene.remove(mob.mesh);mob.mesh.dispose();mobs.splice(i,1);continue;
+  }
+  mob.timer-=dt;
+  let speed=0;
+  if(mob.state==='launched'){
+   mob.vel.y-=24*dt;mob.pos.addScaledVector(mob.vel,dt);
+   const g=def.fly?SEA+8:groundHeightAt(mob.pos.x,mob.pos.z,mob.pos.y+2);
+   if(mob.pos.y<=g){mob.pos.y=g;mob.vel.set(0,0,0);mob.state='dizzy';mob.timer=mob.dizzy;}
+  }else if(mob.state==='dizzy'){
+   if(mob.timer<=0)mob.state='wander';
+  }else{
+   if(mob.state==='flee'){
+    speed=def.speed*2.6;
+    if(mob.timer<=0)mob.state='wander';
+   }else{
+    if(mob.timer<=0){mob.timer=rand(1.5,5);
+     mob.targetYaw=rand(0,6.28);mob.idle=Math.random()<.35;}
+    speed=mob.idle?0:def.speed;
+    /* flee from recent blast */
+    if(performance.now()-lastBlast.time<2600&&mob.pos.distanceTo(lastBlast.pos)<20){
+     mob.state='flee';mob.timer=rand(1.6,3);
+     mob.targetYaw=Math.atan2(mob.pos.x-lastBlast.pos.x,mob.pos.z-lastBlast.pos.z)+Math.PI;
+    }
+   }
+   let dy=mob.targetYaw-mob.yaw;
+   while(dy>Math.PI)dy-=6.28;while(dy<-Math.PI)dy+=6.28;
+   mob.yaw+=clamp(dy,-dt*3.2,dt*3.2);
+   const nx=mob.pos.x-Math.sin(mob.yaw)*speed*dt;
+   const nz=mob.pos.z-Math.cos(mob.yaw)*speed*dt;
+   if(def.fly){
+    mob.pos.x=nx;mob.pos.z=nz;
+    mob.pos.y+=Math.sin(t*1.7+mob.phase)*dt*1.6;
+    mob.pos.y=clamp(mob.pos.y,SEA+6,SEA+26);
+   }else if(def.swim){
+    if(heightAt(Math.floor(nx),Math.floor(nz))<=SEA){mob.pos.x=nx;mob.pos.z=nz;}
+    else mob.targetYaw+=2.4;
+    mob.pos.y=SEA-.35+Math.abs(Math.sin(t*2.2+mob.phase))*.55; /* jumping fish */
+   }else{
+    const g=groundHeightAt(nx,nz,mob.pos.y+1.4);
+    if(g<=SEA+.4||g>mob.pos.y+1.6){mob.targetYaw+=rand(1.8,3.4);}
+    else{mob.pos.x=nx;mob.pos.z=nz;mob.pos.y+=(g-mob.pos.y)*Math.min(1,dt*10);}
+   }
+  }
+  /* render parts */
+  const walking=speed>0&&mob.state!=='launched';
+  const hop=mob.state==='flee'?Math.abs(Math.sin(t*11+mob.phase))*.22:0;
+  def.parts.forEach((pt,j)=>{
+   let ox=pt.o[0],oy=pt.o[1]+hop,oz=pt.o[2];
+   if(pt.leg!==undefined&&walking)oz+=Math.sin(t*9+mob.phase+(pt.leg?Math.PI:0))*.16;
+   if(pt.wing!==undefined)oy+=Math.sin(t*9+mob.phase)*.34;
+   const sin=Math.sin(mob.yaw),cos=Math.cos(mob.yaw);
+   _v.set(mob.pos.x+ox*cos-oz*sin,mob.pos.y+oy,mob.pos.z-ox*sin-oz*cos);
+   const spin=mob.state==='launched'?t*mob.spin:0;
+   _e.set(spin,mob.yaw,0);_q.setFromEuler(_e);
+   _s.set(pt.s[0],pt.s[1],pt.s[2]);
+   _m4.compose(_v,_q,_s);mob.mesh.setMatrixAt(j,_m4);
+  });
+  mob.mesh.instanceMatrix.needsUpdate=true;
+ }
+}
+
 
 /* ---------- tool in hand ---------- */
 const toolGroup=new THREE.Group();scene.add(toolGroup);
@@ -736,12 +945,13 @@ addEventListener('resize',resize);resize();
 /* initial world load around spawn */
 streamChunks(player.pos.x,player.pos.z,999);
 buildToolModel();updateHUD();drawMinimap();
+for(let i=0;i<26;i++)trySpawnMob();
 banner('広大な世界へようこそ\n全部、壊せる。');
 
 const clock=new THREE.Clock();
 const dummyM=new THREE.Matrix4(),dummyQ=new THREE.Quaternion(),
  dummyE=new THREE.Euler(),dummyS=new THREE.Vector3(),dummyC=new THREE.Color();
-let posSaveTimer=0;
+let posSaveTimer=0,mobSpawnTimer=0;
 function animate(){
  requestAnimationFrame(animate);
  const dt=Math.min(clock.getDelta(),.05),t=clock.elapsedTime;
@@ -754,6 +964,12 @@ function animate(){
    while(autoAcc>=1){autoAcc-=1;smash(true);}}
  }
  if(performance.now()>comboUntil&&combo){combo=0;$('combo').textContent='';}
+ for(let i=pendingExplosions.length-1;i>=0;i--)
+  if(performance.now()>=pendingExplosions[i].at){
+   const ex=pendingExplosions.splice(i,1)[0];explodeAt(ex.pos,ex.radius);}
+ mobSpawnTimer-=dt;
+ if(mobSpawnTimer<=0){mobSpawnTimer=.45;for(let i=0;i<4;i++)trySpawnMob();}
+ updateMobs(dt,t);
 
  /* camera */
  shake=Math.max(0,shake-dt*3.4);
@@ -763,8 +979,23 @@ function animate(){
   player.pos.y+1.62+bob+rand(-1,1)*shake*.07,player.pos.z);
  camera.rotation.order='YXZ';camera.rotation.y=player.yaw;camera.rotation.x=player.pitch;
 
- /* sun / sea / clouds follow */
- sun.position.set(player.pos.x+55,player.pos.y+85,player.pos.z+32);
+ /* day / night cycle (4 minutes) */
+ const dayPhase=((t/240)+.32)%1;                 /* start in the morning */
+ const sunAng=dayPhase*Math.PI*2-Math.PI/2;
+ const elev=Math.sin(sunAng);
+ const dayness=clamp(elev*2.2+.25,0,1);
+ const dusk=clamp(1-Math.abs(elev)*3.2,0,1);
+ const skyCol=new THREE.Color(0x8fd3f4)
+  .lerp(new THREE.Color(0x0a1230),1-dayness)
+  .lerp(new THREE.Color(0xf2995c),dusk*.55);
+ if(!transitioning&&!S.earthDone){scene.background.copy(skyCol);scene.fog.color.copy(skyCol);}
+ sun.intensity=.25+dayness*2.45;
+ sun.color.set(0xffffff).lerp(new THREE.Color(0xff9a4d),dusk*.7);
+ hemiLight.intensity=.32+dayness*.85;
+ stars.material.opacity=clamp(1-dayness*1.6,0,1);
+ stars.position.copy(player.pos);
+ sun.position.set(player.pos.x+Math.cos(sunAng)*120,
+  player.pos.y+Math.max(14,elev*130),player.pos.z+40);
  sun.target.position.copy(player.pos);
  sea.position.x=Math.round(player.pos.x/16)*16;
  sea.position.z=Math.round(player.pos.z/16)*16;
@@ -843,7 +1074,8 @@ window.__breakEverything={smash,streamChunks,heightAt,biomeAt,
  look:(yaw,pitch)=>{player.yaw=yaw;player.pitch=pitch;},
  give:(money,tool)=>{S.money+=money;if(tool!=null){S.tool=tool;
   if(!S.owned.includes(tool))S.owned.push(tool);buildToolModel();}updateHUD();},
- state:()=>({money:Math.floor(S.money),destroyed:S.destroyed,tool:S.tool,
+ mobs:()=>mobs.map(m=>m.type),explodeAt,
+ state:()=>({money:Math.floor(S.money),destroyed:S.destroyed,tool:S.tool,mobCount:mobs.length,
   chunks:chunks.size,pos:[player.pos.x,player.pos.y,player.pos.z].map(v=>Math.round(v)),
   biome:biomeAt(Math.floor(player.pos.x),Math.floor(player.pos.z),
    heightAt(Math.floor(player.pos.x),Math.floor(player.pos.z)))})};
