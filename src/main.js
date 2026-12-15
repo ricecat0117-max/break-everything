@@ -29,8 +29,9 @@ const SKILLS=[
  {id:'jet',name:'ジェットパック',icon:'🚀',base:3000,growth:2.6,max:5,desc:lv=>`ジャンプ長押しで飛べる（推進力 Lv.${lv}）`},
  {id:'boots',name:'疾走ブーツ',icon:'👟',base:400,growth:2.2,max:6,desc:lv=>`移動速度 +${lv*16}%`},
  {id:'rope',name:'ロープランチャー',icon:'🪢',base:2500,growth:2.5,max:5,desc:lv=>`Fキー／ロープボタンで狙った場所へ引っ張られる（射程 ${10+lv*6}m）`},
- {id:'lamp',name:'ヘッドランプ',icon:'🔦',base:800,growth:2.4,max:5,desc:lv=>lv?`地下を照らす（明るさ Lv${lv}）`:'地下を照らす明かり。ないと地下は真っ暗'},
+ {id:'lamp',name:'ヘッドランプ',icon:'🔦',base:15000,growth:2.4,max:5,desc:lv=>lv?`地下を照らす（明るさ Lv${lv}）`:'中盤の明かり。序盤は安い松明で地下を照らそう'},
 ];
+const TORCH_PRICE=10,TORCH_BUNDLE=10,LAMP_UNLOCK_TOOL=4; /* torch ¥10 each; headlamp is mid-game (oil breaker era) */
 const MILESTONES=[
  [0,'砂場の王者'],[300,'穴掘り名人'],[1500,'村を壊せる男'],[6000,'町を壊せる男'],
  [25000,'都市を壊せる男'],[90000,'島を壊せる男'],[300000,'大陸を壊せる男'],[1000000,'惑星を壊せる男'],
@@ -39,7 +40,7 @@ const VALUE={sand:1,grass:2,dirt:2,leaves:1,wood:6,planks:7,brick:11,concrete:16
 
 /* ---------- save ---------- */
 let S={money:0,tool:0,owned:[0],skills:{drone:0,blast:0,money:0,crit:0,jet:0,boots:0,rope:0,lamp:0},
- destroyed:0,ng:0,sound:true,removed:[],pos:null,earthDone:false};
+ destroyed:0,ng:0,sound:true,removed:[],pos:null,earthDone:false,torches:12,placedTorches:[]};
 try{const raw=localStorage.getItem('break-everything-v3');
  if(raw)S={...S,...JSON.parse(raw)};
  else{const old=JSON.parse(localStorage.getItem('break-everything-v2')||'{}');
@@ -47,6 +48,8 @@ try{const raw=localStorage.getItem('break-everything-v3');
   if(old.money!==undefined){S.money=old.money;S.tool=old.tool;S.skills={...S.skills,...old.skills};
    S.destroyed=old.destroyed;S.ng=old.ng;S.earthDone=old.earthDone;S.sound=old.sound;}}
 }catch(e){}
+if(S.torches==null)S.torches=12; /* starter torches so the first cave is not pitch black */
+if(!Array.isArray(S.placedTorches))S.placedTorches=[];
 const removed=new Set(S.removed||[]);
 const removedByChunk=new Map();
 function indexRemoved(k){
@@ -464,6 +467,37 @@ function voxelAt(x,y,z){
 }
 const isSolid=(x,y,z)=>!!voxelAt(x,y,z);
 
+/* ---------- baked per-voxel lighting ----------
+   Darkness is a property of each place, not of the whole screen:
+   under a tree is mild shade, inside a house is dim, deep rock is near black,
+   and the surface seen from a cave mouth stays bright. */
+const lightCache=new Map();
+function lightAt(x,y,z){
+ const k=key3(x,y,z),hit=lightCache.get(k);
+ if(hit)return hit;
+ let level;
+ const top=topYAt(x,z);
+ if(y>=top)level=1;
+ else{
+  let cover=0;
+  for(let yy=y+1;yy<=top+4;yy++){
+   const v=voxelAt(x,yy,z);
+   if(!v)continue;
+   cover+=v.kind==='leaves'?.35:v.kind==='glass'?.15:1;
+   if(cover>6)break;
+  }
+  level=Math.max(.035,Math.pow(.42,cover));
+ }
+ let warm=0;
+ for(const [tx,ty,tz] of S.placedTorches){
+   const d=Math.hypot(tx-x,ty-y,tz-z);
+   if(d<13){const add=(1-d/13)*.95;level=Math.min(1.15,level+add);warm=Math.max(warm,add);}
+  }
+ const out=[level,Math.min(1,warm)];
+ if(lightCache.size>60000)lightCache.clear();
+ lightCache.set(k,out);
+ return out;
+}
 function buildChunkMesh(ch){
  const list=[];
  const ox=ch.cx*CHUNK,oz=ch.cz*CHUNK;
@@ -502,7 +536,10 @@ function buildChunkMesh(ch){
  list.forEach((v,i)=>{
   m.makeTranslation(v.x+.5,v.y+.5,v.z+.5);mesh.setMatrixAt(i,m);
   const shade=.92+hash2(v.x*3+v.y,v.z*3)*.14;
-  mesh.setColorAt(i,col.set(v.color).multiplyScalar(shade));
+  const [lv,warm]=lightAt(v.x,v.y,v.z);
+  col.set(v.color).multiplyScalar(shade*lv);
+  if(warm>0)col.lerp(new THREE.Color(0xff9a3f),warm*.28);
+  mesh.setColorAt(i,col);
  });
  mesh.castShadow=true;mesh.receiveShadow=true;
  mesh.instanceMatrix.needsUpdate=true;
@@ -763,12 +800,14 @@ function updateHUD(){
  $('toolIcon').textContent=t.icon;$('toolName').textContent=t.name;
  $('toolPower').textContent=`破壊範囲 ${t.radius.toFixed(1)}m　届く距離 ${t.range}m`;
  $('shopMoney').textContent=fmt(S.money);
+ const tb=$('torchBtn');if(tb)tb.textContent=`🔥 松明 ×${S.torches}`;
  const canBuy=TOOLS.some((t,i)=>!S.owned.includes(i)&&S.money>=t.cost)||
-  SKILLS.some(s=>S.skills[s.id]<s.max&&S.money>=skillCost(s));
+  SKILLS.some(s=>S.skills[s.id]<s.max&&S.money>=skillCost(s)&&!lampLocked(s));
  $('shopBtn').classList.toggle('affordable',canBuy);
  $('earthBtn').classList.toggle('hidden',!(S.tool===TOOLS.length-1&&!S.earthDone));
 }
 const skillCost=s=>Math.floor(s.base*Math.pow(s.growth,S.skills[s.id]));
+const lampLocked=s=>s.id==='lamp'&&S.skills.lamp===0&&!S.owned.includes(LAMP_UNLOCK_TOOL);
 
 /* falling rigid bodies (building sections that lost support) */
 const fallingBodies=[];let fallingTotal=0;
@@ -891,6 +930,7 @@ function destroySphere(c,radius,crit=false,comboMul=1){
   const [cx,cz]=chunkOf(x,z);affected.add(chunkKey(cx,cz));
  }
  if(!count)return{count:0,earn:0,fell:0};
+ cleanupTorchesNear(c,radius);
  const earnRef={amount:0,fell:0};
  for(const k of affected){const ch=chunks.get(k);if(ch)collapseChunk(ch,earnRef);}
  earn+=earnRef.amount;
@@ -1108,6 +1148,134 @@ function updateMobs(dt,t){
 /* ---------- tool in hand ---------- */
 const toolGroup=new THREE.Group();scene.add(toolGroup);
 const headlamp=new THREE.PointLight(0xffe8b8,0,34,1.6);scene.add(headlamp);
+/* ---------- torches: cheap placeable light for the early game ----------
+   Headlamp is mid-game; until then ¥10 torches light the caves. */
+const placedTorches=S.placedTorches; /* [[x,y,z],...] persisted in the save */
+const TORCH_RENDER_MAX=800,TORCH_LIGHTS=10;
+const torchStickMesh=new THREE.InstancedMesh(boxGeo,
+ new THREE.MeshStandardMaterial({color:0x7a4f28,roughness:.9}),TORCH_RENDER_MAX);
+const torchFlameMesh=new THREE.InstancedMesh(boxGeo,
+ new THREE.MeshBasicMaterial({color:0xffa63f}),TORCH_RENDER_MAX);
+torchStickMesh.count=0;torchFlameMesh.count=0;
+torchStickMesh.frustumCulled=false;torchFlameMesh.frustumCulled=false;
+scene.add(torchStickMesh,torchFlameMesh);
+const torchLights=[];
+for(let i=0;i<TORCH_LIGHTS;i++){
+ const l=new THREE.PointLight(0xffa63f,0,16,1.8);scene.add(l);torchLights.push(l);
+}
+let torchRenderList=[];
+function rebuildTorchMeshes(){
+ torchRenderList=[...placedTorches]
+  .sort((a,b)=>((a[0]-player.pos.x)**2+(a[2]-player.pos.z)**2)
+              -((b[0]-player.pos.x)**2+(b[2]-player.pos.z)**2))
+  .slice(0,TORCH_RENDER_MAX);
+ const m=new THREE.Matrix4(),q=new THREE.Quaternion(),
+  pv=new THREE.Vector3(),sv=new THREE.Vector3();
+ torchRenderList.forEach(([x,y,z],i)=>{
+  pv.set(x+.5,y+.31,z+.5);sv.set(.15,.62,.15);
+  m.compose(pv,q,sv);torchStickMesh.setMatrixAt(i,m);
+  pv.set(x+.5,y+.8,z+.5);sv.set(.3,.44,.3);
+  m.compose(pv,q,sv);torchFlameMesh.setMatrixAt(i,m);
+ });
+ torchStickMesh.count=torchRenderList.length;
+ torchFlameMesh.count=torchRenderList.length;
+ torchStickMesh.instanceMatrix.needsUpdate=true;
+ torchFlameMesh.instanceMatrix.needsUpdate=true;
+}
+function hasAdjacentSolid(x,y,z){
+ return [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]]
+  .some(([dx,dy,dz])=>voxelAt(x+dx,y+dy,z+dz));
+}
+function placeTorchAt(x,y,z){
+ if(S.torches<=0)return false;
+ if(voxelAt(x,y,z))return false;
+ if(waterCells.has(key3(x,y,z))||lavaCells.has(key3(x,y,z)))return false;
+ if(!hasAdjacentSolid(x,y,z))return false;
+ if(placedTorches.some(([tx,ty,tz])=>tx===x&&ty===y&&tz===z))return false;
+ const px=Math.floor(player.pos.x),py=Math.floor(player.pos.y),pz=Math.floor(player.pos.z);
+ if(x===px&&z===pz&&(y===py||y===py+1))return false;
+ S.torches--;placedTorches.push([x,y,z]);
+ lightCache.clear();
+ for(const [cx,cz] of [[0,0],[1,0],[-1,0],[0,1],[0,-1]]){
+  const ch=chunks.get(chunkKey(Math.floor(x/16)+cx,Math.floor(z/16)+cz));
+  if(ch)buildChunkMesh(ch);
+ }
+ if(placedTorches.length>3000)placedTorches.splice(0,placedTorches.length-3000);
+ rebuildTorchMeshes();sound(5);saveSoon();updateHUD();
+ return true;
+}
+function placeTorch(){
+ if(S.torches<=0){popup(`松明がない（アップグレードで${TORCH_BUNDLE}本 ${fmt(TORCH_PRICE*TORCH_BUNDLE)}）`);return false;}
+ const dir=new THREE.Vector3();camera.getWorldDirection(dir);
+ const origin=camera.position.clone();let prev=null;
+ for(let d=.3;d<=6;d+=.18){
+  const p=origin.clone().addScaledVector(dir,d);
+  const cx=Math.floor(p.x),cy=Math.floor(p.y),cz=Math.floor(p.z);
+  if(voxelAt(cx,cy,cz)){
+   if(prev&&placeTorchAt(prev[0],prev[1],prev[2]))return true;
+   break;
+  }
+  prev=[cx,cy,cz];
+ }
+ /* fallback: on the ground right in front of the player */
+ const fx=Math.floor(player.pos.x-Math.sin(player.yaw)*1.1);
+ const fz=Math.floor(player.pos.z-Math.cos(player.yaw)*1.1);
+ const fy=Math.floor(player.pos.y);
+ if(placeTorchAt(fx,fy,fz)||placeTorchAt(fx,fy+1,fz))return true;
+ popup('そこには松明を置けない');
+ return false;
+}
+function buyTorches(){
+ const cost=TORCH_PRICE*TORCH_BUNDLE;
+ if(S.money<cost)return false;
+ S.money-=cost;S.torches+=TORCH_BUNDLE;
+ sound(7);save();updateHUD();
+ return true;
+}
+function cleanupTorchesNear(c,radius){
+ let removedAny=false;
+ for(let i=placedTorches.length-1;i>=0;i--){
+  const [x,y,z]=placedTorches[i];
+  const d=Math.hypot(x+.5-c.x,y+.5-c.y,z+.5-c.z);
+  if(d<=radius+1.2||(d<=radius+3&&!hasAdjacentSolid(x,y,z))){
+   placedTorches.splice(i,1);removedAny=true;
+  }
+ }
+ if(removedAny){rebuildTorchMeshes();saveSoon();}
+}
+function updateTorchLights(t){
+ /* water puts torches out */
+ let doused=false;
+ for(let i=placedTorches.length-1;i>=0;i--){
+  const [x,y,z]=placedTorches[i];
+  if(Math.abs(x-player.pos.x)>42||Math.abs(z-player.pos.z)>42)continue;
+  if(waterCells.has(key3(x,y,z))){
+   placedTorches.splice(i,1);doused=true;
+   spawnParticles(new THREE.Vector3(x+.5,y+.9,z+.5),10,2.5,0xffffff);
+  }
+ }
+ if(doused){rebuildTorchMeshes();saveSoon();}
+ const near=placedTorches
+  .map(([x,y,z])=>({x,y,z,d:(x+.5-player.pos.x)**2+(y+.5-player.pos.y)**2+(z+.5-player.pos.z)**2}))
+  .filter(o=>o.d<32*32).sort((a,b)=>a.d-b.d);
+ torchLights.forEach((l,i)=>{
+  const o=near[i];
+  if(!o){l.intensity=0;return;}
+  l.position.set(o.x+.5,o.y+.9,o.z+.5);
+  l.intensity=27+Math.sin(t*11+o.x*3.1+o.z*1.7)*5+Math.sin(t*23+o.y)*3;
+ });
+ /* flame flicker on the rendered torches */
+ const m=new THREE.Matrix4(),q=new THREE.Quaternion(),
+  pv=new THREE.Vector3(),sv=new THREE.Vector3();
+ torchRenderList.forEach(([x,y,z],i)=>{
+  const f=1+Math.sin(t*13+x*2.3+z*3.7)*.16;
+  pv.set(x+.5,y+.8,z+.5);sv.set(.3*f,.44*(2-f),.3*f);
+  m.compose(pv,q,sv);torchFlameMesh.setMatrixAt(i,m);
+ });
+ torchFlameMesh.instanceMatrix.needsUpdate=true;
+}
+rebuildTorchMeshes();
+
 function part(geo,color,x,y,z,rx=0,ry=0,rz=0,metal=false){
  const m=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color,roughness:metal?.35:.8,metalness:metal?.7:0}));
  m.position.set(x,y,z);m.rotation.set(rx,ry,rz);toolGroup.add(m);return m;
@@ -1158,15 +1326,22 @@ function renderShop(){
   };
   list.appendChild(b);
  });
- else SKILLS.forEach(s=>{
-  const lv=S.skills[s.id],maxed=lv>=s.max,cost=maxed?0:skillCost(s);
+ else{
+  const tb=document.createElement('button');
+  tb.className='shop-item';tb.disabled=S.money<TORCH_PRICE*TORCH_BUNDLE;
+  tb.innerHTML=`<span class="icon">🔥</span><span><b>松明 ${TORCH_BUNDLE}本　所持 ×${S.torches}</b><small>序盤の地下の明かり。Rキー／右クリック／松明ボタンで壁や床に設置。1本 ${fmt(TORCH_PRICE)}</small></span><span class="price">${fmt(TORCH_PRICE*TORCH_BUNDLE)}</span>`;
+  tb.onclick=()=>{if(buyTorches())renderShop();};
+  list.appendChild(tb);
+  SKILLS.forEach(s=>{
+  const lv=S.skills[s.id],maxed=lv>=s.max,cost=maxed?0:skillCost(s),locked=lampLocked(s);
   const b=document.createElement('button');
-  b.className='shop-item';b.disabled=maxed||S.money<cost;
-  b.innerHTML=`<span class="icon">${s.icon}</span><span><b>${s.name}　Lv.${lv}/${s.max}</b><small>${maxed?'最大レベル':s.desc(lv+1)}</small></span><span class="price">${maxed?'MAX':fmt(cost)}</span>`;
-  b.onclick=()=>{if(S.money<cost||maxed)return;S.money-=cost;S.skills[s.id]++;
+  b.className='shop-item';b.disabled=maxed||locked||S.money<cost;
+  b.innerHTML=`<span class="icon">${s.icon}</span><span><b>${s.name}　Lv.${lv}/${s.max}</b><small>${locked?`中盤で解禁（${TOOLS[LAMP_UNLOCK_TOOL].name}を買うと購入可）。それまでは松明で` :maxed?'最大レベル':s.desc(lv+1)}</small></span><span class="price">${maxed?'MAX':locked?'🔒 中盤':fmt(cost)}</span>`;
+  b.onclick=()=>{if(S.money<cost||maxed||locked)return;S.money-=cost;S.skills[s.id]++;
    sound(7);save();updateHUD();renderShop();};
   list.appendChild(b);
- });
+  });
+ }
  updateHUD();
 }
 function openShop(tab){shopTab=tab||shopTab;$('shop').classList.remove('hidden');
@@ -1231,6 +1406,7 @@ $('freeBtn').onclick=()=>{$('ending').classList.add('hidden');
 addEventListener('keydown',e=>{keys[e.code]=true;
  if(e.code==='Space')e.preventDefault();
  if(e.code==='KeyF')grapple();
+ if(e.code==='KeyR')placeTorch();
  if(e.code==='KeyE'||e.code==='Tab'){e.preventDefault();
   $('shop').classList.contains('hidden')?openShop():$('shop').classList.add('hidden');}});
 addEventListener('keyup',e=>keys[e.code]=false);
@@ -1252,7 +1428,9 @@ document.addEventListener('mousemove',e=>{
  player.yaw-=e.movementX*.0023;
  player.pitch=clamp(player.pitch-e.movementY*.0023,-1.45,1.45);
 });
-canvas.addEventListener('mousedown',e=>{if(e.button===0)smashing=true;});
+canvas.addEventListener('mousedown',e=>{if(e.button===0)smashing=true;
+ if(e.button===2)placeTorch();});
+canvas.addEventListener('contextmenu',e=>e.preventDefault());
 addEventListener('mouseup',()=>smashing=false);
 
 /* touch: drag to look */
@@ -1296,6 +1474,8 @@ hold($('smashBtn'),()=>smashing=true,()=>smashing=false);
 hold($('jumpBtn'),()=>jumpHeld=true,()=>jumpHeld=false);
 $('ropeBtn').addEventListener('touchstart',e=>{e.preventDefault();grapple();},{passive:false});
 $('ropeBtn').addEventListener('mousedown',grapple);
+$('torchBtn').addEventListener('touchstart',e=>{e.preventDefault();placeTorch();},{passive:false});
+$('torchBtn').addEventListener('mousedown',placeTorch);
 
 /* ---------- minimap ---------- */
 const mm=$('minimap').getContext('2d');
@@ -1327,7 +1507,7 @@ banner('広大な世界へようこそ\n全部、壊せる。');
 const clock=new THREE.Clock();
 const dummyM=new THREE.Matrix4(),dummyQ=new THREE.Quaternion(),
  dummyE=new THREE.Euler(),dummyS=new THREE.Vector3(),dummyC=new THREE.Color();
-let posSaveTimer=0,mobSpawnTimer=0,fluidFrame=0,exposure=1;
+let posSaveTimer=0,mobSpawnTimer=0,fluidFrame=0,exposure=1,torchTimer=0;
 function animate(){
  requestAnimationFrame(animate);
  const dt=Math.min(clock.getDelta(),.05),t=clock.elapsedTime;
@@ -1382,20 +1562,20 @@ function animate(){
  clouds.position.x=player.pos.x+((t*1.1)%440)-220;
  clouds.position.z=player.pos.z;
 
- /* sky exposure: solid rock overhead means no sunlight reaches here */
+ /* local light level at the player (graded shade, for lamp/HUD only).
+    The sky, fog and distant scenery are NOT darkened. */
  const px=Math.floor(player.pos.x),pz=Math.floor(player.pos.z);
- let skyVisible=1;
- for(let y=Math.floor(player.pos.y+2);y<=heightAt(px,pz)+12;y++)
-  if(voxelAt(px,y,pz)){skyVisible=0;break;}
- exposure+=(skyVisible-exposure)*Math.min(1,dt*5);
- sun.intensity*=.03+.97*exposure;
- hemiLight.intensity*=.05+.95*exposure;
- scene.background.copy(skyCol).multiplyScalar(.02+.98*exposure);
- scene.fog.color.copy(scene.background);
+ let localLight=0;
+ for(let dx=-1;dx<=1;dx++)for(let dz=-1;dz<=1;dz++)
+  localLight+=lightAt(px+dx,Math.floor(player.pos.y+1),pz+dz)[0];
+ localLight/=9;
+ exposure+=(Math.min(1,localLight)-exposure)*Math.min(1,dt*5);
  headlamp.position.copy(camera.position);
  headlamp.intensity=S.skills.lamp>0
   ?(30+S.skills.lamp*55)*(1.15-exposure)
   :0;
+ torchTimer-=dt;
+ if(torchTimer<=0){torchTimer=.16;updateTorchLights(t);}
  /* tool swing */
  swing=Math.max(0,swing-dt*5.2);
  const sc=Math.sin((1-swing)*Math.PI);
@@ -1504,9 +1684,14 @@ window.__breakEverything={smash,streamChunks,heightAt,biomeAt,
  setPos:(x,y,z)=>{player.pos.set(x,y,z);player.vel.set(0,0,0);streamChunks(x,z,999);},
  give:(money,tool)=>{S.money+=money;if(tool!=null){S.tool=tool;
   if(!S.owned.includes(tool))S.owned.push(tool);buildToolModel();}updateHUD();},
- mobs:()=>mobs.map(m=>m.type),explodeAt,voxelAt,groundHeightAt,
+ mobs:()=>mobs.map(m=>m.type),explodeAt,voxelAt,groundHeightAt,placeTorch,placeTorchAt,buyTorches,
+ torches:()=>({inventory:S.torches,placed:placedTorches.length,
+  lit:torchLights.filter(l=>l.intensity>0).length}),
+ lampInfo:()=>{const s=SKILLS.find(k=>k.id==='lamp');
+  return{cost:skillCost(s),locked:lampLocked(s),level:S.skills.lamp};},
  waterTiles:()=>waterCells.size,
- exposure:()=>exposure,
+ exposure:()=>exposure,lightAt:(x,y,z)=>lightAt(x,y,z)[0],
+ torches:()=>({held:S.torches,placed:S.placedTorches.length}),placeTorchAt,buyTorches,
  physics:()=>({debris:debris.length,fallingBodies:fallingBodies.length,
   waterCells:waterCells.size,lavaCells:lavaCells.size,fallingTotal}),
  addWater:(x,y,z,level=8)=>addFluid(waterCells,x,y,z,level,true),
@@ -1515,6 +1700,7 @@ window.__breakEverything={smash,streamChunks,heightAt,biomeAt,
  oreCount:()=>[...chunks.values()].reduce((n,c)=>n+[...c.vox.values()]
   .filter(v=>['diamond','emerald','goldOre','iron'].includes(v.kind)).length,0),
  state:()=>({money:Math.floor(S.money),destroyed:S.destroyed,tool:S.tool,mobCount:mobs.length,
+  torches:S.torches,placedTorches:placedTorches.length,
   chunks:chunks.size,pos:[player.pos.x,player.pos.y,player.pos.z].map(v=>Math.round(v)),
   biome:biomeAt(Math.floor(player.pos.x),Math.floor(player.pos.z),
    heightAt(Math.floor(player.pos.x),Math.floor(player.pos.z)))})};
