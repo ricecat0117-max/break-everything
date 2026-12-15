@@ -33,6 +33,8 @@ jobs:
           cp tpz/templates/* ~/.local/share/godot/export_templates/4.3.stable/
       - name: Export Web build
         run: |
+          mkdir -p godot/fonts
+          curl -sL -o godot/fonts/NotoSansJP.ttf "https://fonts.gstatic.com/s/notosansjp/v57/-F6jfjtqLzI2JPCgQBnw7HFyzSD-AsregP8VFBEj75s.ttf"
           mkdir -p build/web
           "./Godot_v${GODOT_VERSION}_linux.x86_64" --headless --path godot --export-release "Web" ../build/web/index.html
           ls -la build/web
