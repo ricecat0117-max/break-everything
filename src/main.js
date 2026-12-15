@@ -401,15 +401,28 @@ const renderer=new THREE.WebGLRenderer({canvas,antialias:true});
 renderer.setPixelRatio(Math.min(devicePixelRatio,isTouch?1.6:2));
 renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
 renderer.outputColorSpace=THREE.SRGBColorSpace;
+/* Unreal-style filmic rendering: ACES tone mapping + exposure */
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure=1.12;
 const scene=new THREE.Scene();
 scene.background=new THREE.Color(0x8fd3f4);
-scene.fog=new THREE.Fog(0x8fd3f4,55,135);
+scene.fog=new THREE.FogExp2(0x8fd3f4,.0048); /* aerial perspective */
 const camera=new THREE.PerspectiveCamera(72,1,.1,500);
 const sun=new THREE.DirectionalLight(0xffffff,2.7);
 sun.castShadow=true;sun.shadow.mapSize.set(isTouch?1024:2048,isTouch?1024:2048);
 Object.assign(sun.shadow.camera,{left:-70,right:70,top:70,bottom:-70,near:1,far:220});
+sun.shadow.bias=-0.0004;sun.shadow.normalBias=.6;sun.shadow.radius=4;
 const hemiLight=new THREE.HemisphereLight(0xcfe8ff,0x6a5138,1.1);
 scene.add(sun,sun.target,hemiLight);
+/* gradient sky dome (zenith -> horizon), follows the player */
+const skyDome=new THREE.Mesh(new THREE.SphereGeometry(420,24,14),
+ new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,fog:false,
+  uniforms:{top:{value:new THREE.Color(0x2f7fd0)},bottom:{value:new THREE.Color(0xcfe8f7)}},
+  vertexShader:'varying vec3 vP;void main(){vP=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+  fragmentShader:'uniform vec3 top;uniform vec3 bottom;varying vec3 vP;'+
+   'void main(){float h=normalize(vP).y;float t=pow(max(h,0.0),0.55);'+
+   'gl_FragColor=vec4(mix(bottom,top,t),1.0);}'}));
+scene.add(skyDome);
 
 function noiseTex(){
  const c=document.createElement('canvas');c.width=c.height=64;const x=c.getContext('2d');
@@ -429,7 +442,7 @@ const worldGroup=new THREE.Group();scene.add(worldGroup);
 const waterMat=new THREE.MeshStandardMaterial({color:0x1d7fd4,transparent:true,opacity:.72,roughness:.25,metalness:.1});
 
 /* clouds */
-const clouds=new THREE.InstancedMesh(boxGeo,
+const clouds=new THREE.InstancedMesh(new THREE.SphereGeometry(1,10,7),
  new THREE.MeshStandardMaterial({color:0xffffff,transparent:true,opacity:.85,roughness:1}),90);
 {const m=new THREE.Matrix4(),q=new THREE.Quaternion(),s=new THREE.Vector3(),p=new THREE.Vector3();
  for(let i=0;i<90;i++){p.set(rand(-220,220),rand(52,68),rand(-220,220));
@@ -1685,6 +1698,9 @@ function animate(){
  hemiLight.intensity=.32+dayness*.85;
  stars.material.opacity=clamp(1-dayness*1.6,0,1);
  stars.position.copy(player.pos);
+ skyDome.position.copy(player.pos);
+ skyDome.material.uniforms.bottom.value.copy(skyCol);
+ skyDome.material.uniforms.top.value.copy(skyCol).multiplyScalar(.55);
  sun.position.set(player.pos.x+Math.cos(sunAng)*120,
   player.pos.y+Math.max(14,elev*130),player.pos.z+40);
  sun.target.position.copy(player.pos);
