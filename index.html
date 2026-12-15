@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>ぜんぶ壊せる！ スコップから惑星破壊ドリル</title>
+<meta name="description" content="子供用スコップから始めて、家も山も月も、最後は地球まで丸ごと壊せる3D破壊ゲーム。">
+<link rel="stylesheet" href="./style.css">
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+<div id="app">
+  <canvas id="game"></canvas>
+
+  <header id="hud">
+    <div class="hud-left">
+      <div id="stageLabel">STAGE 1</div>
+      <div id="stageName">砂の城</div>
+      <div id="stageScale"></div>
+      <div id="hpWrap"><div id="hpBar"></div><span id="hpText"></span></div>
+    </div>
+    <div class="hud-right">
+      <div id="money">¥0</div>
+      <div id="combo"></div>
+      <button id="soundBtn" class="icon-btn" aria-label="音の切り替え">🔊</button>
+    </div>
+  </header>
+
+  <div id="banner" class="hidden"></div>
+  <div id="popups"></div>
+  <div id="hint">画面をタップ / クリックで壊す　・　ドラッグで回転</div>
+
+  <nav id="stageNav">
+    <button id="prevStage">◀ 前</button>
+    <button id="respawn">↻ もう一度</button>
+    <button id="nextStage">次 ▶</button>
+  </nav>
+
+  <div id="bottomBar">
+    <button id="toolBtn">
+      <span id="toolIcon">🪣</span>
+      <span><b id="toolName">子供用スコップ</b><small id="toolPower"></small></span>
+    </button>
+    <button id="smashBtn">壊す！</button>
+    <button id="shopBtn">🛠 アップグレード</button>
+  </div>
+
+  <section id="shop" class="hidden" aria-label="アップグレード">
+    <div class="shop-head">
+      <h2>アップグレード</h2>
+      <div id="shopMoney"></div>
+      <button id="closeShop" class="icon-btn">✕</button>
+    </div>
+    <div class="tabs">
+      <button id="tabTools" class="tab active">装備</button>
+      <button id="tabSkills" class="tab">スキル</button>
+    </div>
+    <div id="shopList"></div>
+    <button id="resetBtn">セーブを消して最初から</button>
+  </section>
+
+  <section id="ending" class="hidden">
+    <h1>🌍 地球、完壊。</h1>
+    <p>子供用スコップから始まった破壊は、惑星破壊ドリルで地球を丸ごと壊すところまで来た。</p>
+    <p id="endingStats"></p>
+    <button id="ngPlusBtn">報酬×3でもう一周する</button>
+    <button id="freeBtn">このまま自由に壊し続ける</button>
+  </section>
+</div>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
