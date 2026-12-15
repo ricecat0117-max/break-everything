@@ -29,7 +29,7 @@ button{font:inherit;border:0;cursor:pointer}
 #joystick{position:absolute;left:22px;bottom:calc(112px + env(safe-area-inset-bottom));width:124px;height:124px;border-radius:50%;background:rgba(0,0,0,.28);border:2px solid rgba(255,255,255,.5);touch-action:none}
 #stick{position:absolute;left:50%;top:50%;width:54px;height:54px;border-radius:50%;background:rgba(255,255,255,.82);transform:translate(-50%,-50%)}
 #touchBtns{position:absolute;right:16px;bottom:calc(112px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:12px;align-items:flex-end}
-#jumpBtn{background:rgba(20,24,38,.72);color:#fff;font-weight:900;border-radius:999px;padding:13px 18px;border:2px solid rgba(255,255,255,.4)}
+#jumpBtn,#ropeBtn{background:rgba(20,24,38,.72);color:#fff;font-weight:900;border-radius:999px;padding:13px 18px;border:2px solid rgba(255,255,255,.4)}
 #smashBtn{background:linear-gradient(180deg,#ffcf3f,#ff7a2f);color:#5b2100;font-size:30px;font-weight:1000;border-radius:50%;width:104px;height:104px;box-shadow:0 8px 0 #b64a00,0 16px 30px rgba(0,0,0,.35);touch-action:none}
 #smashBtn:active{transform:translateY(6px);box-shadow:0 2px 0 #b64a00}
 @media (hover:hover) and (pointer:fine){#joystick{display:none}#jumpBtn{display:none}}

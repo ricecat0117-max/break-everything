@@ -28,18 +28,28 @@ const SKILLS=[
  {id:'crit',name:'弱点を見抜く目',icon:'🎯',base:700,growth:2.5,max:8,desc:lv=>`クリティカル率 ${lv*5}%（範囲×1.9・収入×3）`},
  {id:'jet',name:'ジェットパック',icon:'🚀',base:3000,growth:2.6,max:5,desc:lv=>`ジャンプ長押しで飛べる（推進力 Lv.${lv}）`},
  {id:'boots',name:'疾走ブーツ',icon:'👟',base:400,growth:2.2,max:6,desc:lv=>`移動速度 +${lv*16}%`},
+ {id:'rope',name:'ロープランチャー',icon:'🪢',base:2500,growth:2.5,max:5,desc:lv=>`Fキー／ロープボタンで狙った場所へ引っ張られる（射程 ${10+lv*6}m）`},
 ];
 const MILESTONES=[
  [0,'砂場の王者'],[300,'穴掘り名人'],[1500,'村を壊せる男'],[6000,'町を壊せる男'],
  [25000,'都市を壊せる男'],[90000,'島を壊せる男'],[300000,'大陸を壊せる男'],[1000000,'惑星を壊せる男'],
 ];
-const VALUE={sand:1,grass:2,dirt:2,leaves:1,wood:6,planks:7,brick:11,concrete:16,glass:9,steel:34,stone:7,snow:1,roof:13,asphalt:8,gold:120,bedrock:60,barrel:25,flower:3,chest:600};
+const VALUE={sand:1,grass:2,dirt:2,leaves:1,wood:6,planks:7,brick:11,concrete:16,glass:9,steel:34,stone:7,snow:1,roof:13,asphalt:8,gold:120,bedrock:60,barrel:25,flower:3,chest:600,coal:15,iron:45,goldOre:140,diamond:450,emerald:320,lava:5,ruin:20};
 
 /* ---------- save ---------- */
-let S={money:0,tool:0,owned:[0],skills:{drone:0,blast:0,money:0,crit:0,jet:0,boots:0},
+let S={money:0,tool:0,owned:[0],skills:{drone:0,blast:0,money:0,crit:0,jet:0,boots:0,rope:0},
  destroyed:0,ng:0,sound:true,removed:[],pos:null,earthDone:false};
 try{const raw=localStorage.getItem('break-everything-v2');if(raw)S={...S,...JSON.parse(raw)};}catch(e){}
 const removed=new Set(S.removed||[]);
+const removedByChunk=new Map();
+function indexRemoved(k){
+ const [x,,z]=k.split(',').map(Number);
+ const ck=Math.floor(x/16)+','+Math.floor(z/16);
+ if(!removedByChunk.has(ck))removedByChunk.set(ck,new Set());
+ removedByChunk.get(ck).add(k);
+}
+removed.forEach(indexRemoved);
+function addRemoved(x,y,z){const k=key3(x,y,z);removed.add(k);indexRemoved(k);}
 let saveTimer=0;
 function save(){S.removed=[...removed].slice(-60000);
  try{localStorage.setItem('break-everything-v2',JSON.stringify(S));}catch(e){}}
@@ -89,7 +99,7 @@ function terrainKind(x,y,z,h){
 }
 const KIND_COLOR={sand:0xe6cf96,grass:0x62b34e,dirt:0x8a5a36,leaves:0x2e8b47,wood:0x7a4f28,
  planks:0xb98a52,brick:0xb5523c,concrete:0xb9bec6,glass:0x9fd8ef,steel:0x8d99a8,stone:0x7d7d84,
- snow:0xffffff,roof:0x8a3b46,asphalt:0x3c4148,gold:0xffd23f,bedrock:0x33333d,barrel:0xd92b2b,flower:0xff6b9d,chest:0x8a5a1e};
+ snow:0xffffff,roof:0x8a3b46,asphalt:0x3c4148,gold:0xffd23f,bedrock:0x33333d,barrel:0xd92b2b,flower:0xff6b9d,chest:0x8a5a1e,coal:0x2b2b30,iron:0xc9a689,goldOre:0xffd23f,diamond:0x6ff2e8,emerald:0x2ee66b,lava:0xff5a00,ruin:0x6f7a72};
 
 /* ---------- structures (per chunk, deterministic) ---------- */
 function genStructures(cx,cz){
@@ -207,7 +217,71 @@ function genStructures(cx,cz){
  /* 金鉱脈：地下にたまに金 */
  for(let i=0;i<3;i++){const x=ox+(R()*16|0),z=oz+(R()*16|0),y=2+(R()*5|0);
   if(y<heightAt(x,z)-2)put(x,y,z,'gold');}
- return vox;
+
+ /* ---------- underground: caves, ores, lava, ruins ---------- */
+ const air=new Set();
+ const carve=(x,y,z,r=1)=>{
+  for(let dx=-r;dx<=r;dx++)for(let dy=0;dy<=2;dy++)for(let dz=-r;dz<=r;dz++){
+   const vx=x+dx,vy=y+dy,vz=z+dz;
+   if(vy>1&&vy<heightAt(vx,vz))air.add(key3(vx,vy,vz));
+  }
+ };
+ if(centerH>SEA&&R()<.78){
+  /* entrance sinkhole + descending tunnel */
+  let x=ox+3+(R()*10|0),z=oz+3+(R()*10|0),y=heightAt(x,z)-1;
+  const targetY=3+(R()*6|0);
+  let guard=0;
+  while(y>targetY&&guard++<90){
+   carve(x,y,z,R()<.3?1:0);
+   if(R()<.55)y--;
+   x=clamp(x+(R()<.5?-1:1)*(R()<.6?1:0),ox+1,ox+14);
+   z=clamp(z+(R()<.5?-1:1)*(R()<.6?1:0),oz+1,oz+14);
+  }
+  /* horizontal branches + rooms */
+  for(let b=0;b<3;b++){
+   let bx=x,bz=z,by=clamp(y+(R()*5|0)-2,3,14);
+   const dir=[1,0,-1,0][b%4],dirz=[0,1,0,-1][b%4];
+   const len=6+(R()*9|0);
+   for(let i=0;i<len;i++){
+    carve(bx,by,bz,R()<.35?1:0);
+    bx=clamp(bx+dir+(R()<.3?(R()<.5?1:-1):0),ox+1,ox+14);
+    bz=clamp(bz+dirz+(R()<.3?(R()<.5?1:-1):0),oz+1,oz+14);
+    if(R()<.25)by=clamp(by+(R()<.5?1:-1),3,16);
+   }
+   if(R()<.6){ /* room */
+    for(let dx=-3;dx<=3;dx++)for(let dz=-3;dz<=3;dz++)for(let dy=0;dy<4;dy++)
+     if(Math.abs(dx)+Math.abs(dz)<5)carve(bx+dx,by+dy,bz+dz,0);
+    if(R()<.5)put(bx,by,bz,'chest');
+    if(R()<.4){put(bx+2,by,bz+1,'barrel');put(bx+2,by+1,bz+1,'barrel');}
+   }
+  }
+  /* lava pool at the bottom */
+  if(R()<.4){
+   const lx=clamp(x+(R()*5|0)-2,ox+2,ox+13),lz=clamp(z+(R()*5|0)-2,oz+2,oz+13);
+   for(let dx=-2;dx<=2;dx++)for(let dz=-2;dz<=2;dz++)
+    if(Math.abs(dx)+Math.abs(dz)<4)put(lx+dx,2,lz+dz,'lava');
+  }
+  /* ores embedded in cave walls */
+  const oreKinds=['coal','coal','iron','iron','goldOre','emerald','diamond'];
+  for(const k of [...air]){
+   if(R()>.055)continue;
+   const [vx,vy,vz]=k.split(',').map(Number);
+   const kind=oreKinds[R()*oreKinds.length|0];
+   put(vx+(R()<.5?1:-1),vy+(R()*3|0),vz,kind);
+  }
+ }
+ /* underground ruins */
+ if(centerH>SEA&&R()<.09){
+  const rx=ox+4,rz=oz+4,ry=4+(R()*4|0);
+  for(let dx=0;dx<8;dx++)for(let dz=0;dz<8;dz++)for(let dy=0;dy<5;dy++){
+   const edge=dx===0||dx===7||dz===0||dz===7||dy===0||dy===4;
+   if(edge){if(!(dz===7&&dx===4&&dy<3))put(rx+dx,ry+dy,rz+dz,'ruin');}
+   else air.add(key3(rx+dx,ry+dy,rz+dz));
+  }
+  put(rx+3,ry+1,rz+3,'chest');put(rx+4,ry+1,rz+3,'gold');
+  put(rx+5,ry+1,rz+5,'barrel');put(rx+2,ry+1,rz+5,'diamond');
+ }
+ return{vox,air};
 }
 
 /* ---------- three ---------- */
@@ -276,7 +350,8 @@ function topYAt(x,z){
 function voxelAt(x,y,z){
  if(y<0||removed.has(key3(x,y,z)))return null;
  const [cx,cz]=chunkOf(x,z),ch=chunks.get(chunkKey(cx,cz));
- if(ch){const v=ch.vox.get(key3(x,y,z));if(v)return v;}
+ if(ch){if(ch.air.has(key3(x,y,z))&&!ch.vox.has(key3(x,y,z)))return null;
+  const v=ch.vox.get(key3(x,y,z));if(v)return v;}
  const h=heightAt(x,z);
  if(y<=h)return{x,y,z,kind:terrainKind(x,y,z,h)};
  return null;
@@ -300,6 +375,20 @@ function buildChunkMesh(ch){
  }
  for(const v of ch.vox.values())
   if(!removed.has(key3(v.x,v.y,v.z)))list.push(v);
+ /* underground: render solid voxels exposed to caves / dug-out spaces */
+ const seen=new Set(list.map(v=>key3(v.x,v.y,v.z)));
+ const exposed=(x,y,z)=>{
+  const k=key3(x,y,z);
+  if(seen.has(k)||removed.has(k))return;
+  const v=voxelAt(x,y,z);if(!v)return;
+  seen.add(k);list.push({x,y,z,color:v.color??KIND_COLOR[v.kind]});
+ };
+ const airKeys=[...ch.air,...(removedByChunk.get(chunkKey(ch.cx,ch.cz))||[])];
+ for(const k of airKeys){
+  const [x,y,z]=k.split(',').map(Number);
+  exposed(x+1,y,z);exposed(x-1,y,z);exposed(x,y+1,z);
+  exposed(x,y-1,z);exposed(x,y,z+1);exposed(x,y,z-1);
+ }
  if(ch.mesh){worldGroup.remove(ch.mesh);ch.mesh.dispose();}
  if(!list.length){ch.mesh=null;return;}
  const mesh=new THREE.InstancedMesh(boxGeo,voxMat,list.length);
@@ -317,7 +406,8 @@ function buildChunkMesh(ch){
 function ensureChunk(cx,cz){
  const k=chunkKey(cx,cz);
  if(chunks.has(k))return chunks.get(k);
- const ch={cx,cz,vox:genStructures(cx,cz),mesh:null};
+ const gen=genStructures(cx,cz);
+ const ch={cx,cz,vox:gen.vox,air:gen.air,mesh:null};
  chunks.set(k,ch);buildChunkMesh(ch);
  return ch;
 }
@@ -339,11 +429,9 @@ function streamChunks(px,pz,budget=3){
 }
 function groundHeightAt(x,z,fromY=200){
  const xi=Math.floor(x),zi=Math.floor(z);
- let g=topYAt(xi,zi)+1;
- const [cx,cz]=chunkOf(xi,zi),ch=chunks.get(chunkKey(cx,cz));
- if(ch)for(const v of ch.vox.values())
-  if(v.x===xi&&v.z===zi&&v.y+1<=fromY+.6&&v.y+1>g&&!removed.has(key3(v.x,v.y,v.z)))g=v.y+1;
- return g;
+ const start=Math.min(Math.floor(fromY),Math.max(heightAt(xi,zi)+40,60));
+ for(let y=start;y>=0;y--)if(voxelAt(xi,y,zi))return y+1;
+ return 1;
 }
 
 /* ---------- debris & particles ---------- */
@@ -383,11 +471,23 @@ function findSpawn(){
  return{x:.5,z:.5,y:heightAt(0,0)+2};
 }
 const spawn=S.pos||findSpawn();
-const player={pos:new THREE.Vector3(spawn.x,spawn.y,spawn.z),vel:new THREE.Vector3(),
+const player={hp:100,pos:new THREE.Vector3(spawn.x,spawn.y,spawn.z),vel:new THREE.Vector3(),
  yaw:rand(0,6.28),pitch:-.08,onGround:false};
 const keys={};let joy={x:0,y:0},smashing=false,jumpHeld=false;
 let shake=0,swing=0,combo=0,comboUntil=0,lastSmash=0,autoAcc=0,transitioning=false;
 
+function damage(amount,cause){
+ if(transitioning||amount<=0)return;
+ player.hp-=amount;shake=Math.min(2,shake+.7);
+ popup(`💥 ${cause}ダメージ！`);
+ if(player.hp<=0){
+  const lost=Math.floor(S.money*.1);S.money-=lost;player.hp=100;
+  const sp=findSpawn();player.pos.set(sp.x,sp.y,sp.z);player.vel.set(0,0,0);
+  banner(`やられた…\n${fmt(lost)} 落として復活`);
+  streamChunks(player.pos.x,player.pos.z,999);
+ }
+ updateHUD();
+}
 function movePlayer(dt){
  const speed=(keys.ShiftLeft||keys.ShiftRight?11.5:7)*(1+S.skills.boots*.16);
  let f=(keys.KeyW?1:0)-(keys.KeyS?1:0)-joy.y;
@@ -396,7 +496,7 @@ function movePlayer(dt){
  const sin=Math.sin(player.yaw),cos=Math.cos(player.yaw);
  const vx=(-sin*f+cos*s)*speed,vz=(-cos*f-sin*s)*speed;
  const inWater=player.pos.y<SEA+.6;
- player.vel.y+=(inWater?-7:-27)*dt;
+ player.vel.y=Math.max(-34,player.vel.y+(inWater?-7:-27)*dt);
  if(inWater)player.vel.y=clamp(player.vel.y,-3.5,3.5);
  if(jumpHeld||keys.Space){
   if(player.onGround&&!inWater){player.vel.y=9.2;player.onGround=false;}
@@ -412,7 +512,9 @@ function movePlayer(dt){
  tryMove(player.pos.x,player.pos.z+vz*dt);
  player.pos.y+=player.vel.y*dt;
  const g=groundHeightAt(player.pos.x,player.pos.z,player.pos.y+1.3);
- if(player.pos.y<=g){player.pos.y=g;player.vel.y=0;player.onGround=true;}
+ if(player.pos.y<=g){
+  if(!player.onGround&&player.vel.y<-17)damage((-player.vel.y-17)*2.2,'落下');
+  player.pos.y=g;player.vel.y=0;player.onGround=true;}
  else player.onGround=false;
  if(player.pos.y<2)player.pos.y=2;
 }
@@ -437,10 +539,11 @@ function scaleTitle(){
 }
 function updateHUD(){
  $('money').textContent=fmt(S.money);
- $('destroyed').textContent=`壊した塊 ${S.destroyed.toLocaleString()}`;
+ $('destroyed').textContent=`壊した塊 ${S.destroyed.toLocaleString()}　${'❤️'.repeat(Math.ceil(player.hp/20))}${'🖤'.repeat(5-Math.ceil(player.hp/20))}`;
  $('scaleTitle').textContent=scaleTitle()+(S.ng?`（${S.ng+1}周目）`:'');
  const xi=Math.floor(player.pos.x),zi=Math.floor(player.pos.z);
- $('place').textContent=`${biomeAt(xi,zi,heightAt(xi,zi))}　座標 ${xi}, ${zi}　高度 ${Math.floor(player.pos.y)}m`;
+ const underground=player.pos.y<heightAt(xi,zi)-4;
+ $('place').textContent=`${underground?'地下洞窟':biomeAt(xi,zi,heightAt(xi,zi))}　座標 ${xi}, ${zi}　高度 ${Math.floor(player.pos.y)}m`;
  const t=TOOLS[S.tool];
  $('toolIcon').textContent=t.icon;$('toolName').textContent=t.name;
  $('toolPower').textContent=`破壊範囲 ${t.radius.toFixed(1)}m　届く距離 ${t.range}m`;
@@ -469,7 +572,7 @@ function collapseChunk(ch,earnRef){
  }
  let fell=0;
  for(const v of alive)if(!supported.has(key3(v.x,v.y,v.z))){
-  removed.add(key3(v.x,v.y,v.z));fell++;
+  addRemoved(v.x,v.y,v.z);fell++;
   if(fell<=70)spawnDebris(v.x,v.y,v.z,v.color,3.5);
   earnRef.amount+=(VALUE[v.kind]||5)*.5*moneyMul();
  }
@@ -519,7 +622,7 @@ function destroySphere(c,radius,crit=false,comboMul=1){
   if(dx*dx+dy*dy+dz*dz>r2)continue;
   const v=voxelAt(x,y,z);if(!v)continue;
   if(v.kind==='bedrock'&&S.tool<TOOLS.length-1)continue;
-  removed.add(key3(x,y,z));count++;
+  addRemoved(x,y,z);count++;
   earn+=(VALUE[v.kind]||5)*moneyMul()*comboMul*(crit?3:1);
   if(v.kind==='barrel')
    pendingExplosions.push({pos:new THREE.Vector3(x+.5,y+.5,z+.5),
@@ -744,6 +847,7 @@ function updateMobs(dt,t){
 
 /* ---------- tool in hand ---------- */
 const toolGroup=new THREE.Group();scene.add(toolGroup);
+const headlamp=new THREE.PointLight(0xffe8b8,0,34,1.6);scene.add(headlamp);
 function part(geo,color,x,y,z,rx=0,ry=0,rz=0,metal=false){
  const m=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color,roughness:metal?.35:.8,metalness:metal?.7:0}));
  m.position.set(x,y,z);m.rotation.set(rx,ry,rz);toolGroup.add(m);return m;
@@ -866,9 +970,19 @@ $('freeBtn').onclick=()=>{$('ending').classList.add('hidden');
 /* ---------- input ---------- */
 addEventListener('keydown',e=>{keys[e.code]=true;
  if(e.code==='Space')e.preventDefault();
+ if(e.code==='KeyF')grapple();
  if(e.code==='KeyE'||e.code==='Tab'){e.preventDefault();
   $('shop').classList.contains('hidden')?openShop():$('shop').classList.add('hidden');}});
 addEventListener('keyup',e=>keys[e.code]=false);
+function grapple(){
+ if(S.skills.rope<=0){popup('ロープはスキルで買えるよ');return;}
+ const hit=aimPoint(10+S.skills.rope*6);
+ if(!hit)return;
+ const dir=hit.point.clone().sub(player.pos).normalize();
+ player.vel.copy(dir.multiplyScalar(17+S.skills.rope*2.5));
+ player.vel.y+=3.5;swing=1;sound(6);
+ spawnParticles(hit.point,14,5,0xffffff);
+}
 canvas.addEventListener('click',()=>{
  if(!isTouch&&document.pointerLockElement!==canvas)canvas.requestPointerLock&&canvas.requestPointerLock();
  $('hint').style.opacity=.55;
@@ -920,6 +1034,8 @@ const hold=(el,on,off)=>{
 };
 hold($('smashBtn'),()=>smashing=true,()=>smashing=false);
 hold($('jumpBtn'),()=>jumpHeld=true,()=>jumpHeld=false);
+$('ropeBtn').addEventListener('touchstart',e=>{e.preventDefault();grapple();},{passive:false});
+$('ropeBtn').addEventListener('mousedown',grapple);
 
 /* ---------- minimap ---------- */
 const mm=$('minimap').getContext('2d');
@@ -958,6 +1074,9 @@ function animate(){
 
  if(!transitioning){
   movePlayer(dt);
+  const underVoxel=voxelAt(Math.floor(player.pos.x),Math.floor(player.pos.y-.4),Math.floor(player.pos.z));
+  if(underVoxel&&underVoxel.kind==='lava'){damage(26*dt,'溶岩');player.vel.y=7;}
+  if(player.hp<100)player.hp=Math.min(100,player.hp+dt*2.2);
   streamChunks(player.pos.x,player.pos.z,2);
   if(smashing)smash();
   if(S.skills.drone>0){autoAcc+=dt*(0.35+S.skills.drone*.3);
@@ -1003,6 +1122,9 @@ function animate(){
  clouds.position.x=player.pos.x+((t*1.1)%440)-220;
  clouds.position.z=player.pos.z;
 
+ headlamp.position.copy(camera.position);
+ headlamp.intensity=(player.pos.y<heightAt(Math.floor(player.pos.x),Math.floor(player.pos.z))-3)
+  ?260:(1-dayness)*90;
  /* tool swing */
  swing=Math.max(0,swing-dt*5.2);
  const sc=Math.sin((1-swing)*Math.PI);
@@ -1072,9 +1194,13 @@ window.__breakEverything={smash,streamChunks,heightAt,biomeAt,
  teleport:(x,z)=>{player.pos.set(x,heightAt(Math.floor(x),Math.floor(z))+3,z);
   streamChunks(x,z,999);},
  look:(yaw,pitch)=>{player.yaw=yaw;player.pitch=pitch;},
+ setPos:(x,y,z)=>{player.pos.set(x,y,z);player.vel.set(0,0,0);streamChunks(x,z,999);},
  give:(money,tool)=>{S.money+=money;if(tool!=null){S.tool=tool;
   if(!S.owned.includes(tool))S.owned.push(tool);buildToolModel();}updateHUD();},
- mobs:()=>mobs.map(m=>m.type),explodeAt,
+ mobs:()=>mobs.map(m=>m.type),explodeAt,voxelAt,groundHeightAt,
+ caveChunks:()=>[...chunks.values()].filter(c=>c.air.size>40).length,
+ oreCount:()=>[...chunks.values()].reduce((n,c)=>n+[...c.vox.values()]
+  .filter(v=>['diamond','emerald','goldOre','iron'].includes(v.kind)).length,0),
  state:()=>({money:Math.floor(S.money),destroyed:S.destroyed,tool:S.tool,mobCount:mobs.length,
   chunks:chunks.size,pos:[player.pos.x,player.pos.y,player.pos.z].map(v=>Math.round(v)),
   biome:biomeAt(Math.floor(player.pos.x),Math.floor(player.pos.z),
