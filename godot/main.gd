@@ -317,17 +317,23 @@ func _build_mobs() -> void:
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
+	# Japanese font (web builds cannot use device fonts -> mojibake without this)
+	var jp_font: Font = null
+	if ResourceLoader.exists("res://fonts/NotoSansJP.ttf"):
+		jp_font = load("res://fonts/NotoSansJP.ttf")
 	hud_label = Label.new()
 	hud_label.position = Vector2(16, 12)
 	hud_label.add_theme_font_size_override("font_size", 26)
 	hud_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.7))
 	hud_label.add_theme_constant_override("shadow_offset_x", 2)
 	hud_label.add_theme_constant_override("shadow_offset_y", 2)
+	if jp_font: hud_label.add_theme_font_override("font", jp_font)
 	layer.add_child(hud_label)
 	var help := Label.new()
 	help.text = "WASD移動 / マウス視点 / クリックで壊す / Eで装備アップグレード\nスマホ: 左ドラッグ移動・右ドラッグ視点・「壊す！」ボタン"
 	help.position = Vector2(16, 96)
 	help.add_theme_font_size_override("font_size", 17)
+	if jp_font: help.add_theme_font_override("font", jp_font)
 	layer.add_child(help)
 	var smash_btn := Button.new()
 	smash_btn.text = "壊す！"
@@ -336,6 +342,7 @@ func _build_hud() -> void:
 	smash_btn.position = Vector2(-180, -120)
 	smash_btn.add_theme_font_size_override("font_size", 32)
 	smash_btn.pressed.connect(func() -> void: smash())
+	if jp_font: smash_btn.add_theme_font_override("font", jp_font)
 	layer.add_child(smash_btn)
 	var jump_btn := Button.new()
 	jump_btn.text = "ジャンプ"
@@ -345,6 +352,7 @@ func _build_hud() -> void:
 	jump_btn.pressed.connect(func() -> void:
 		if player.is_on_floor():
 			player.velocity.y = 8.5)
+	if jp_font: jump_btn.add_theme_font_override("font", jp_font)
 	layer.add_child(jump_btn)
 
 func _update_hud() -> void:
