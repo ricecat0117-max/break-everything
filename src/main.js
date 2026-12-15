@@ -420,6 +420,7 @@ function noiseTex(){
  const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;return t;
 }
 const boxGeo=new THREE.BoxGeometry(1,1,1);
+const rockGeo=new THREE.IcosahedronGeometry(.55,0); /* irregular rock fragment, not a cube */
 const voxMat=new THREE.MeshStandardMaterial({map:noiseTex(),roughness:.93});
 const worldGroup=new THREE.Group();scene.add(worldGroup);
 
@@ -498,21 +499,54 @@ function lightAt(x,y,z){
  lightCache.set(k,out);
  return out;
 }
+/* smooth terrain: continuous heightfield surface with smooth normals.
+   The world is not made of cubes; only the destruction logic uses a grid. */
+function smoothTopY(x,z){
+ let sum=0,w=0;
+ for(let dx=-1;dx<=1;dx++)for(let dz=-1;dz<=1;dz++){
+  const weight=(dx===0&&dz===0)?4:(dx===0||dz===0)?2:1;
+  sum+=(topYAt(x+dx,z+dz)+1)*weight;w+=weight;
+ }
+ return sum/w;
+}
+const terrainMat=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.95,metalness:0});
+function buildTerrainMesh(ch){
+ if(ch.terrainMesh){worldGroup.remove(ch.terrainMesh);
+  ch.terrainMesh.geometry.dispose();ch.terrainMesh=null;}
+ const ox=ch.cx*CHUNK,oz=ch.cz*CHUNK,N=CHUNK;
+ const pos=[],col=[],idx=[];
+ const c=new THREE.Color();
+ for(let iz=0;iz<=N;iz++)for(let ix=0;ix<=N;ix++){
+  const x=ox+ix,z=oz+iz;
+  const y=smoothTopY(x,z);
+  pos.push(x,y,z);
+  const h=heightAt(x,z),top=topYAt(x,z);
+  const kind=terrainKind(x,top,z,h);
+  const slope=Math.abs(smoothTopY(x+1,z)-smoothTopY(x-1,z))
+             +Math.abs(smoothTopY(x,z+1)-smoothTopY(x,z-1));
+  c.set(slope>1.6?KIND_COLOR.stone:KIND_COLOR[kind]);
+  const lv=lightAt(x,top,z)[0];
+  c.multiplyScalar((.9+hash2(x*3,z*3)*.16)*Math.max(.1,lv));
+  col.push(c.r,c.g,c.b);
+ }
+ for(let iz=0;iz<N;iz++)for(let ix=0;ix<N;ix++){
+  const a=iz*(N+1)+ix,b=a+1,d=a+N+1,e=d+1;
+  idx.push(a,d,b,b,d,e);
+ }
+ const geo=new THREE.BufferGeometry();
+ geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+ geo.setAttribute('color',new THREE.Float32BufferAttribute(col,3));
+ geo.setIndex(idx);
+ geo.computeVertexNormals();
+ const mesh=new THREE.Mesh(geo,terrainMat);
+ mesh.castShadow=true;mesh.receiveShadow=true;
+ ch.terrainMesh=mesh;worldGroup.add(mesh);
+}
 function buildChunkMesh(ch){
+ buildTerrainMesh(ch);
  const list=[];
  const ox=ch.cx*CHUNK,oz=ch.cz*CHUNK;
- for(let x=ox;x<ox+CHUNK;x++)for(let z=oz;z<oz+CHUNK;z++){
-  const top=topYAt(x,z);if(top<0)continue;
-  const h=heightAt(x,z);
-  const nMin=Math.min(topYAt(x+1,z),topYAt(x-1,z),topYAt(x,z+1),topYAt(x,z-1));
-  const from=Math.max(nMin,top-7,0);
-  for(let y=from;y<=top;y++){
-   if(removed.has(key3(x,y,z)))continue;
-   if(ch.vox.has(key3(x,y,z)))continue;
-   const kind=terrainKind(x,y,z,h);
-   list.push({x,y,z,color:KIND_COLOR[kind]});
-  }
- }
+ /* surface is the smooth heightfield; cubes remain only underground */
  for(const v of ch.vox.values())
   if(!removed.has(key3(v.x,v.y,v.z)))list.push(v);
  /* underground: render solid voxels exposed to caves / dug-out spaces */
@@ -566,6 +600,7 @@ function streamChunks(px,pz,budget=3){
  for(const [k,ch] of chunks)
   if(Math.abs(ch.cx-pcx)>RENDER_R+1||Math.abs(ch.cz-pcz)>RENDER_R+1){
    if(ch.mesh){worldGroup.remove(ch.mesh);ch.mesh.dispose();}
+   if(ch.terrainMesh){worldGroup.remove(ch.terrainMesh);ch.terrainMesh.geometry.dispose();}
    chunks.delete(k);
   }
  return missing.length;
@@ -674,7 +709,7 @@ function coolLava(){
 
 /* ---------- debris & particles ---------- */
 const DEBRIS_MAX=700;
-const debrisMesh=new THREE.InstancedMesh(boxGeo,
+const debrisMesh=new THREE.InstancedMesh(rockGeo,
  new THREE.MeshStandardMaterial({map:voxMat.map,roughness:.95}),DEBRIS_MAX);
 debrisMesh.castShadow=true;debrisMesh.count=0;scene.add(debrisMesh);
 let debris=[];
@@ -685,7 +720,8 @@ function spawnDebris(x,y,z,color,force=7,kind='stone'){
  debris.push({p:new THREE.Vector3(x+.5,y+.5,z+.5),
   v:new THREE.Vector3(rand(-1,1),rand(.4,1.5),rand(-1,1)).normalize().multiplyScalar(rand(force*.4,force)),
   q:new THREE.Quaternion(),av:new THREE.Vector3(rand(-6,6),rand(-6,6),rand(-6,6)),
-  s:rand(.26,.5),color,life:rand(4,7),rest:RESTITUTION[kind]??.3,sleep:false});
+  s:rand(.26,.5),dims:[rand(.55,1.25),rand(.45,.95),rand(.55,1.25)],
+  color,life:rand(4,7),rest:RESTITUTION[kind]??.3,sleep:false});
 }
 const P_MAX=1200,pPos=new Float32Array(P_MAX*3),pVel=[],pLife=new Float32Array(P_MAX);
 let pHead=0;
@@ -822,7 +858,7 @@ const PILE_MAX=14000;
 function pileTopAt(x,z){
  return pileHeight.get(Math.floor(x)+','+Math.floor(z))||0;
 }
-function settleFragment(fx,fy,fz,size,color){
+function settleFragment(fx,fy,fz,size,color,dims=[1,.8,1],quat=null){
  /* roll downhill until the slope is gentle enough (angle of repose) */
  let x=fx,z=fz;
  for(let guard=0;guard<24;guard++){
@@ -841,8 +877,9 @@ function settleFragment(fx,fy,fz,size,color){
  const ground=groundHeightAt(x,z,fy+3);
  const base=Math.max(ground,pileTopAt(x,z));
  const y=base+size/2;
- rubblePieces.push({x,y,z,s:size,color,
-  rx:rand(0,3.14),ry:rand(0,3.14),rz:rand(0,3.14)});
+ rubblePieces.push({x,y,z,s:size,dims,color,
+  q:quat?quat.clone():new THREE.Quaternion().setFromEuler(
+   new THREE.Euler(rand(0,3.14),rand(0,3.14),rand(0,3.14)))});
  pileHeight.set(Math.floor(x)+','+Math.floor(z),base+size*.62);
  if(rubblePieces.length>PILE_MAX)rubblePieces.splice(0,rubblePieces.length-PILE_MAX);
  rubbleDirty=true;
@@ -850,7 +887,7 @@ function settleFragment(fx,fy,fz,size,color){
 let rubbleMesh=null,rubbleDirty=true;
 function renderRubble(){
  if(!rubbleMesh){
-  rubbleMesh=new THREE.InstancedMesh(boxGeo,voxMat,PILE_MAX);
+  rubbleMesh=new THREE.InstancedMesh(rockGeo,voxMat,PILE_MAX);
   rubbleMesh.frustumCulled=false;rubbleMesh.castShadow=true;
   rubbleMesh.receiveShadow=true;scene.add(rubbleMesh);
  }
@@ -863,8 +900,8 @@ function renderRubble(){
  for(const f of rubblePieces){
   if(Math.abs(f.x-player.pos.x)>85||Math.abs(f.z-player.pos.z)>85)continue;
   if(i>=PILE_MAX)break;
-  e.set(f.rx,f.ry,f.rz);q.setFromEuler(e);
-  pv.set(f.x,f.y,f.z);sv.set(f.s,f.s*.8,f.s);
+  q.copy(f.q);
+  pv.set(f.x,f.y,f.z);sv.set(f.s*f.dims[0],f.s*f.dims[1],f.s*f.dims[2]);
   m.compose(pv,q,sv);rubbleMesh.setMatrixAt(i,m);
   const lv=lightAt(Math.floor(f.x),Math.floor(f.y),Math.floor(f.z))[0];
   rubbleMesh.setColorAt(i,col.set(f.color).multiplyScalar(Math.max(.12,lv)));
@@ -1677,38 +1714,71 @@ function animate(){
  toolGroup.rotateX(-.3-sc*1.0);toolGroup.rotateZ(.22);
  if(S.tool===TOOLS.length-1)toolGroup.rotateY(t*16);
 
- /* debris rigid-body physics: gravity, spin, voxel collision, bounce, friction, sleep */
+ /* fragment rigid-body physics: each piece has its own shape (dims) and
+    orientation. Contact with a slope produces torque from the offset of
+    the contact point, so a piece landing on a diagonal face tips and
+    rolls downhill along the slope, not straight down. */
  for(let i=debris.length-1;i>=0;i--){
   const d=debris[i];d.life-=dt;
   if(!d.sleep){
    d.v.y-=24*dt;
-   const steps=2;
-   for(let st=0;st<steps;st++){
-    const nx=d.p.x+d.v.x*dt/steps,ny=d.p.y+d.v.y*dt/steps,nz=d.p.z+d.v.z*dt/steps;
-    if(voxelAt(Math.floor(nx),Math.floor(d.p.y),Math.floor(d.p.z))){d.v.x*=-d.rest;d.av.multiplyScalar(.7);}
-    else d.p.x=nx;
-    if(voxelAt(Math.floor(d.p.x),Math.floor(d.p.y),Math.floor(nz))){d.v.z*=-d.rest;d.av.multiplyScalar(.7);}
-    else d.p.z=nz;
-    const g=groundHeightAt(d.p.x,d.p.z,d.p.y+1.5);
-    if(ny<g+d.s/2){
-     d.p.y=g+d.s/2;
-     if(Math.abs(d.v.y)>1.6){d.v.y*=-d.rest;d.v.x*=.78;d.v.z*=.78;d.av.multiplyScalar(.65);}
-     else{d.v.y=0;d.v.x*=.82;d.v.z*=.82;d.av.multiplyScalar(.75);
-      if(d.v.lengthSq()<.04)d.sleep=true;}
-    }else d.p.y=ny;
+   d.p.addScaledVector(d.v,dt);
+   /* wall collision */
+   if(voxelAt(Math.floor(d.p.x),Math.floor(d.p.y),Math.floor(d.p.z))){
+    d.p.addScaledVector(d.v,-dt);
+    d.v.multiplyScalar(-d.rest);d.av.multiplyScalar(.7);
+   }
+   const surfY=Math.max(groundHeightAt(d.p.x,d.p.z,d.p.y+1.5),pileTopAt(d.p.x,d.p.z));
+   const halfH=d.s*d.dims[1]/2;
+   if(d.p.y<surfY+halfH){
+    /* surface normal from the local slope (terrain + pile gradient) */
+    const e=.7;
+    const hx=Math.max(groundHeightAt(d.p.x+e,d.p.z,d.p.y+2),pileTopAt(d.p.x+e,d.p.z))
+            -Math.max(groundHeightAt(d.p.x-e,d.p.z,d.p.y+2),pileTopAt(d.p.x-e,d.p.z));
+    const hz=Math.max(groundHeightAt(d.p.x,d.p.z+e,d.p.y+2),pileTopAt(d.p.x,d.p.z+e))
+            -Math.max(groundHeightAt(d.p.x,d.p.z-e,d.p.y+2),pileTopAt(d.p.x,d.p.z-e));
+    const n=new THREE.Vector3(-hx/(2*e),1,-hz/(2*e)).normalize();
+    d.p.y=surfY+halfH;
+    const vn=d.v.dot(n);
+    if(vn<0){
+     /* bounce along the normal, friction along the tangent */
+     const vt=d.v.clone().addScaledVector(n,-vn);
+     d.v.copy(vt.multiplyScalar(.72)).addScaledVector(n,-vn*d.rest);
+     /* torque: contact point is offset below the centre of mass */
+     const r=new THREE.Vector3(rand(-.4,.4)*d.s,-halfH,rand(-.4,.4)*d.s);
+     const impulse=n.clone().multiplyScalar(-vn*1.4);
+     d.av.add(new THREE.Vector3(
+      r.y*impulse.z-r.z*impulse.y,
+      r.z*impulse.x-r.x*impulse.z,
+      r.x*impulse.y-r.y*impulse.x).multiplyScalar(2.2/(d.s+.2)));
+    }
+    /* gravity component along the slope: steep face => rolls downhill */
+    const slope=Math.hypot(hx,hz)/(2*e);
+    if(slope>.28){
+     const downhill=new THREE.Vector3(-hx,0,-hz).normalize();
+     d.v.addScaledVector(downhill,24*slope*dt*.85);
+     /* rolling rotation: omega = (n x v) / radius */
+     const roll=new THREE.Vector3(
+      n.y*d.v.z-n.z*d.v.y,n.z*d.v.x-n.x*d.v.z,n.x*d.v.y-n.y*d.v.x)
+      .multiplyScalar(1/Math.max(.12,halfH));
+     d.av.lerp(roll,Math.min(1,dt*7));
+    }else{
+     d.v.x*=.86;d.v.z*=.86;d.av.multiplyScalar(.78);
+    }
+    if(d.v.lengthSq()<.05&&d.av.lengthSq()<.6&&slope<=.28)d.sleep=true;
    }
    const w=d.av.length();
    if(w>.01){_q.setFromAxisAngle(_v.copy(d.av).normalize(),w*dt);d.q.premultiply(_q);}
   }
   if(d.sleep||(d.life<=0&&d.p.y<groundHeightAt(d.p.x,d.p.z,d.p.y+2)+2)){
-   settleFragment(d.p.x,d.p.y,d.p.z,d.s,d.color);
+   settleFragment(d.p.x,d.p.y,d.p.z,d.s,d.color,d.dims,d.q);
    debris.splice(i,1);continue;
   }
-  if(d.life<=0)d.life=1.5; /* still flying: keep simulating */
+  if(d.life<=0)d.life=1.5;
  }
  debrisMesh.count=debris.length;
  debris.forEach((d,i)=>{
-  dummyS.setScalar(d.s*Math.min(1,d.life));
+  dummyS.set(d.s*d.dims[0],d.s*d.dims[1],d.s*d.dims[2]).multiplyScalar(Math.min(1,d.life));
   dummyM.compose(d.p,d.q,dummyS);
   debrisMesh.setMatrixAt(i,dummyM);
   debrisMesh.setColorAt(i,dummyC.set(d.color));
