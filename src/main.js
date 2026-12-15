@@ -85,7 +85,7 @@ function biomeAt(x,z,h){
  return m>.58?'森':'草原';
 }
 function terrainKind(x,y,z,h){
- if(y<=1)return'bedrock';
+ if(y<=2)return'bedrock';
  const depth=h-y;
  if(depth>=4)return'stone';
  if(depth>=1)return h<=SEA+1?'sand':'dirt';
@@ -102,9 +102,90 @@ const KIND_COLOR={sand:0xe6cf96,grass:0x62b34e,dirt:0x8a5a36,leaves:0x2e8b47,woo
  snow:0xffffff,roof:0x8a3b46,asphalt:0x3c4148,gold:0xffd23f,bedrock:0x33333d,barrel:0xd92b2b,flower:0xff6b9d,chest:0x8a5a1e,coal:0x2b2b30,iron:0xc9a689,goldOre:0xffd23f,diamond:0x6ff2e8,emerald:0x2ee66b,lava:0xff5a00,ruin:0x6f7a72};
 
 /* ---------- structures (per chunk, deterministic) ---------- */
+/* ---------- underground empire (rare) ---------- */
+const EMPIRE_FIXED={x:320,z:-256};
+function empireCentersNear(cx,cz){
+ const centers=[EMPIRE_FIXED];
+ const R=384;
+ for(let rx=-1;rx<=1;rx++)for(let rz=-1;rz<=1;rz++){
+  const gx=Math.floor(cx*CHUNK/R)+rx,gz=Math.floor(cz*CHUNK/R)+rz;
+  if(hash2(gx*7+31,gz*7+17)<.20)
+   centers.push({x:gx*R+120+hash2(gx,gz)*140|0,z:gz*R+120+hash2(gz,gx)*140|0});
+ }
+ return centers;
+}
+function genEmpireSlice(cx,cz,put,air){
+ const ox=cx*CHUNK,oz=cz*CHUNK;
+ const inChunk=(x,z)=>x>=ox&&x<ox+CHUNK&&z>=oz&&z<oz+CHUNK;
+ for(const c of empireCentersNear(cx,cz)){
+  const W=34,D=26,FLOOR=5,H=15; /* hall 68 x 52, floor y=5 */
+  if(Math.abs(ox+8-c.x)>W+40||Math.abs(oz+8-c.z)>D+40)continue;
+  const eput=(x,y,z,kind,color)=>{if(inChunk(x,z))put(x,y,z,kind,color);};
+  const eair=(x,y,z)=>{if(inChunk(x,z)&&y>2)air.add(key3(x,y,z));};
+  for(let x=c.x-W;x<=c.x+W;x++)for(let z=c.z-D;z<=c.z+D;z++){
+   if(!inChunk(x,z))continue;
+   const edge=Math.abs(x-c.x)===W||Math.abs(z-c.z)===D;
+   eput(x,FLOOR,z,(x+z)%7===0?'gold':'ruin',(x+z)%7===0?undefined:0x7d8a80);
+   for(let y=FLOOR+1;y<FLOOR+H;y++){
+    if(edge)eput(x,y,z,'ruin',0x5f6a62);
+    else eair(x,y,z);
+   }
+   eput(x,FLOOR+H,z,'ruin',0x4a544e);
+   /* pillars */
+   if((x-c.x)%11===0&&(z-c.z)%11===0&&Math.abs(x-c.x)<W-4&&Math.abs(z-c.z)<D-4)
+    for(let y=FLOOR+1;y<FLOOR+H;y++)eput(x,y,z,'ruin',0x9aa89c);
+   /* lava moat just inside the walls */
+   if(Math.abs(x-c.x)===W-2||Math.abs(z-c.z)===D-2)
+    if((x+z)%3!==0)eput(x,FLOOR+1,z,'lava');
+  }
+  /* houses of the empire */
+  for(const [hx,hz] of [[-24,-14],[-24,8],[16,-14],[16,8],[-8,14],[6,-18]]){
+   const bx=c.x+hx,bz=c.z+hz;
+   for(let dx=0;dx<7;dx++)for(let dz=0;dz<6;dz++)for(let dy=1;dy<=4;dy++){
+    const edge=dx===0||dx===6||dz===0||dz===5;
+    if(edge&&!(dz===5&&dx===3&&dy<=2))
+     eput(bx+dx,FLOOR+dy,bz+dz,(dx+dz)%3===0?'glass':'ruin',0xa89880);
+   }
+   for(let i=0;i<3;i++)for(let dx=-i;dx<7+i;dx++)for(let dz=-i;dz<6+i;dz++)
+    if(dx===-i||dx===6+i||dz===-i||dz===5+i)eput(bx+dx,FLOOR+5+i,bz+dz,'roof',0x6a3a8a);
+   eput(bx+3,FLOOR+1,bz+2,'chest');
+  }
+  /* castle keep at the centre */
+  for(let dx=-6;dx<=6;dx++)for(let dz=-5;dz<=5;dz++)for(let dy=1;dy<=11;dy++){
+   const edge=Math.abs(dx)===6||Math.abs(dz)===5;
+   if(edge&&!(dz===5&&dx===0&&dy<=3))
+    eput(c.x+dx,FLOOR+dy,c.z+dz,(dx+dy)%4===0?'glass':'ruin',0xb8b0a0);
+   else if(dy===11)eput(c.x+dx,FLOOR+dy,c.z+dz,'ruin',0x8a8272);
+  }
+  for(const [tx,tz] of [[-7,-6],[7,-6],[-7,6],[7,6]])
+   for(let dy=1;dy<=14;dy++)eput(c.x+tx,FLOOR+dy,c.z+tz,'ruin',0x9a9282);
+  eput(c.x,FLOOR+13,c.z,'gold');eput(c.x,FLOOR+1,c.z,'chest');
+  eput(c.x+2,FLOOR+1,c.z,'diamond');eput(c.x-2,FLOOR+1,c.z,'diamond');
+  eput(c.x,FLOOR+1,c.z+2,'gold');eput(c.x,FLOOR+1,c.z-2,'gold');
+  /* secret passage: shrine on the surface -> stairs down to the hall */
+  const sx=c.x+W+18,sz=c.z;
+  const steps=26;
+  for(let i=0;i<=steps;i++){
+   const x=Math.round(sx-(sx-(c.x+W-1))*i/steps);
+   const surfY=heightAt(sx,sz);
+   const y=Math.round((surfY-1)*(1-i/steps)+(FLOOR+1)*(i/steps));
+   for(let dy=0;dy<3;dy++)eair(x,y+dy,sz);
+   eair(x,y+1,sz+1);eair(x,y+1,sz-1);
+  }
+  /* surface shrine marking the secret entrance */
+  const gy=heightAt(sx,sz);
+  for(const [dx,dz] of [[-2,-2],[2,-2],[-2,2],[2,2]])
+   for(let dy=1;dy<=4;dy++)eput(sx+dx,gy+dy,sz+dz,'ruin',0x9aa89c);
+  for(let dx=-3;dx<=3;dx++)for(let dz=-3;dz<=3;dz++)
+   if(Math.abs(dx)===3||Math.abs(dz)===3)eput(sx+dx,gy+5,sz+dz,'roof',0x6a3a8a);
+  eput(sx,gy+6,sz,'gold');
+ }
+}
+
 function genStructures(cx,cz){
  const R=rng(Math.imul(cx,73856093)^Math.imul(cz,19349663)^0x9e3779b9);
  const vox=new Map();
+ const air=new Set();
  const put=(x,y,z,kind,color)=>{if(y>0&&y<90)vox.set(key3(x,y,z),{x,y,z,kind,color:color??KIND_COLOR[kind]});};
  const ox=cx*CHUNK,oz=cz*CHUNK;
  const centerH=heightAt(ox+8,oz+8),city=cityAt(ox+8,oz+8);
@@ -196,6 +277,16 @@ function genStructures(cx,cz){
   if(R()<.7)house(ox+9,oz+9,5,5,'brick','roof');
   for(let i=0;i<5;i++)tree(ox+(R()*16|0),oz+(R()*16|0));
   put(ox+8,groundY(ox+8,oz+8)+1,oz+3,'barrel');
+  if(R()<.5){ /* secret basement: hidden shaft + treasure room */
+   const bx=ox+4,bz=oz+4,by=Math.max(4,groundY(bx,bz)-7);
+   for(let y=by+3;y<groundY(bx,bz);y++)air.add(key3(bx,y,bz));
+   for(let dx=-2;dx<=2;dx++)for(let dz=-2;dz<=2;dz++)for(let dy=0;dy<3;dy++){
+    const edge=Math.abs(dx)===2||Math.abs(dz)===2;
+    if(edge)put(bx+dx,by+dy,bz+dz,'ruin');
+    else air.add(key3(bx+dx,by+dy,bz+dz));
+   }
+   put(bx,by,bz,'chest');put(bx+1,by,bz,'gold');
+  }
   if(R()<.4)put(ox+4,groundY(ox+4,oz+4)+1,oz+4,'chest');
  }else if(centerH>SEA){
   const m=moistureAt(ox+8,oz+8);
@@ -219,11 +310,10 @@ function genStructures(cx,cz){
   if(y<heightAt(x,z)-2)put(x,y,z,'gold');}
 
  /* ---------- underground: caves, ores, lava, ruins ---------- */
- const air=new Set();
  const carve=(x,y,z,r=1)=>{
   for(let dx=-r;dx<=r;dx++)for(let dy=0;dy<=2;dy++)for(let dz=-r;dz<=r;dz++){
    const vx=x+dx,vy=y+dy,vz=z+dz;
-   if(vy>1&&vy<heightAt(vx,vz))air.add(key3(vx,vy,vz));
+   if(vy>2&&vy<heightAt(vx,vz))air.add(key3(vx,vy,vz));
   }
  };
  if(centerH>SEA&&R()<.78){
@@ -255,8 +345,15 @@ function genStructures(cx,cz){
     if(R()<.4){put(bx+2,by,bz+1,'barrel');put(bx+2,by+1,bz+1,'barrel');}
    }
   }
+  /* grand cavern */
+  if(R()<.38){
+   const gx=ox+4+(R()*8|0),gz=oz+4+(R()*8|0),gy=4+(R()*5|0);
+   for(let dx=-5;dx<=5;dx++)for(let dz=-5;dz<=5;dz++)for(let dy=0;dy<6;dy++)
+    if((dx*dx)/25+(dz*dz)/25+((dy-2.5)**2)/9<1)carve(gx+dx,gy+dy,gz+dz,0);
+   if(R()<.5)put(gx,gy,gz,'chest');
+  }
   /* lava pool at the bottom */
-  if(R()<.4){
+  if(R()<.32){
    const lx=clamp(x+(R()*5|0)-2,ox+2,ox+13),lz=clamp(z+(R()*5|0)-2,oz+2,oz+13);
    for(let dx=-2;dx<=2;dx++)for(let dz=-2;dz<=2;dz++)
     if(Math.abs(dx)+Math.abs(dz)<4)put(lx+dx,2,lz+dz,'lava');
@@ -281,6 +378,7 @@ function genStructures(cx,cz){
   put(rx+3,ry+1,rz+3,'chest');put(rx+4,ry+1,rz+3,'gold');
   put(rx+5,ry+1,rz+5,'barrel');put(rx+2,ry+1,rz+5,'diamond');
  }
+ genEmpireSlice(cx,cz,put,air);
  return{vox,air};
 }
 
@@ -313,10 +411,9 @@ const boxGeo=new THREE.BoxGeometry(1,1,1);
 const voxMat=new THREE.MeshStandardMaterial({map:noiseTex(),roughness:.93});
 const worldGroup=new THREE.Group();scene.add(worldGroup);
 
-/* sea */
-const sea=new THREE.Mesh(new THREE.PlaneGeometry(520,520),
- new THREE.MeshStandardMaterial({color:0x1d7fd4,transparent:true,opacity:.72,roughness:.25,metalness:.1}));
-sea.rotation.x=-Math.PI/2;sea.position.y=SEA+.42;scene.add(sea);
+/* water: only where the land is naturally below sea level (oceans/lakes).
+   Digging inland must NOT flood — underground is caves, bedrock, magma. */
+const waterMat=new THREE.MeshStandardMaterial({color:0x1d7fd4,transparent:true,opacity:.72,roughness:.25,metalness:.1});
 
 /* clouds */
 const clouds=new THREE.InstancedMesh(boxGeo,
@@ -408,7 +505,7 @@ function ensureChunk(cx,cz){
  if(chunks.has(k))return chunks.get(k);
  const gen=genStructures(cx,cz);
  const ch={cx,cz,vox:gen.vox,air:gen.air,mesh:null};
- chunks.set(k,ch);buildChunkMesh(ch);
+ chunks.set(k,ch);buildChunkMesh(ch);seedChunkFluids(ch);
  return ch;
 }
 function streamChunks(px,pz,budget=3){
@@ -434,17 +531,115 @@ function groundHeightAt(x,z,fromY=200){
  return 1;
 }
 
+/* ---------- fluid simulation (cellular automata water & lava) ---------- */
+const waterCells=new Map();   /* key -> {x,y,z,level,source} level 1..8 */
+const lavaCells=new Map();
+const FLUID_MAX=9000;
+function addFluid(map,x,y,z,level,source=false){
+ const k=key3(x,y,z),cur=map.get(k);
+ if(cur){cur.level=Math.max(cur.level,level);cur.source=cur.source||source;}
+ else if(map.size<FLUID_MAX)map.set(k,{x,y,z,level,source});
+}
+function seedChunkFluids(ch){
+ const ox=ch.cx*CHUNK,oz=ch.cz*CHUNK;let tiles=0;
+ for(let x=ox;x<ox+CHUNK;x++)for(let z=oz;z<oz+CHUNK;z++)
+  if(heightAt(x,z)<SEA){addFluid(waterCells,x,SEA,z,8,true);tiles++;}
+ ch.waterTiles=tiles;
+ for(const v of ch.vox.values())
+  if(v.kind==='lava')addFluid(lavaCells,v.x,v.y,v.z,8,true);
+}
+function fluidStep(map,spreadChance=1){
+ const cells=[...map.values()]
+  .filter(c=>Math.abs(c.x-player.pos.x)<95&&Math.abs(c.z-player.pos.z)<95);
+ /* shuffle so flow has no directional bias */
+ for(let i=cells.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[cells[i],cells[j]]=[cells[j],cells[i]];}
+ for(const c of cells){
+  if(c.level<=0)continue;
+  if(c.source)c.level=8;
+  const belowSolid=voxelAt(c.x,c.y-1,c.z);
+  const below=map.get(key3(c.x,c.y-1,c.z));
+  if(!belowSolid&&(!below||below.level<8)){
+   const move=Math.min(c.level,8-(below?below.level:0));
+   if(move>0){addFluid(map,c.x,c.y-1,c.z,(below?below.level:0)+move);
+    if(!c.source)c.level-=move;continue;}
+  }
+  if(c.level<=1)continue;
+  const dirs=[[1,0],[-1,0],[0,1],[0,-1]].sort(()=>Math.random()-.5);
+  for(const [dx,dz] of dirs){
+   if(Math.random()>spreadChance)continue;
+   const nx=c.x+dx,nz=c.z+dz;
+   if(voxelAt(nx,c.y,nz))continue;
+   const n=map.get(key3(nx,c.y,nz));
+   const nLevel=n?n.level:0;
+   if(nLevel<c.level-1){
+    const move=Math.max(1,Math.floor((c.level-nLevel)/2));
+    addFluid(map,nx,c.y,nz,nLevel+move);
+    if(!c.source)c.level-=move;
+    if(c.level<=1)break;
+   }
+  }
+ }
+ for(const [k,c] of map){
+  if(c.level<=0&&!c.source)map.delete(k);
+  else if(Math.abs(c.x-player.pos.x)>150||Math.abs(c.z-player.pos.z)>150)map.delete(k);
+ }
+}
+const waterMesh=new THREE.InstancedMesh(boxGeo,waterMat,7000);
+waterMesh.count=0;waterMesh.frustumCulled=false;scene.add(waterMesh);
+const lavaMesh=new THREE.InstancedMesh(boxGeo,
+ new THREE.MeshStandardMaterial({color:0xff5a00,emissive:0xcc3300,emissiveIntensity:.9,roughness:.4}),2000);
+lavaMesh.count=0;lavaMesh.frustumCulled=false;scene.add(lavaMesh);
+function renderFluids(){
+ const m=new THREE.Matrix4(),q=new THREE.Quaternion(),pv=new THREE.Vector3(),sv=new THREE.Vector3();
+ let i=0;
+ for(const c of waterCells.values()){
+  if(i>=7000)break;
+  if(Math.abs(c.x-player.pos.x)>95||Math.abs(c.z-player.pos.z)>95)continue;
+  const h=c.level/8;
+  pv.set(c.x+.5,c.y+h/2,c.z+.5);sv.set(1,h,1);
+  m.compose(pv,q,sv);waterMesh.setMatrixAt(i++,m);
+ }
+ waterMesh.count=i;waterMesh.instanceMatrix.needsUpdate=true;
+ i=0;
+ for(const c of lavaCells.values()){
+  if(i>=2000)break;
+  if(Math.abs(c.x-player.pos.x)>95||Math.abs(c.z-player.pos.z)>95)continue;
+  const h=c.level/8;
+  pv.set(c.x+.5,c.y+h/2,c.z+.5);sv.set(1,h,1);
+  m.compose(pv,q,sv);lavaMesh.setMatrixAt(i++,m);
+ }
+ lavaMesh.count=i;lavaMesh.instanceMatrix.needsUpdate=true;
+}
+function coolLava(){
+ for(const [k,c] of [...lavaCells]){
+  const nearWater=[[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]]
+   .some(([dx,dy,dz])=>waterCells.has(key3(c.x+dx,c.y+dy,c.z+dz)));
+  if(!nearWater||c.source)continue;
+  lavaCells.delete(k);
+  const [cx,cz]=chunkOf(c.x,c.z),ch=chunks.get(chunkKey(cx,cz));
+  if(ch&&!voxelAt(c.x,c.y,c.z)){
+   ch.vox.set(k,{x:c.x,y:c.y,z:c.z,kind:'stone',color:0x3a3a42});
+   removed.delete(k);buildChunkMesh(ch);
+  }
+  spawnParticles(new THREE.Vector3(c.x+.5,c.y+1,c.z+.5),16,4,0xffffff);
+ }
+}
+
+
 /* ---------- debris & particles ---------- */
 const DEBRIS_MAX=700;
 const debrisMesh=new THREE.InstancedMesh(boxGeo,
  new THREE.MeshStandardMaterial({map:voxMat.map,roughness:.95}),DEBRIS_MAX);
 debrisMesh.castShadow=true;debrisMesh.count=0;scene.add(debrisMesh);
 let debris=[];
-function spawnDebris(x,y,z,color,force=7){
+const RESTITUTION={sand:.08,grass:.15,dirt:.12,leaves:.2,wood:.35,planks:.35,brick:.28,
+ concrete:.3,glass:.15,steel:.5,stone:.38,snow:.05,roof:.3,asphalt:.25,gold:.45,bedrock:.4};
+function spawnDebris(x,y,z,color,force=7,kind='stone'){
  if(debris.length>=DEBRIS_MAX)debris.splice(0,debris.length-DEBRIS_MAX+1);
  debris.push({p:new THREE.Vector3(x+.5,y+.5,z+.5),
   v:new THREE.Vector3(rand(-1,1),rand(.4,1.5),rand(-1,1)).normalize().multiplyScalar(rand(force*.4,force)),
-  r:rand(0,6),rv:rand(-7,7),s:rand(.35,.85),color,life:rand(2.4,4)});
+  q:new THREE.Quaternion(),av:new THREE.Vector3(rand(-6,6),rand(-6,6),rand(-6,6)),
+  s:rand(.78,.96),color,life:rand(4,7),rest:RESTITUTION[kind]??.3,sleep:false});
 }
 const P_MAX=1200,pPos=new Float32Array(P_MAX*3),pVel=[],pLife=new Float32Array(P_MAX);
 let pHead=0;
@@ -495,7 +690,7 @@ function movePlayer(dt){
  const len=Math.hypot(f,s);if(len>1){f/=len;s/=len;}
  const sin=Math.sin(player.yaw),cos=Math.cos(player.yaw);
  const vx=(-sin*f+cos*s)*speed,vz=(-cos*f-sin*s)*speed;
- const inWater=player.pos.y<SEA+.6;
+ const inWater=waterCells.has(key3(Math.floor(player.pos.x),Math.floor(player.pos.y),Math.floor(player.pos.z)))||(player.pos.y<SEA+.6&&heightAt(Math.floor(player.pos.x),Math.floor(player.pos.z))<SEA);
  player.vel.y=Math.max(-34,player.vel.y+(inWater?-7:-27)*dt);
  if(inWater)player.vel.y=clamp(player.vel.y,-3.5,3.5);
  if(jumpHeld||keys.Space){
@@ -543,6 +738,7 @@ function updateHUD(){
  $('scaleTitle').textContent=scaleTitle()+(S.ng?`（${S.ng+1}周目）`:'');
  const xi=Math.floor(player.pos.x),zi=Math.floor(player.pos.z);
  const underground=player.pos.y<heightAt(xi,zi)-4;
+ const empireDist=Math.hypot(player.pos.x-EMPIRE_FIXED.x,player.pos.z-EMPIRE_FIXED.z);
  $('place').textContent=`${underground?'地下洞窟':biomeAt(xi,zi,heightAt(xi,zi))}　座標 ${xi}, ${zi}　高度 ${Math.floor(player.pos.y)}m`;
  const t=TOOLS[S.tool];
  $('toolIcon').textContent=t.icon;$('toolName').textContent=t.name;
@@ -555,26 +751,71 @@ function updateHUD(){
 }
 const skillCost=s=>Math.floor(s.base*Math.pow(s.growth,S.skills[s.id]));
 
+/* falling rigid bodies (building sections that lost support) */
+const fallingBodies=[];let fallingTotal=0;
+function spawnFallingBody(voxels){
+ if(!voxels.length)return;
+ const center=new THREE.Vector3();
+ voxels.forEach(v=>center.add(new THREE.Vector3(v.x+.5,v.y+.5,v.z+.5)));
+ center.multiplyScalar(1/voxels.length);
+ const mesh=new THREE.InstancedMesh(boxGeo,voxMat,voxels.length);
+ const m=new THREE.Matrix4(),col=new THREE.Color();
+ const rel=voxels.map((v,i)=>{
+  const dx=v.x+.5-center.x,dy=v.y+.5-center.y,dz=v.z+.5-center.z;
+  m.makeTranslation(dx,dy,dz);mesh.setMatrixAt(i,m);
+  mesh.setColorAt(i,col.set(v.color));
+  return{dx,dy,dz,color:v.color,kind:v.kind};
+ });
+ mesh.castShadow=true;mesh.position.copy(center);scene.add(mesh);
+ const halfH=Math.max(...rel.map(v=>-v.dy))+.5;
+ fallingTotal++;
+ fallingBodies.push({mesh,voxels:rel,pos:center,vel:new THREE.Vector3(rand(-.4,.4),0,rand(-.4,.4)),
+  rot:0,rotVel:rand(-.35,.35),halfH});
+}
+
 /* unsupported structure voxels collapse (buildings fall when base is gone) */
 function collapseChunk(ch,earnRef){
  const alive=[...ch.vox.values()].filter(v=>!removed.has(key3(v.x,v.y,v.z)));
  if(!alive.length)return;
  const byKey=new Map(alive.map(v=>[key3(v.x,v.y,v.z),v]));
- const supported=new Set(),queue=[];
+ /* structural support: vertical columns carry load, horizontal span is limited.
+    Sever the base and everything too far from remaining support falls. */
+ const supported=new Map(),queue=[];
  for(const v of alive)
-  if(v.y-1<=topYAt(v.x,v.z)){supported.add(key3(v.x,v.y,v.z));queue.push(v);}
+  if(v.y-1<=topYAt(v.x,v.z)){supported.set(key3(v.x,v.y,v.z),0);queue.push(v);}
  while(queue.length){
-  const v=queue.pop();
+  const v=queue.shift(),d=supported.get(key3(v.x,v.y,v.z));
   for(const [dx,dy,dz] of [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]]){
    const k=key3(v.x+dx,v.y+dy,v.z+dz);
-   if(byKey.has(k)&&!supported.has(k)){supported.add(k);queue.push(byKey.get(k));}
+   if(!byKey.has(k))continue;
+   const nd=dy!==0?d:d+1;                 /* sideways load path costs span */
+   if(nd>7)continue;
+   if(!supported.has(k)||supported.get(k)>nd){
+    supported.set(k,nd);queue.push(byKey.get(k));
+   }
   }
  }
  let fell=0;
- for(const v of alive)if(!supported.has(key3(v.x,v.y,v.z))){
-  addRemoved(v.x,v.y,v.z);fell++;
-  if(fell<=70)spawnDebris(v.x,v.y,v.z,v.color,3.5);
-  earnRef.amount+=(VALUE[v.kind]||5)*.5*moneyMul();
+ const unsupported=alive.filter(v=>!supported.has(key3(v.x,v.y,v.z)));
+ const unByKey=new Map(unsupported.map(v=>[key3(v.x,v.y,v.z),v]));
+ const seen=new Set();
+ for(const v of unsupported){
+  const k0=key3(v.x,v.y,v.z);
+  if(seen.has(k0))continue;
+  const comp=[],stack=[v];seen.add(k0);
+  while(stack.length){
+   const cur=stack.pop();comp.push(cur);
+   for(const [dx,dy,dz] of [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]]){
+    const k=key3(cur.x+dx,cur.y+dy,cur.z+dz);
+    if(unByKey.has(k)&&!seen.has(k)){seen.add(k);stack.push(unByKey.get(k));}
+   }
+  }
+  for(const u of comp){
+   addRemoved(u.x,u.y,u.z);fell++;
+   earnRef.amount+=(VALUE[u.kind]||5)*.5*moneyMul();
+  }
+  if(comp.length>=5)spawnFallingBody(comp);       /* falls as one rigid body */
+  else comp.forEach(u=>spawnDebris(u.x,u.y,u.z,u.color,3.5,u.kind));
  }
  if(fell){S.destroyed+=fell;earnRef.fell=(earnRef.fell||0)+fell;}
 }
@@ -627,7 +868,7 @@ function destroySphere(c,radius,crit=false,comboMul=1){
   if(v.kind==='barrel')
    pendingExplosions.push({pos:new THREE.Vector3(x+.5,y+.5,z+.5),
     at:performance.now()+140+Math.random()*160,radius:5.2});
-  if(count<=80)spawnDebris(x,y,z,v.color??KIND_COLOR[v.kind],4+radius*1.6);
+  if(count<=80)spawnDebris(x,y,z,v.color??KIND_COLOR[v.kind],4+radius*1.6,v.kind);
   const [cx,cz]=chunkOf(x,z);affected.add(chunkKey(cx,cz));
  }
  if(!count)return{count:0,earn:0,fell:0};
@@ -1067,7 +1308,7 @@ banner('広大な世界へようこそ\n全部、壊せる。');
 const clock=new THREE.Clock();
 const dummyM=new THREE.Matrix4(),dummyQ=new THREE.Quaternion(),
  dummyE=new THREE.Euler(),dummyS=new THREE.Vector3(),dummyC=new THREE.Color();
-let posSaveTimer=0,mobSpawnTimer=0;
+let posSaveTimer=0,mobSpawnTimer=0,fluidFrame=0;
 function animate(){
  requestAnimationFrame(animate);
  const dt=Math.min(clock.getDelta(),.05),t=clock.elapsedTime;
@@ -1075,7 +1316,7 @@ function animate(){
  if(!transitioning){
   movePlayer(dt);
   const underVoxel=voxelAt(Math.floor(player.pos.x),Math.floor(player.pos.y-.4),Math.floor(player.pos.z));
-  if(underVoxel&&underVoxel.kind==='lava'){damage(26*dt,'溶岩');player.vel.y=7;}
+  if((underVoxel&&underVoxel.kind==='lava')||lavaCells.has(key3(Math.floor(player.pos.x),Math.floor(player.pos.y),Math.floor(player.pos.z)))){damage(26*dt,'溶岩');player.vel.y=7;}
   if(player.hp<100)player.hp=Math.min(100,player.hp+dt*2.2);
   streamChunks(player.pos.x,player.pos.z,2);
   if(smashing)smash();
@@ -1089,6 +1330,9 @@ function animate(){
  mobSpawnTimer-=dt;
  if(mobSpawnTimer<=0){mobSpawnTimer=.45;for(let i=0;i<4;i++)trySpawnMob();}
  updateMobs(dt,t);
+ fluidFrame++;
+ if(fluidFrame%6===0){fluidStep(waterCells,1);renderFluids();}
+ if(fluidFrame%20===0){fluidStep(lavaCells,.45);coolLava();renderFluids();}
 
  /* camera */
  shake=Math.max(0,shake-dt*3.4);
@@ -1116,9 +1360,6 @@ function animate(){
  sun.position.set(player.pos.x+Math.cos(sunAng)*120,
   player.pos.y+Math.max(14,elev*130),player.pos.z+40);
  sun.target.position.copy(player.pos);
- sea.position.x=Math.round(player.pos.x/16)*16;
- sea.position.z=Math.round(player.pos.z/16)*16;
- sea.position.y=SEA+.42+Math.sin(t*1.2)*.05;
  clouds.position.x=player.pos.x+((t*1.1)%440)-220;
  clouds.position.z=player.pos.z;
 
@@ -1134,25 +1375,61 @@ function animate(){
  toolGroup.rotateX(-.3-sc*1.0);toolGroup.rotateZ(.22);
  if(S.tool===TOOLS.length-1)toolGroup.rotateY(t*16);
 
- /* debris physics */
+ /* debris rigid-body physics: gravity, spin, voxel collision, bounce, friction, sleep */
  for(let i=debris.length-1;i>=0;i--){
   const d=debris[i];d.life-=dt;
-  d.v.y-=24*dt;d.p.addScaledVector(d.v,dt);d.r+=d.rv*dt;
-  const g=groundHeightAt(d.p.x,d.p.z,d.p.y+2);
-  if(d.p.y<g+d.s/2){d.p.y=g+d.s/2;
-   if(Math.abs(d.v.y)>2){d.v.y*=-.4;d.v.x*=.7;d.v.z*=.7;}else{d.v.set(0,0,0);d.rv=0;}}
+  if(!d.sleep){
+   d.v.y-=24*dt;
+   const steps=2;
+   for(let st=0;st<steps;st++){
+    const nx=d.p.x+d.v.x*dt/steps,ny=d.p.y+d.v.y*dt/steps,nz=d.p.z+d.v.z*dt/steps;
+    if(voxelAt(Math.floor(nx),Math.floor(d.p.y),Math.floor(d.p.z))){d.v.x*=-d.rest;d.av.multiplyScalar(.7);}
+    else d.p.x=nx;
+    if(voxelAt(Math.floor(d.p.x),Math.floor(d.p.y),Math.floor(nz))){d.v.z*=-d.rest;d.av.multiplyScalar(.7);}
+    else d.p.z=nz;
+    const g=groundHeightAt(d.p.x,d.p.z,d.p.y+1.5);
+    if(ny<g+d.s/2){
+     d.p.y=g+d.s/2;
+     if(Math.abs(d.v.y)>1.6){d.v.y*=-d.rest;d.v.x*=.78;d.v.z*=.78;d.av.multiplyScalar(.65);}
+     else{d.v.y=0;d.v.x*=.82;d.v.z*=.82;d.av.multiplyScalar(.75);
+      if(d.v.lengthSq()<.04)d.sleep=true;}
+    }else d.p.y=ny;
+   }
+   const w=d.av.length();
+   if(w>.01){_q.setFromAxisAngle(_v.copy(d.av).normalize(),w*dt);d.q.premultiply(_q);}
+  }
   if(d.life<=0)debris.splice(i,1);
  }
  debrisMesh.count=debris.length;
  debris.forEach((d,i)=>{
-  dummyE.set(d.r,d.r*.7,0);dummyQ.setFromEuler(dummyE);
   dummyS.setScalar(d.s*Math.min(1,d.life));
-  dummyM.compose(d.p,dummyQ,dummyS);
+  dummyM.compose(d.p,d.q,dummyS);
   debrisMesh.setMatrixAt(i,dummyM);
   debrisMesh.setColorAt(i,dummyC.set(d.color));
  });
  debrisMesh.instanceMatrix.needsUpdate=true;
  if(debrisMesh.instanceColor)debrisMesh.instanceColor.needsUpdate=true;
+
+ /* falling structures: connected chunks fall as one rigid body, shatter on impact */
+ for(let i=fallingBodies.length-1;i>=0;i--){
+  const b=fallingBodies[i];
+  b.vel.y-=24*dt;b.pos.addScaledVector(b.vel,dt);
+  b.rot+=b.rotVel*dt;
+  const g=groundHeightAt(b.pos.x,b.pos.z,b.pos.y+3);
+  if(b.pos.y-b.halfH<=g){
+   const impact=Math.abs(b.vel.y);
+   b.voxels.forEach((v,j)=>{
+    if(j<130)spawnDebris(b.pos.x+v.dx,b.pos.y+v.dy,b.pos.z+v.dz,v.color,2+impact*.55,v.kind);
+   });
+   spawnParticles(b.pos,Math.min(90,b.voxels.length),9,0xd8c49a);
+   shake=Math.min(2,shake+Math.min(1,b.voxels.length/90));
+   sound(8);
+   scene.remove(b.mesh);b.mesh.dispose();
+   fallingBodies.splice(i,1);
+   continue;
+  }
+  b.mesh.position.copy(b.pos);b.mesh.rotation.z=b.rot;b.mesh.rotation.x=b.rot*.6;
+ }
 
  /* particles */
  for(let i=0;i<P_MAX;i++){
@@ -1198,6 +1475,11 @@ window.__breakEverything={smash,streamChunks,heightAt,biomeAt,
  give:(money,tool)=>{S.money+=money;if(tool!=null){S.tool=tool;
   if(!S.owned.includes(tool))S.owned.push(tool);buildToolModel();}updateHUD();},
  mobs:()=>mobs.map(m=>m.type),explodeAt,voxelAt,groundHeightAt,
+ waterTiles:()=>waterCells.size,
+ physics:()=>({debris:debris.length,fallingBodies:fallingBodies.length,
+  waterCells:waterCells.size,lavaCells:lavaCells.size,fallingTotal}),
+ addWater:(x,y,z,level=8)=>addFluid(waterCells,x,y,z,level,true),
+ empireCenter:EMPIRE_FIXED,
  caveChunks:()=>[...chunks.values()].filter(c=>c.air.size>40).length,
  oreCount:()=>[...chunks.values()].reduce((n,c)=>n+[...c.vox.values()]
   .filter(v=>['diamond','emerald','goldOre','iron'].includes(v.kind)).length,0),
