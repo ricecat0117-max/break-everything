@@ -43,12 +43,13 @@ var chest_count := 0
 var jp_font: Font = null
 
 const TOOLS := [
-	{"name": "子供用スコップ", "radius": 1.6, "cost": 0},
-	{"name": "鉄のシャベル", "radius": 2.4, "cost": 800},
-	{"name": "ハンマー", "radius": 3.2, "cost": 3000},
-	{"name": "ダイナマイト", "radius": 4.6, "cost": 10000},
-	{"name": "油圧ブレーカー", "radius": 6.0, "cost": 30000},
-	{"name": "惑星破壊ドリル", "radius": 9.0, "cost": 200000},
+	{"name": "スプーン", "radius": 0.55, "power": 1, "cost": 0},
+	{"name": "子供用スコップ", "radius": 1.0, "power": 2, "cost": 300},
+	{"name": "鉄のシャベル", "radius": 1.6, "power": 3, "cost": 1500},
+	{"name": "ハンマー", "radius": 2.4, "power": 4, "cost": 6000},
+	{"name": "ダイナマイト", "radius": 3.6, "power": 6, "cost": 20000},
+	{"name": "油圧ブレーカー", "radius": 5.0, "power": 8, "cost": 60000},
+	{"name": "惑星破壊ドリル", "radius": 8.0, "power": 99, "cost": 300000},
 ]
 
 func _ready() -> void:
@@ -71,7 +72,7 @@ func _build_environment() -> void:
 	sun = DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52, -35, 0)
 	sun.shadow_enabled = true
-	sun.light_energy = 1.15
+	sun.light_energy = 0.95
 	add_child(sun)
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
@@ -84,6 +85,8 @@ func _build_environment() -> void:
 	sky.sky_material = sky_mat
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_energy = 0.55
+	env.tonemap_exposure = 0.92
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.75, 0.85, 0.95)
@@ -139,7 +142,7 @@ func _terrain_color(h: float, slope: float) -> Color:
 		return Color(0.45, 0.44, 0.46)
 	if h > 17.0:
 		return Color(0.95, 0.96, 0.98)
-	return Color(0.32, 0.62, 0.28).lerp(Color(0.45, 0.7, 0.3), clampf(h / 14.0, 0.0, 1.0))
+	return Color(0.16, 0.42, 0.16).lerp(Color(0.28, 0.52, 0.2), clampf(h / 14.0, 0.0, 1.0))
 
 func _build_terrain() -> void:
 	if terrain_mesh_instance:
@@ -160,13 +163,14 @@ func _build_terrain() -> void:
 					corners.append(Vector3(x, heights[gz * (GRID + 1) + gx], z))
 			var slope := absf(corners[1].y - corners[0].y) + absf(corners[2].y - corners[0].y)
 			var col := _terrain_color(corners[0].y, slope)
-			for v in [corners[0], corners[2], corners[1], corners[1], corners[2], corners[3]]:
+			for v in [corners[0], corners[1], corners[2], corners[1], corners[3], corners[2]]:
 				st.set_color(col)
 				st.add_vertex(v)
 	st.generate_normals()
 	var mat := StandardMaterial3D.new()
 	mat.vertex_color_use_as_albedo = true
 	mat.roughness = 0.95
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	terrain_mesh_instance = MeshInstance3D.new()
 	terrain_mesh_instance.mesh = st.commit()
 	terrain_mesh_instance.material_override = mat
@@ -188,11 +192,10 @@ func _build_sea() -> void:
 	plane.size = Vector2(WORLD * 2.2, WORLD * 2.2)
 	sea.mesh = plane
 	sea.position.y = SEA_Y
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.1, 0.45, 0.85, 0.78)
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.roughness = 0.15
-	mat.metallic = 0.35
+	var shader := Shader.new()
+	shader.code = "shader_type spatial;\nrender_mode blend_mix, depth_prepass_alpha, cull_disabled;\nvoid fragment() {\n float d = length((MODEL_MATRIX * vec4(VERTEX, 1.0)).xz);\n ALBEDO = vec3(0.08, 0.42, 0.82);\n ALPHA = smoothstep(58.0, 78.0, d) * 0.8;\n ROUGHNESS = 0.15;\n SPECULAR = 0.6;\n}"
+	var mat := ShaderMaterial.new()
+	mat.shader = shader
 	sea.material_override = mat
 	add_child(sea)
 
@@ -217,6 +220,7 @@ func _block(pos: Vector3, size: Vector3, color: Color, mass := 2.0) -> RigidBody
 	mesh.material_override = mat
 	body.add_child(mesh)
 	body.set_meta("destructible", true)
+	body.set_meta("hardness", 2)
 	add_child(body)
 	return body
 
@@ -257,6 +261,7 @@ func _build_village() -> void:
 		var b := _block(Vector3(p.x, height_at(p.x, p.z) + 0.55, p.z),
 			Vector3(0.7, 1.1, 0.7), Color(0.85, 0.15, 0.12), 1.0)
 		b.set_meta("barrel", true)
+		b.set_meta("hardness", 1)
 
 func _build_trees() -> void:
 	for i in 90:
@@ -709,7 +714,7 @@ func darkness_at(y: float) -> float:
 func _update_darkness(delta: float) -> void:
 	var target := darkness_at(player.position.y)
 	darkness = lerpf(darkness, target, clampf(delta * 2.5, 0.0, 1.0))
-	world_env.ambient_light_energy = lerpf(1.0, 0.1, darkness)
+	world_env.ambient_light_energy = lerpf(0.55, 0.08, darkness)
 	world_env.fog_light_color = Color(0.75, 0.85, 0.95).lerp(Color(0.05, 0.05, 0.08), darkness)
 	world_env.fog_density = lerpf(0.0035, 0.012, darkness)
 
@@ -729,7 +734,7 @@ func _toggle_headlamp() -> void:
 # ---------- player ----------
 func _build_player() -> void:
 	player = CharacterBody3D.new()
-	player.position = Vector3(0, height_at(0, 16) + 2.0, 16)
+	player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 	var col := CollisionShape3D.new()
 	var cap := CapsuleShape3D.new()
 	cap.radius = 0.4
@@ -893,14 +898,14 @@ func smash() -> void:
 		center = hit["position"]
 	else:
 		center = from + dir * 6.0
-	_explode(center, radius)
+	_explode(center, radius, int(tool["power"]))
 
-func _explode(center: Vector3, radius: float) -> void:
+func _explode(center: Vector3, radius: float, power: int = 99) -> void:
 	# deform terrain into a crater (surface only: underground rock walls are
 	# static, ore and structures down there break as rigid blocks instead)
 	var changed := false
 	if center.y < -2.0:
-		_explode_blocks(center, radius)
+		_explode_blocks(center, radius, power)
 		return
 	var cell := WORLD / GRID
 	var min_ix := clampi(int((center.x - radius) / cell + GRID / 2.0), 0, GRID)
@@ -913,22 +918,22 @@ func _explode(center: Vector3, radius: float) -> void:
 			var z := (float(iz) / GRID - 0.5) * WORLD
 			var d := Vector2(x - center.x, z - center.z).length()
 			if d < radius:
-				var depth := (1.0 - d / radius) * radius * 0.55
+				var depth := (1.0 - d / radius) * radius * 0.4
 				var idx := iz * (GRID + 1) + ix
 				if heights[idx] > center.y - depth:
 					heights[idx] = maxf(heights[idx] - depth, -22.0)
 					changed = true
 	if changed:
 		_build_terrain()
-		money += int(radius * 22)
+		money += maxi(2, int(radius * 14))
 		destroyed += int(radius * 6)
 		for i in 16:
 			var p := center + Vector3(rng.randf_range(-1, 1), rng.randf_range(0, 1), rng.randf_range(-1, 1)) * radius * 0.5
 			_spawn_fragment(p, Color(0.45, 0.38, 0.3),
 				Vector3(rng.randf_range(-3, 3), rng.randf_range(3, 7), rng.randf_range(-3, 3)))
-	_explode_blocks(center, radius)
+	_explode_blocks(center, radius, power)
 
-func _explode_blocks(center: Vector3, radius: float) -> void:
+func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
 	# break destructible blocks in range into fragments
 	var space := get_world_3d().direct_space_state
 	var shape_query := PhysicsShapeQueryParameters3D.new()
@@ -940,7 +945,7 @@ func _explode_blocks(center: Vector3, radius: float) -> void:
 	var barrels: Array = []
 	for r in results:
 		var body: Object = r["collider"]
-		if body is RigidBody3D and body.has_meta("destructible"):
+		if body is RigidBody3D and body.has_meta("destructible") and power >= int(body.get_meta("hardness", 2)):
 			if body.has_meta("barrel"):
 				barrels.append(body.global_position)
 			money += int(body.get_meta("value", 45))
@@ -1064,7 +1069,7 @@ func _physics_process(delta: float) -> void:
 		if hp <= 0.0:
 			hp = 100.0
 			money = int(money * 0.75)
-			player.position = Vector3(0, height_at(0, 16) + 2.0, 16)
+			player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 			player.velocity = Vector3.ZERO
 		_update_hud()
 	elif hp < 100.0:
