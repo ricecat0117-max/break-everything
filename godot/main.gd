@@ -6,6 +6,9 @@ extends Node3D
 const WORLD := 192.0          # terrain size (m)
 const GRID := 96              # heightmap resolution
 const SEA_Y := 1.2
+const SHAFT_POS := Vector2(26.0, 26.0)  # mine shaft entrance (x, z)
+const UNDER_Y := -16.0                  # underground floor height
+const MAGMA_RECT := Rect2(-14.0, 30.0, 8.0, 6.0)  # x, z, w, d in the cavern
 
 var heights: PackedFloat32Array
 var terrain_mesh_instance: MeshInstance3D
@@ -26,6 +29,18 @@ var touch_move := Vector2.ZERO
 var move_touch_id := -1
 var look_touch_id := -1
 var last_look_pos := Vector2.ZERO
+var sun: DirectionalLight3D
+var world_env: Environment
+var darkness := 0.0            # 0 = surface daylight, 1 = deep underground
+var torches := 12              # placeable torches (cheap, early game)
+var placed_torches: Array = [] # {light, flame, phase}
+var has_headlamp := false      # mid-game: ¥15,000
+var headlamp_on := false
+var headlamp: SpotLight3D
+var hp := 100.0
+var ore_count := 0
+var chest_count := 0
+var jp_font: Font = null
 
 const TOOLS := [
 	{"name": "子供用スコップ", "radius": 1.6, "cost": 0},
@@ -44,14 +59,16 @@ func _ready() -> void:
 	_build_sea()
 	_build_village()
 	_build_trees()
+	_build_underground()
 	_build_player()
 	_build_mobs()
 	_build_hud()
 	_update_hud()
+	_handle_dev_args()
 
 # ---------- environment ----------
 func _build_environment() -> void:
-	var sun := DirectionalLight3D.new()
+	sun = DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52, -35, 0)
 	sun.shadow_enabled = true
 	sun.light_energy = 1.15
@@ -71,6 +88,8 @@ func _build_environment() -> void:
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.75, 0.85, 0.95)
 	env.fog_density = 0.0035
+	env.ambient_light_energy = 1.0
+	world_env = env
 	we.environment = env
 	add_child(we)
 
@@ -91,6 +110,11 @@ func _generate_heights() -> void:
 			var h := 4.0 + _noise(x, z) + maxf(0.0, d - 55.0) * 0.16
 			if d < 26.0:
 				h = lerpf(4.0, h, d / 26.0)  # flat village plateau
+			# mine shaft: funnel carved down to the underground floor
+			var sd := Vector2(x, z).distance_to(SHAFT_POS)
+			if sd < 7.5:
+				var t := clampf((sd - 2.6) / 4.9, 0.0, 1.0)
+				h = minf(h, lerpf(UNDER_Y, h, t * t))
 			heights[iz * (GRID + 1) + ix] = h
 
 func height_at(x: float, z: float) -> float:
@@ -107,6 +131,8 @@ func height_at(x: float, z: float) -> float:
 	return lerpf(lerpf(a, b, tx), lerpf(c, d, tx), tz)
 
 func _terrain_color(h: float, slope: float) -> Color:
+	if h < -1.0:
+		return Color(0.32, 0.3, 0.32)  # exposed rock in the shaft
 	if h < SEA_Y + 0.5:
 		return Color(0.85, 0.78, 0.55)
 	if slope > 0.55:
@@ -238,6 +264,8 @@ func _build_trees() -> void:
 		var z := rng.randf_range(-85, 85)
 		if Vector2(x, z).length() < 20.0:
 			continue
+		if Vector2(x, z).distance_to(SHAFT_POS) < 10.0:
+			continue
 		var gy := height_at(x, z)
 		if gy < SEA_Y + 0.6:
 			continue
@@ -264,6 +292,440 @@ func _build_trees() -> void:
 		leaves.material_override = lmat
 		add_child(leaves)
 
+# ---------- underground world (v2) ----------
+## Mine shaft -> corridor -> cavern (ore veins, magma pool, underground lake)
+## -> hall of the underground empire. Rock walls/ceilings are static; ore,
+## pillars, throne, chests and bridge planks are destructible rigid blocks.
+## Water exists only in the underground lake (and the sea) - it never wells
+## up from dug ground. Darkness is graded by the player's depth.
+
+func _static_box(pos: Vector3, size: Vector3, color: Color, emission := 0.0) -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.position = pos
+	var col := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size = size
+	col.shape = shape
+	body.add_child(col)
+	var mesh := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = size
+	mesh.mesh = box
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	mat.roughness = 0.95
+	if emission > 0.0:
+		mat.emission_enabled = true
+		mat.emission = color
+		mat.emission_energy_multiplier = emission
+	mesh.material_override = mat
+	body.add_child(mesh)
+	add_child(body)
+	return body
+
+func _sign(text: String, pos: Vector3, rot_y: float) -> void:
+	# two labels back to back so the text reads correctly from both sides
+	for flip in [0.0, PI]:
+		var label := Label3D.new()
+		label.text = text
+		var facing := Vector3(sin(rot_y + flip), 0, cos(rot_y + flip))
+		label.position = pos + facing * 0.04
+		label.rotation.y = rot_y + flip
+		label.font_size = 128
+		label.pixel_size = 0.0045
+		label.modulate = Color(1.0, 0.92, 0.75)
+		label.outline_size = 12
+		label.outline_modulate = Color(0.15, 0.1, 0.05)
+		label.double_sided = false
+		if jp_font:
+			label.font = jp_font
+		add_child(label)
+
+# wall along z at fixed x, with an optional door gap (gz0..gz1, top at -12.5)
+func _wall_x(x: float, z0: float, z1: float, ceil_y: float, gz0 := 999.0, gz1 := 999.0) -> void:
+	var rock := Color(0.3, 0.29, 0.32)
+	var h := ceil_y - UNDER_Y
+	var cy := UNDER_Y + h / 2.0
+	if gz0 > 900.0:
+		_static_box(Vector3(x, cy, (z0 + z1) / 2.0), Vector3(1, h, z1 - z0), rock)
+	else:
+		_static_box(Vector3(x, cy, (z0 + gz0) / 2.0), Vector3(1, h, gz0 - z0), rock)
+		_static_box(Vector3(x, cy, (gz1 + z1) / 2.0), Vector3(1, h, z1 - gz1), rock)
+		var door_top := UNDER_Y + 3.6
+		_static_box(Vector3(x, (door_top + ceil_y) / 2.0, (gz0 + gz1) / 2.0),
+			Vector3(1, ceil_y - door_top, gz1 - gz0), rock)
+
+# wall along x at fixed z, with an optional door gap (gx0..gx1)
+func _wall_z(z: float, x0: float, x1: float, ceil_y: float, gx0 := 999.0, gx1 := 999.0) -> void:
+	var rock := Color(0.3, 0.29, 0.32)
+	var h := ceil_y - UNDER_Y
+	var cy := UNDER_Y + h / 2.0
+	if gx0 > 900.0:
+		_static_box(Vector3((x0 + x1) / 2.0, cy, z), Vector3(x1 - x0, h, 1), rock)
+	else:
+		_static_box(Vector3((x0 + gx0) / 2.0, cy, z), Vector3(gx0 - x0, h, 1), rock)
+		_static_box(Vector3((gx1 + x1) / 2.0, cy, z), Vector3(x1 - gx1, h, 1), rock)
+		var door_top := UNDER_Y + 3.6
+		_static_box(Vector3((gx0 + gx1) / 2.0, (door_top + ceil_y) / 2.0, z),
+			Vector3(gx1 - gx0, ceil_y - door_top, 1), rock)
+
+func _room(cx: float, cz: float, w: float, d: float, ceil_y: float, floor_color: Color) -> void:
+	_static_box(Vector3(cx, UNDER_Y - 0.5, cz), Vector3(w + 2, 1, d + 2), floor_color)
+	_static_box(Vector3(cx, ceil_y + 0.5, cz), Vector3(w + 2, 1, d + 2), Color(0.24, 0.23, 0.26))
+
+func _ore(pos: Vector3, kind: String) -> void:
+	var kinds := {
+		"iron": {"value": 300, "color": Color(0.62, 0.5, 0.42), "frag": Color(0.7, 0.45, 0.3), "em": 0.0},
+		"gold": {"value": 1200, "color": Color(0.95, 0.75, 0.2), "frag": Color(0.95, 0.8, 0.3), "em": 0.35},
+		"diamond": {"value": 5000, "color": Color(0.45, 0.9, 1.0), "frag": Color(0.6, 0.95, 1.0), "em": 0.9},
+	}
+	var data: Dictionary = kinds[kind]
+	var b := _block(pos, Vector3(0.95, 0.95, 0.95), data["color"], 2.5)
+	b.rotation = Vector3(rng.randf_range(-0.12, 0.12), rng.randf_range(-0.2, 0.2), rng.randf_range(-0.12, 0.12))
+	b.set_meta("value", data["value"])
+	b.set_meta("frag_color", data["frag"])
+	b.set_meta("ore", kind)
+	if data["em"] > 0.0:
+		var mat: StandardMaterial3D = b.get_child(1).material_override
+		mat.emission_enabled = true
+		mat.emission = data["color"]
+		mat.emission_energy_multiplier = data["em"]
+	ore_count += 1
+
+func _torch_at(pos: Vector3) -> void:
+	var root := Node3D.new()
+	root.position = pos
+	var stick := MeshInstance3D.new()
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.045
+	cyl.bottom_radius = 0.06
+	cyl.height = 0.85
+	stick.mesh = cyl
+	stick.position.y = 0.42
+	stick.rotation.z = 0.18
+	var smat := StandardMaterial3D.new()
+	smat.albedo_color = Color(0.4, 0.28, 0.16)
+	stick.material_override = smat
+	root.add_child(stick)
+	var flame := MeshInstance3D.new()
+	var sph := SphereMesh.new()
+	sph.radius = 0.16
+	sph.height = 0.42
+	flame.mesh = sph
+	flame.position = Vector3(-0.08, 0.98, 0)
+	var fmat := StandardMaterial3D.new()
+	fmat.albedo_color = Color(1.0, 0.55, 0.15)
+	fmat.emission_enabled = true
+	fmat.emission = Color(1.0, 0.5, 0.12)
+	fmat.emission_energy_multiplier = 2.4
+	flame.material_override = fmat
+	root.add_child(flame)
+	var light := OmniLight3D.new()
+	light.position.y = 1.05
+	light.light_color = Color(1.0, 0.62, 0.3)
+	light.light_energy = 1.25
+	light.omni_range = 10.0
+	light.omni_attenuation = 1.1
+	root.add_child(light)
+	add_child(root)
+	placed_torches.append({"light": light, "flame": flame, "phase": rng.randf_range(0, TAU)})
+
+func place_torch() -> void:
+	if torches <= 0:
+		return
+	var from := camera.global_position
+	var dir := -camera.global_transform.basis.z
+	var space := get_world_3d().direct_space_state
+	var query := PhysicsRayQueryParameters3D.create(from, from + dir * 7.0)
+	query.exclude = [player.get_rid()]
+	var hit := space.intersect_ray(query)
+	var pos: Vector3
+	if hit:
+		pos = hit["position"] + hit["normal"] * 0.25
+		if hit["normal"].y < 0.5:
+			pos.y -= 0.7  # wall torch: flame above the mount point
+	else:
+		pos = player.position + Vector3(-sin(yaw), 0, -cos(yaw)) * 1.2
+	torches -= 1
+	_torch_at(pos)
+	_update_hud()
+
+func _under_mob(pos: Vector3, body_color: Color, scale_f: float, bounds: Rect2, crown := false) -> void:
+	var mob := Node3D.new()
+	mob.position = pos
+	var robe := MeshInstance3D.new()
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.32 * scale_f
+	cone.bottom_radius = 0.55 * scale_f
+	cone.height = 1.25 * scale_f
+	robe.mesh = cone
+	robe.position.y = 0.62 * scale_f
+	var rmat := StandardMaterial3D.new()
+	rmat.albedo_color = body_color
+	robe.material_override = rmat
+	mob.add_child(robe)
+	var head := MeshInstance3D.new()
+	var hs := SphereMesh.new()
+	hs.radius = 0.3 * scale_f
+	hs.height = 0.58 * scale_f
+	head.mesh = hs
+	head.position.y = 1.5 * scale_f
+	var hmat := StandardMaterial3D.new()
+	hmat.albedo_color = Color(0.92, 0.76, 0.62)
+	head.material_override = hmat
+	mob.add_child(head)
+	if crown:
+		var cr := MeshInstance3D.new()
+		var cb := BoxMesh.new()
+		cb.size = Vector3(0.55, 0.28, 0.55) * scale_f
+		cr.mesh = cb
+		cr.position.y = 1.88 * scale_f
+		var cmat := StandardMaterial3D.new()
+		cmat.albedo_color = Color(0.98, 0.8, 0.2)
+		cmat.emission_enabled = true
+		cmat.emission = Color(0.98, 0.8, 0.2)
+		cmat.emission_energy_multiplier = 0.4
+		cr.material_override = cmat
+		mob.add_child(cr)
+	add_child(mob)
+	mobs.append({"node": mob, "dir": rng.randf_range(0, TAU),
+		"timer": rng.randf_range(1, 4), "vel": Vector3.ZERO,
+		"under_y": UNDER_Y, "bounds": bounds, "speed": 0.7 if crown else 1.0})
+
+func _build_underground() -> void:
+	if ResourceLoader.exists("res://fonts/NotoSansJP.ttf"):
+		jp_font = load("res://fonts/NotoSansJP.ttf")
+	var rock := Color(0.3, 0.29, 0.32)
+	var dark_floor := Color(0.26, 0.25, 0.28)
+	# --- shaft: spiral stone steps around a central pillar ---
+	var pillar := MeshInstance3D.new()
+	var pcyl := CylinderMesh.new()
+	pcyl.top_radius = 1.0
+	pcyl.bottom_radius = 1.4
+	pcyl.height = 21.0
+	pillar.mesh = pcyl
+	pillar.position = Vector3(SHAFT_POS.x, UNDER_Y + 10.5, SHAFT_POS.y)
+	var pmat := StandardMaterial3D.new()
+	pmat.albedo_color = rock
+	pmat.roughness = 0.95
+	pillar.material_override = pmat
+	add_child(pillar)
+	var pillar_body := StaticBody3D.new()
+	pillar_body.position = pillar.position
+	var pcol := CollisionShape3D.new()
+	var pshape := CylinderShape3D.new()
+	pshape.radius = 1.25
+	pshape.height = 21.0
+	pcol.shape = pshape
+	pillar_body.add_child(pcol)
+	add_child(pillar_body)
+	for i in 22:
+		var angle := float(i) * 0.62
+		var y := 2.6 - float(i) * 0.86
+		var step := _static_box(
+			Vector3(SHAFT_POS.x + cos(angle) * 2.6, y, SHAFT_POS.y + sin(angle) * 2.6),
+			Vector3(2.4, 0.35, 1.5), Color(0.42, 0.4, 0.42))
+		step.rotation.y = -angle
+	# sloped bridge from the rim (terrain ~5.9) down to the top step (2.6),
+	# so the player can always climb back out + entrance arch and sign
+	var bridge := _static_box(Vector3(SHAFT_POS.x + 5.6, 4.2, SHAFT_POS.y),
+		Vector3(7.2, 0.35, 1.8), Color(0.5, 0.38, 0.24))
+	bridge.rotation.z = 0.44
+	_static_box(Vector3(SHAFT_POS.x + 8.6, 5.6, SHAFT_POS.y - 2.2), Vector3(1, 5.2, 1), rock)
+	_static_box(Vector3(SHAFT_POS.x + 8.6, 5.6, SHAFT_POS.y + 2.2), Vector3(1, 5.2, 1), rock)
+	_static_box(Vector3(SHAFT_POS.x + 8.6, 8.4, SHAFT_POS.y), Vector3(1.2, 0.8, 5.6), rock)
+	_sign("地下世界 ↓\n洞窟・鉱脈・マグマ・地下帝国",
+		Vector3(SHAFT_POS.x + 8.6, 9.6, SHAFT_POS.y), PI / 2.0)
+	_torch_at(Vector3(SHAFT_POS.x + 8.6, 7.0, SHAFT_POS.y - 2.2))
+	_torch_at(Vector3(SHAFT_POS.x + 8.6, 7.0, SHAFT_POS.y + 2.2))
+	# --- shaft-bottom chamber and corridor west ---
+	_room(SHAFT_POS.x, SHAFT_POS.y, 13, 13, -10.5, dark_floor)
+	_wall_x(SHAFT_POS.x - 6.5, 19.5, 32.5, -10.5, 23.5, 28.5)
+	_room(13, 26, 13, 5, -11.0, dark_floor)          # corridor x 6.5..19.5
+	_wall_z(23.5, 6, 20, -11.0)
+	_wall_z(28.5, 6, 20, -11.0)
+	_torch_at(Vector3(16, UNDER_Y, 24.2))
+	_torch_at(Vector3(9, UNDER_Y, 27.8))
+	for i in 4:
+		_ore(Vector3(8 + i * 3.4, UNDER_Y + 1.2, 24.1), "iron")
+	# --- main cavern ---
+	_room(-8, 26, 28, 20, -7.0, dark_floor)          # x -22..6, z 16..36
+	_wall_x(6, 16, 36, -7.0, 23.5, 28.5)
+	_wall_x(-22, 16, 36, -7.0, 23.5, 28.5)
+	_wall_z(16, -22, 6, -7.0)
+	_wall_z(36, -22, 6, -7.0)
+	# stalactites / stalagmites / crystals
+	for i in 26:
+		var x := rng.randf_range(-21, 5)
+		var z := rng.randf_range(17, 35)
+		var cone := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = rng.randf_range(0.3, 0.55)
+		cm.bottom_radius = 0.02
+		cm.height = rng.randf_range(1.6, 3.6)
+		cone.mesh = cm
+		cone.position = Vector3(x, -7.0 - cm.height / 2.0 + 0.4, z)
+		var cmat := StandardMaterial3D.new()
+		cmat.albedo_color = Color(0.38, 0.37, 0.42)
+		cone.material_override = cmat
+		add_child(cone)
+	for i in 12:
+		var x := rng.randf_range(-21, 5)
+		var z := 17.5 if i % 2 == 0 else 34.5
+		var cone := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = 0.02
+		cm.bottom_radius = rng.randf_range(0.35, 0.6)
+		cm.height = rng.randf_range(1.0, 2.4)
+		cone.mesh = cm
+		cone.position = Vector3(x, UNDER_Y + cm.height / 2.0, z)
+		var cmat := StandardMaterial3D.new()
+		cmat.albedo_color = Color(0.4, 0.39, 0.44)
+		cone.material_override = cmat
+		add_child(cone)
+	for p in [Vector2(-20.5, 17.5), Vector2(4.5, 34.5), Vector2(-20.5, 34.5)]:
+		for i in 4:
+			var cry := MeshInstance3D.new()
+			var prism := PrismMesh.new()
+			prism.size = Vector3(0.35, rng.randf_range(0.9, 1.8), 0.35)
+			cry.mesh = prism
+			cry.position = Vector3(p.x + rng.randf_range(-0.5, 0.5),
+				UNDER_Y + prism.size.y / 2.0, p.y + rng.randf_range(-0.5, 0.5))
+			cry.rotation.z = rng.randf_range(-0.35, 0.35)
+			var kmat := StandardMaterial3D.new()
+			kmat.albedo_color = Color(0.65, 0.45, 1.0)
+			kmat.emission_enabled = true
+			kmat.emission = Color(0.6, 0.4, 1.0)
+			kmat.emission_energy_multiplier = 0.8
+			cry.material_override = kmat
+			add_child(cry)
+	# ore veins on cavern walls (deeper = richer)
+	for i in 7:
+		_ore(Vector3(-20 + i * 4.0, UNDER_Y + rng.randf_range(0.8, 3.2), 16.9),
+			"gold" if i % 3 == 1 else "iron")
+	for i in 7:
+		_ore(Vector3(-20 + i * 4.0, UNDER_Y + rng.randf_range(0.8, 3.2), 35.1),
+			"gold" if i % 3 == 2 else "iron")
+	for i in 4:
+		_ore(Vector3(-21.1, UNDER_Y + 1.0 + i * 1.1, 19.0 + i * 4.5),
+			"diamond" if i % 2 == 0 else "gold")
+	for i in 3:
+		_ore(Vector3(5.1, UNDER_Y + 1.2 + i * 1.2, 19.0 + i * 6.0), "iron")
+	# magma pool (damage + launch) with a destructible plank bridge
+	_static_box(Vector3(MAGMA_RECT.get_center().x, UNDER_Y - 0.15, MAGMA_RECT.get_center().y),
+		Vector3(MAGMA_RECT.size.x, 0.3, MAGMA_RECT.size.y), Color(0.92, 0.26, 0.03), 0.85)
+	var magma_light := OmniLight3D.new()
+	magma_light.position = Vector3(MAGMA_RECT.get_center().x, UNDER_Y + 2.2, MAGMA_RECT.get_center().y)
+	magma_light.light_color = Color(1.0, 0.42, 0.12)
+	magma_light.light_energy = 1.6
+	magma_light.omni_range = 14.0
+	add_child(magma_light)
+	for i in 4:
+		var plank := _block(Vector3(-10, UNDER_Y + 0.55, 29.6 + i * 1.7),
+			Vector3(1.6, 0.22, 1.7), Color(0.55, 0.4, 0.24), 0.8)
+		plank.set_meta("value", 10)
+	# underground lake: the only water down here, fed by the cavern itself
+	var lake := MeshInstance3D.new()
+	var lplane := PlaneMesh.new()
+	lplane.size = Vector2(6.5, 5.0)
+	lake.mesh = lplane
+	lake.position = Vector3(2.2, UNDER_Y + 0.12, 20.0)
+	var lmat := StandardMaterial3D.new()
+	lmat.albedo_color = Color(0.08, 0.35, 0.75, 0.82)
+	lmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	lmat.roughness = 0.12
+	lmat.metallic = 0.3
+	lake.material_override = lmat
+	add_child(lake)
+	_torch_at(Vector3(4.8, UNDER_Y, 17.6))
+	_torch_at(Vector3(-20.8, UNDER_Y, 26))
+	_torch_at(Vector3(-8, UNDER_Y, 17.6))
+	_torch_at(Vector3(-8, UNDER_Y, 34.4))
+	_torch_at(Vector3(4.8, UNDER_Y, 34.4))
+	_sign("大洞窟\n金・ダイヤの鉱脈あり", Vector3(5.2, UNDER_Y + 4.6, 26), -PI / 2.0)
+	# --- corridor to the empire ---
+	_room(-24, 26, 4, 5, -11.0, dark_floor)
+	_wall_z(23.5, -26, -22, -11.0)
+	_wall_z(28.5, -26, -22, -11.0)
+	_torch_at(Vector3(-24, UNDER_Y, 24.2))
+	# --- hall of the underground empire ---
+	_room(-39, 26, 26, 22, -4.0, Color(0.34, 0.3, 0.36))  # x -52..-26, z 15..37
+	_wall_x(-26, 15, 37, -4.0, 23.5, 28.5)
+	_wall_x(-52, 15, 37, -4.0)
+	_wall_z(15, -52, -26, -4.0)
+	_wall_z(37, -52, -26, -4.0)
+	_sign("地下の大帝国", Vector3(-26.8, UNDER_Y + 5.2, 26), -PI / 2.0)
+	var marble := Color(0.88, 0.86, 0.82)
+	for px in [-47.0, -39.0, -31.0]:
+		for pz in [19.0, 33.0]:
+			for row in 8:
+				_block(Vector3(px, UNDER_Y + 0.6 + row * 1.18, pz),
+					Vector3(1.35, 1.15, 1.35), marble, 3.0)
+			var cap := _block(Vector3(px, UNDER_Y + 10.2, pz),
+				Vector3(1.8, 0.6, 1.8), Color(0.95, 0.78, 0.25), 2.0)
+			cap.set_meta("value", 600)
+			_torch_at(Vector3(px + 1.1, UNDER_Y, pz))
+	# throne (destructible, valuable)
+	_block(Vector3(-50.5, UNDER_Y + 0.5, 26), Vector3(2.2, 1.0, 3.2), marble, 3.0)
+	var seat := _block(Vector3(-50.5, UNDER_Y + 1.35, 26), Vector3(1.8, 0.7, 2.2),
+		Color(0.75, 0.15, 0.2), 1.5)
+	seat.set_meta("value", 2000)
+	for row in 5:
+		var back := _block(Vector3(-51.4, UNDER_Y + 1.2 + row * 1.15, 26),
+			Vector3(0.6, 1.12, 2.6), Color(0.95, 0.78, 0.25), 2.0)
+		back.set_meta("value", 1500)
+	# treasure chests
+	for p in [Vector2(-50, 19), Vector2(-50, 33), Vector2(-28.5, 17.5), Vector2(-28.5, 34.5)]:
+		var chest := _block(Vector3(p.x, UNDER_Y + 0.45, p.y), Vector3(1.5, 0.9, 1.0),
+			Color(0.5, 0.32, 0.16), 2.0)
+		chest.set_meta("value", 8000)
+		chest.set_meta("frag_color", Color(0.98, 0.82, 0.3))
+		var lid := _block(Vector3(p.x, UNDER_Y + 1.1, p.y), Vector3(1.55, 0.4, 1.05),
+			Color(0.95, 0.78, 0.25), 1.2)
+		lid.set_meta("value", 3000)
+		chest_count += 1
+	# banners
+	for pz in [15.7, 36.3]:
+		for px in [-46.0, -39.0, -32.0]:
+			_static_box(Vector3(px, UNDER_Y + 6.5, pz), Vector3(2.2, 5.5, 0.15),
+				Color(0.62, 0.12, 0.18))
+			_static_box(Vector3(px, UNDER_Y + 7.4, pz + (0.12 if pz < 26 else -0.12)),
+				Vector3(0.9, 0.9, 0.1), Color(0.95, 0.78, 0.25), 0.25)
+	# diamond veins behind the throne
+	for i in 3:
+		_ore(Vector3(-51.1, UNDER_Y + 1.2 + i * 1.3, 21.5 + i * 4.5), "diamond")
+	# emperor and guards
+	_under_mob(Vector3(-48.6, UNDER_Y, 26), Color(0.42, 0.2, 0.62), 1.55,
+		Rect2(-50, 22, 6, 8), true)
+	for p in [Vector2(-44, 21), Vector2(-44, 31), Vector2(-34, 21), Vector2(-34, 31)]:
+		_under_mob(Vector3(p.x, UNDER_Y, p.y), Color(0.25, 0.3, 0.55), 1.0,
+			Rect2(-50, 17, 22, 18))
+
+func darkness_at(y: float) -> float:
+	# graded by place/depth: daylight at the surface and shaft mouth,
+	# near-black only deep underground. Sky and far view stay bright.
+	return clampf((1.0 - y) / 9.0, 0.0, 1.0)
+
+func _update_darkness(delta: float) -> void:
+	var target := darkness_at(player.position.y)
+	darkness = lerpf(darkness, target, clampf(delta * 2.5, 0.0, 1.0))
+	world_env.ambient_light_energy = lerpf(1.0, 0.1, darkness)
+	world_env.fog_light_color = Color(0.75, 0.85, 0.95).lerp(Color(0.05, 0.05, 0.08), darkness)
+	world_env.fog_density = lerpf(0.0035, 0.012, darkness)
+
+func _toggle_headlamp() -> void:
+	if not has_headlamp:
+		if money < 15000:
+			return
+		money -= 15000
+		has_headlamp = true
+		headlamp_on = true
+	else:
+		headlamp_on = not headlamp_on
+	if headlamp:
+		headlamp.visible = headlamp_on
+	_update_hud()
+
 # ---------- player ----------
 func _build_player() -> void:
 	player = CharacterBody3D.new()
@@ -279,6 +741,14 @@ func _build_player() -> void:
 	camera.position.y = 1.62
 	camera.fov = 72
 	player.add_child(camera)
+	headlamp = SpotLight3D.new()  # bought mid-game with H (¥15,000)
+	headlamp.position = Vector3(0, 0.12, 0)
+	headlamp.light_color = Color(1.0, 0.95, 0.85)
+	headlamp.light_energy = 2.2
+	headlamp.spot_range = 26.0
+	headlamp.spot_angle = 34.0
+	headlamp.visible = false
+	camera.add_child(headlamp)
 	add_child(player)
 
 # ---------- mobs ----------
@@ -318,8 +788,7 @@ func _build_hud() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
 	# Japanese font (web builds cannot use device fonts -> mojibake without this)
-	var jp_font: Font = null
-	if ResourceLoader.exists("res://fonts/NotoSansJP.ttf"):
+	if jp_font == null and ResourceLoader.exists("res://fonts/NotoSansJP.ttf"):
 		jp_font = load("res://fonts/NotoSansJP.ttf")
 	hud_label = Label.new()
 	hud_label.position = Vector2(16, 12)
@@ -330,8 +799,8 @@ func _build_hud() -> void:
 	if jp_font: hud_label.add_theme_font_override("font", jp_font)
 	layer.add_child(hud_label)
 	var help := Label.new()
-	help.text = "WASD移動 / マウス視点 / クリックで壊す / Eで装備アップグレード\nスマホ: 左ドラッグ移動・右ドラッグ視点・「壊す！」ボタン"
-	help.position = Vector2(16, 96)
+	help.text = "WASD移動 / マウス視点 / クリックで壊す / Eで装備アップグレード\nR:松明を置く T:松明10本¥100 H:ヘッドランプ¥15,000（中盤）\n地下世界は南東の竪穴から。スマホ: 左ドラッグ移動・右ドラッグ視点"
+	help.position = Vector2(16, 128)
 	help.add_theme_font_size_override("font_size", 17)
 	if jp_font: help.add_theme_font_override("font", jp_font)
 	layer.add_child(help)
@@ -354,13 +823,26 @@ func _build_hud() -> void:
 			player.velocity.y = 8.5)
 	if jp_font: jump_btn.add_theme_font_override("font", jp_font)
 	layer.add_child(jump_btn)
+	var torch_btn := Button.new()
+	torch_btn.text = "松明"
+	torch_btn.custom_minimum_size = Vector2(130, 64)
+	torch_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	torch_btn.position = Vector2(-170, -290)
+	torch_btn.pressed.connect(func() -> void: place_torch())
+	if jp_font: torch_btn.add_theme_font_override("font", jp_font)
+	layer.add_child(torch_btn)
 
 func _update_hud() -> void:
 	var tool: Dictionary = TOOLS[tool_level]
 	var next_text := ""
 	if tool_level + 1 < TOOLS.size():
 		next_text = "　次: %s ¥%d（E）" % [TOOLS[tool_level + 1]["name"], TOOLS[tool_level + 1]["cost"]]
-	hud_label.text = "¥%d　壊した数 %d\n%s%s" % [money, destroyed, tool["name"], next_text]
+	var place := "地上"
+	if player and player.position.y < -2.0:
+		place = "地下 %.0fm" % (-player.position.y)
+	var lamp := "ヘッドランプON" if headlamp_on else ("ヘッドランプOFF" if has_headlamp else "ヘッドランプ未購入")
+	hud_label.text = "¥%d　壊した数 %d　HP %d\n%s%s\n松明 %d本　%s　%s" % [
+		money, destroyed, int(hp), tool["name"], next_text, torches, place, lamp]
 
 # ---------- destruction ----------
 func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3) -> void:
@@ -414,8 +896,12 @@ func smash() -> void:
 	_explode(center, radius)
 
 func _explode(center: Vector3, radius: float) -> void:
-	# deform terrain into a crater
+	# deform terrain into a crater (surface only: underground rock walls are
+	# static, ore and structures down there break as rigid blocks instead)
 	var changed := false
+	if center.y < -2.0:
+		_explode_blocks(center, radius)
+		return
 	var cell := WORLD / GRID
 	var min_ix := clampi(int((center.x - radius) / cell + GRID / 2.0), 0, GRID)
 	var max_ix := clampi(int((center.x + radius) / cell + GRID / 2.0), 0, GRID)
@@ -430,7 +916,7 @@ func _explode(center: Vector3, radius: float) -> void:
 				var depth := (1.0 - d / radius) * radius * 0.55
 				var idx := iz * (GRID + 1) + ix
 				if heights[idx] > center.y - depth:
-					heights[idx] = maxf(heights[idx] - depth, -6.0)
+					heights[idx] = maxf(heights[idx] - depth, -22.0)
 					changed = true
 	if changed:
 		_build_terrain()
@@ -440,6 +926,9 @@ func _explode(center: Vector3, radius: float) -> void:
 			var p := center + Vector3(rng.randf_range(-1, 1), rng.randf_range(0, 1), rng.randf_range(-1, 1)) * radius * 0.5
 			_spawn_fragment(p, Color(0.45, 0.38, 0.3),
 				Vector3(rng.randf_range(-3, 3), rng.randf_range(3, 7), rng.randf_range(-3, 3)))
+	_explode_blocks(center, radius)
+
+func _explode_blocks(center: Vector3, radius: float) -> void:
 	# break destructible blocks in range into fragments
 	var space := get_world_3d().direct_space_state
 	var shape_query := PhysicsShapeQueryParameters3D.new()
@@ -454,11 +943,11 @@ func _explode(center: Vector3, radius: float) -> void:
 		if body is RigidBody3D and body.has_meta("destructible"):
 			if body.has_meta("barrel"):
 				barrels.append(body.global_position)
-			money += 45
+			money += int(body.get_meta("value", 45))
 			destroyed += 1
 			for i in 4:
 				_spawn_fragment(body.global_position + Vector3(rng.randf_range(-.4,.4), rng.randf_range(-.4,.4), rng.randf_range(-.4,.4)),
-					Color(0.8, 0.72, 0.6),
+					body.get_meta("frag_color", Color(0.8, 0.72, 0.6)),
 					(body.global_position - center).normalized() * rng.randf_range(2, 5) + Vector3.UP * rng.randf_range(2, 5))
 			body.queue_free()
 	# unfreeze nearby blocks so unsupported parts collapse
@@ -495,6 +984,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		pitch = clampf(pitch - event.relative.y * 0.0026, -1.35, 1.35)
 	if event is InputEventKey and event.pressed and event.keycode == KEY_E:
 		_upgrade()
+	if event is InputEventKey and event.pressed and event.keycode == KEY_R:
+		place_torch()
+	if event is InputEventKey and event.pressed and event.keycode == KEY_T:
+		if money >= 100:  # torches are cheap: ¥10 each, 10 at a time
+			money -= 100
+			torches += 10
+			_update_hud()
+	if event is InputEventKey and event.pressed and event.keycode == KEY_H:
+		_toggle_headlamp()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	if event is InputEventScreenTouch:
@@ -548,6 +1046,31 @@ func _physics_process(delta: float) -> void:
 	player.rotation.y = yaw
 	camera.rotation.x = pitch
 	player.move_and_slide()
+	_update_darkness(delta)
+	# torch flames flicker (real point lights)
+	var tsec := Time.get_ticks_msec() / 1000.0
+	for t in placed_torches:
+		var light: OmniLight3D = t["light"]
+		light.light_energy = 1.25 + sin(tsec * 11.0 + t["phase"]) * 0.16 \
+			+ sin(tsec * 23.0 + t["phase"] * 2.0) * 0.08
+		var flame: MeshInstance3D = t["flame"]
+		var s := 1.0 + sin(tsec * 13.0 + t["phase"]) * 0.15
+		flame.scale = Vector3(s, 2.0 - s, s)
+	# magma burns and launches the player; HP regen elsewhere
+	var pp := player.position
+	if pp.y < UNDER_Y + 1.2 and MAGMA_RECT.has_point(Vector2(pp.x, pp.z)):
+		hp -= 30.0 * delta
+		player.velocity.y = 9.0
+		if hp <= 0.0:
+			hp = 100.0
+			money = int(money * 0.75)
+			player.position = Vector3(0, height_at(0, 16) + 2.0, 16)
+			player.velocity = Vector3.ZERO
+		_update_hud()
+	elif hp < 100.0:
+		hp = minf(100.0, hp + 2.0 * delta)
+	if Engine.get_physics_frames() % 30 == 0:
+		_update_hud()
 	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		smash()
 	# mobs wander / flee / fly
@@ -558,7 +1081,7 @@ func _physics_process(delta: float) -> void:
 			vel.y -= 24.0 * delta
 			node.position += vel * delta
 			node.rotation.z += delta * 6.0
-			var gy := height_at(node.position.x, node.position.z)
+			var gy: float = m.get("under_y", height_at(node.position.x, node.position.z))
 			if node.position.y <= gy:
 				node.position.y = gy
 				node.rotation.z = 0
@@ -570,7 +1093,98 @@ func _physics_process(delta: float) -> void:
 				m["timer"] = rng.randf_range(1.5, 4.0)
 				m["dir"] = rng.randf_range(0, TAU)
 			var dir: float = m["dir"]
-			node.position.x += sin(dir) * delta * 1.1
-			node.position.z += cos(dir) * delta * 1.1
-			node.position.y = height_at(node.position.x, node.position.z)
+			var spd: float = m.get("speed", 1.1)
+			node.position.x += sin(dir) * delta * spd
+			node.position.z += cos(dir) * delta * spd
+			if m.has("bounds"):
+				var b: Rect2 = m["bounds"]
+				node.position.x = clampf(node.position.x, b.position.x, b.position.x + b.size.x)
+				node.position.z = clampf(node.position.z, b.position.y, b.position.y + b.size.y)
+			node.position.y = m.get("under_y", height_at(node.position.x, node.position.z))
 			node.rotation.y = dir
+
+# ---------- dev checks (only with --selftest / --shot=<place> user args) ----------
+func _handle_dev_args() -> void:
+	var args := OS.get_cmdline_user_args()
+	if "--selftest" in args:
+		_run_selftest()
+	for a in args:
+		if a.begins_with("--shot="):
+			_take_shot(a.trim_prefix("--shot="))
+
+func _run_selftest() -> void:
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var fails: Array = []
+	var check := func(name: String, ok: bool) -> void:
+		print("SELFTEST %s %s" % ["PASS" if ok else "FAIL", name])
+		if not ok:
+			fails.append(name)
+	check.call("ore veins placed (%d)" % ore_count, ore_count >= 25)
+	check.call("treasure chests placed (%d)" % chest_count, chest_count == 4)
+	check.call("pre-placed torches lit (%d)" % placed_torches.size(), placed_torches.size() >= 10)
+	check.call("darkness surface=0", darkness_at(4.0) == 0.0)
+	check.call("darkness shaft mouth graded", darkness_at(-3.0) > 0.2 and darkness_at(-3.0) < 0.8)
+	check.call("darkness deep=1", darkness_at(UNDER_Y) == 1.0)
+	check.call("magma rect inside cavern", MAGMA_RECT.has_point(Vector2(-10, 33)))
+	check.call("shaft carved to underground floor",
+		height_at(SHAFT_POS.x, SHAFT_POS.y) < UNDER_Y + 1.0)
+	# placing a torch consumes one and adds a real light
+	player.position = Vector3(-8, UNDER_Y + 0.2, 26)
+	yaw = PI / 2.0
+	var before_torches := torches
+	var before_lights := placed_torches.size()
+	place_torch()
+	check.call("place_torch consumes and lights",
+		torches == before_torches - 1 and placed_torches.size() == before_lights + 1)
+	# mining a diamond ore pays out its value
+	money = 0
+	_explode(Vector3(-51.1, UNDER_Y + 1.2, 21.5), 1.6)
+	await get_tree().physics_frame
+	check.call("diamond ore pays >=5000 (got %d)" % money, money >= 5000)
+	# headlamp is a mid-game purchase, then toggles
+	money = 20000
+	_toggle_headlamp()
+	check.call("headlamp bought for 15000 and on",
+		has_headlamp and headlamp_on and money == 5000 and headlamp.visible)
+	_toggle_headlamp()
+	check.call("headlamp toggles off", not headlamp_on and not headlamp.visible)
+	# underground smash must not deform the surface heightfield
+	var h_before := height_at(-39, 26)
+	_explode(Vector3(-39, UNDER_Y + 2.0, 26), 3.0)
+	check.call("underground smash leaves surface intact", height_at(-39, 26) == h_before)
+	print("SELFTEST DONE fails=%d" % fails.size())
+	get_tree().quit(1 if fails.size() > 0 else 0)
+
+func _take_shot(place: String) -> void:
+	match place:
+		"surface":
+			player.position = Vector3(14, height_at(14, 14) + 1.0, 14)
+			yaw = -2.35
+			pitch = -0.12
+		"shaft":
+			player.position = Vector3(SHAFT_POS.x + 11.0, 6.5, SHAFT_POS.y)
+			yaw = PI / 2.0
+			pitch = -0.28
+		"cavern":
+			player.position = Vector3(4.0, UNDER_Y + 0.2, 26)
+			yaw = PI / 2.0
+			pitch = -0.05
+		"empire":
+			player.position = Vector3(-28.0, UNDER_Y + 0.2, 26)
+			yaw = PI / 2.0
+			pitch = 0.02
+	player.velocity = Vector3.ZERO
+	set_physics_process(false)  # hold the camera still for the shot
+	player.rotation.y = yaw
+	camera.rotation.x = pitch
+	darkness = darkness_at(player.position.y)
+	_update_darkness(1.0)
+	_update_hud()
+	for i in 100:
+		await get_tree().process_frame
+	var img := get_viewport().get_texture().get_image()
+	var path := "/tmp/shot_%s.png" % place
+	img.save_png(path)
+	print("SHOT SAVED ", path, " ", img.get_size())
+	get_tree().quit(0)
