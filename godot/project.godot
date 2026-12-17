@@ -18,5 +18,7 @@ window/handheld/orientation="landscape"
 [rendering]
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
-textures/vram_compression/import_etc2_astc=true
+textures/vram_compression/import_etc2_astc=false
+anti_aliasing/quality/msaa_3d=0
+scaling_3d/mode=0
 environment/defaults/default_clear_color=Color(0.35, 0.62, 0.88, 1)
