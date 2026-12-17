@@ -44,7 +44,7 @@ var hp := 100.0
 var ore_count := 0
 var chest_count := 0
 var jp_font: Font = null
-# v2026-12-17l bisect: every 3D object is invisible in the web build
+# v2026-12-17k bisect: every 3D object is invisible in the web build
 # since the MultiMesh vegetation/sea-life landed, while the same build
 # renders fine locally. Turn all MultiMesh off to test that suspect;
 # re-enable (or replace) once the public build shows houses/sheep.
@@ -100,12 +100,13 @@ func _ready() -> void:
 func _build_environment() -> void:
 	sun = DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52, -35, 0)
-	sun.shadow_enabled = false  # v2026-12-17l bisect: web build draws no 3D objects; shadow pass is a suspect
+	sun.shadow_enabled = false  # v2026-12-17k bisect: web build draws no 3D objects; shadow pass is a suspect
 	sun.light_energy = 0.95
 	add_child(sun)
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
-	env.background_mode = Environment.BG_SKY
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.35, 0.62, 0.88)
 	var sky := Sky.new()
 	var sky_mat := ProceduralSkyMaterial.new()
 	sky_mat.sky_top_color = Color(0.18, 0.45, 0.85)
@@ -319,7 +320,7 @@ func _build_village() -> void:
 	_house(9, -12, Color(0.85, 0.78, 0.66), Color(0.35, 0.4, 0.65))
 	_house(-4, 10, Color(0.9, 0.8, 0.72), Color(0.4, 0.55, 0.35))
 	_house(14, 6, Color(0.88, 0.82, 0.74), Color(0.7, 0.45, 0.25))
-	# DIAGNOSTIC (v2026-12-17l): bright red pillar where DEBUG reports
+	# DIAGNOSTIC (v2026-12-17k): bright red pillar where DEBUG reports
 	# the screen position, to prove objects render in the web build.
 	# Remove once the public build shows houses/sheep again.
 	var pillar := _block(Vector3(3, height_at(3, 18) + 3.0, 18),
@@ -499,7 +500,7 @@ func _torch_at(pos: Vector3) -> void:
 	flame.material_override = fmat
 	root.add_child(flame)
 	var light := OmniLight3D.new()
-	light.visible = false  # v2026-12-17l bisect: 16 omni lights may break WebGL 3D shaders; flame mesh stays
+	light.visible = false  # v2026-12-17k bisect: 16 omni lights may break WebGL 3D shaders; flame mesh stays
 	light.position.y = 1.05
 	light.light_color = Color(1.0, 0.62, 0.3)
 	light.light_energy = 1.25
@@ -1295,7 +1296,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v2026-12-17l 起動中…"
+	debug_label.text = "DEBUG v2026-12-17k 起動中…"
 	layer.add_child(debug_label)
 	var smash_btn := Button.new()
 	smash_btn.text = "壊す！"
@@ -1565,7 +1566,7 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v2026-12-17l FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v2026-12-17k FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -1740,7 +1741,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v2026-12-17l shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v2026-12-17k shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
