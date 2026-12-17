@@ -44,6 +44,11 @@ var hp := 100.0
 var ore_count := 0
 var chest_count := 0
 var jp_font: Font = null
+# v2026-12-17j bisect: every 3D object is invisible in the web build
+# since the MultiMesh vegetation/sea-life landed, while the same build
+# renders fine locally. Turn all MultiMesh off to test that suspect;
+# re-enable (or replace) once the public build shows houses/sheep.
+const USE_MULTIMESH := false
 
 const TOOLS := [
 	{"name": "スプーン", "radius": 0.55, "power": 1, "cost": 0},
@@ -313,7 +318,7 @@ func _build_village() -> void:
 	_house(9, -12, Color(0.85, 0.78, 0.66), Color(0.35, 0.4, 0.65))
 	_house(-4, 10, Color(0.9, 0.8, 0.72), Color(0.4, 0.55, 0.35))
 	_house(14, 6, Color(0.88, 0.82, 0.74), Color(0.7, 0.45, 0.25))
-	# DIAGNOSTIC (v2026-12-17j): bright red pillar where DEBUG reports
+	# DIAGNOSTIC (v2026-12-17i): bright red pillar where DEBUG reports
 	# the screen position, to prove objects render in the web build.
 	# Remove once the public build shows houses/sheep again.
 	var pillar := _block(Vector3(3, height_at(3, 18) + 3.0, 18),
@@ -801,7 +806,7 @@ func _toggle_headlamp() -> void:
 
 # ---------- vegetation & ground detail ----------
 func _multimesh(mesh: Mesh, color: Color, transforms: Array) -> void:
-	if transforms.is_empty():
+	if not USE_MULTIMESH or transforms.is_empty():
 		return
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -936,7 +941,7 @@ func _build_vegetation() -> void:
 			var sc := rng.randf_range(0.8, 2.4)
 			puddle_ts.append(_xform(pos + Vector3(0, 0.04, 0),
 				Vector3(sc, 1, sc * rng.randf_range(0.6, 1.0))))
-	if not puddle_ts.is_empty():
+	if USE_MULTIMESH and not puddle_ts.is_empty():
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
 		mm.mesh = puddle
