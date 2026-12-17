@@ -70,7 +70,7 @@ var terrain_vertex_count := 0
 var chest_count := 0
 var jp_font: Font = null
 var _part_mats := {}  # shared materials for mob parts (web draw cost)
-# v2026-12-17x bisect: every 3D object is invisible in the web build
+# v2026-12-17y bisect: every 3D object is invisible in the web build
 # since the MultiMesh vegetation/sea-life landed, while the same build
 # renders fine locally. Turn all MultiMesh off to test that suspect;
 # re-enable (or replace) once the public build shows houses/sheep.
@@ -135,7 +135,7 @@ func _build_environment() -> void:
 	add_child(sun)
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
-	# v2026-12-17x bisect: in the web build only sky + HUD showed and the
+	# v2026-12-17y bisect: in the web build only sky + HUD showed and the
 	# flat green "ground" was the sky's ground colour, i.e. the
 	# ProceduralSky may be covering every 3D object on WebGL. Use a plain
 	# background colour (darkened underground in _update_darkness) and
@@ -1895,7 +1895,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v2026-12-17x 起動中…"
+	debug_label.text = "DEBUG v2026-12-17y 起動中…"
 	layer.add_child(debug_label)
 	# crosshair: attacks hit the centre of the screen
 	var cross := Label.new()
@@ -1974,6 +1974,70 @@ func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3) -> void:
 		if is_instance_valid(body) and body.sleeping:
 			body.queue_free())
 
+func _fracture_block(body: RigidBody3D, center: Vector3) -> void:
+	# Real fracture: the block itself is cut into irregular pieces
+	# (random cut positions per axis). The pieces ARE the block -
+	# nothing is spawned from thin air. They fly, land, then vanish.
+	var mesh_node: MeshInstance3D = null
+	var col_node: CollisionShape3D = null
+	for ch in body.get_children():
+		if ch is MeshInstance3D: mesh_node = ch
+		if ch is CollisionShape3D: col_node = ch
+	if mesh_node == null or col_node == null:
+		return
+	var size: Vector3 = (col_node.shape as BoxShape3D).size
+	var color := Color(0.8, 0.72, 0.6)
+	if mesh_node.material_override is StandardMaterial3D:
+		color = (mesh_node.material_override as StandardMaterial3D).albedo_color
+	var xf := body.global_transform
+	# cut positions per axis (fractions), irregular
+	var cuts := []
+	for axis in 3:
+		var n := 2 if size[axis] < 0.7 else 3
+		var pts := [0.0]
+		for i in range(1, n):
+			pts.append(clampf(float(i) / n + rng.randf_range(-0.14, 0.14), 0.12, 0.88))
+		pts.append(1.0)
+		cuts.append(pts)
+	for ix in range(cuts[0].size() - 1):
+		for iy in range(cuts[1].size() - 1):
+			for iz in range(cuts[2].size() - 1):
+				var lo := Vector3(cuts[0][ix], cuts[1][iy], cuts[2][iz])
+				var hi := Vector3(cuts[0][ix + 1], cuts[1][iy + 1], cuts[2][iz + 1])
+				var psize := (hi - lo) * size
+				if psize.x < 0.03 or psize.y < 0.03 or psize.z < 0.03:
+					continue
+				var local := (lo + hi) * 0.5 * size - size * 0.5
+				var piece := RigidBody3D.new()
+				piece.mass = maxf(0.05, psize.x * psize.y * psize.z * 2.0)
+				piece.physics_material_override = PhysicsMaterial.new()
+				piece.physics_material_override.bounce = 0.2
+				piece.physics_material_override.friction = 0.95
+				var pcol := CollisionShape3D.new()
+				var pshape := BoxShape3D.new()
+				pshape.size = psize * 0.96
+				pcol.shape = pshape
+				piece.add_child(pcol)
+				var pmesh := MeshInstance3D.new()
+				var pbox := BoxMesh.new()
+				pbox.size = psize
+				pmesh.mesh = pbox
+				var pmat := _mat()
+				pmat.albedo_color = color.darkened(rng.randf_range(0.0, 0.18))
+				pmat.roughness = 0.95
+				pmesh.material_override = pmat
+				piece.add_child(pmesh)
+				add_child(piece)
+				piece.global_transform = Transform3D(xf.basis, xf * local)
+				var away := (piece.global_position - center)
+				away.y = absf(away.y) * 0.6 + 0.35
+				piece.apply_central_impulse(away.normalized() * rng.randf_range(1.2, 3.2) * piece.mass + Vector3.UP * 1.4 * piece.mass)
+				piece.apply_torque_impulse(Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)) * 0.05 * piece.mass)
+				get_tree().create_timer(rng.randf_range(4.0, 7.0)).timeout.connect(func() -> void:
+					if is_instance_valid(piece):
+						piece.queue_free())
+
+
 func smash() -> void:
 	if smash_cooldown > 0.0:
 		return
@@ -1993,9 +2057,6 @@ func smash() -> void:
 		center = hit["position"]
 	else:
 		center = from + dir * 6.0
-	for i in 10:
-		_spawn_fragment(center, Color(1, 1, 1),
-			Vector3(rng.randf_range(-4, 4), rng.randf_range(1, 6), rng.randf_range(-4, 4)))
 	_explode(center, radius, int(tool["power"]))
 
 func _explode(center: Vector3, radius: float, power: int = 99) -> void:
@@ -2028,10 +2089,25 @@ func _explode(center: Vector3, radius: float, power: int = 99) -> void:
 		_build_terrain()
 		money += maxi(2, int(radius * 14))
 		destroyed += int(radius * 6)
-		for i in 16:
-			var p := center + Vector3(rng.randf_range(-1, 1), rng.randf_range(0, 1), rng.randf_range(-1, 1)) * radius * 0.5
-			_spawn_fragment(p, Color(0.45, 0.38, 0.3),
-				Vector3(rng.randf_range(-3, 3), rng.randf_range(3, 7), rng.randf_range(-3, 3)))
+		# the dug-out soil itself breaks into chunks and flies out
+		var soil := RigidBody3D.new()
+		soil.position = Vector3(center.x, center.y - 0.15, center.z)
+		var scol := CollisionShape3D.new()
+		var sshape := BoxShape3D.new()
+		sshape.size = Vector3(dig_r * 1.5, 0.45, dig_r * 1.5)
+		scol.shape = sshape
+		soil.add_child(scol)
+		var smesh := MeshInstance3D.new()
+		var sbox := BoxMesh.new()
+		sbox.size = sshape.size
+		smesh.mesh = sbox
+		var smat := _mat()
+		smat.albedo_color = Color(0.45, 0.36, 0.26)
+		smesh.material_override = smat
+		soil.add_child(smesh)
+		add_child(soil)
+		_fracture_block(soil, center + Vector3(0, -0.4, 0))
+		soil.queue_free()
 	_explode_blocks(center, radius, power)
 
 func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
@@ -2056,10 +2132,7 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
 				barrels.append(body.global_position)
 			money += int(body.get_meta("value", 45))
 			destroyed += 1
-			for i in 4:
-				_spawn_fragment(body.global_position + Vector3(rng.randf_range(-.4,.4), rng.randf_range(-.4,.4), rng.randf_range(-.4,.4)),
-					body.get_meta("frag_color", Color(0.8, 0.72, 0.6)),
-					(body.global_position - center).normalized() * rng.randf_range(2, 5) + Vector3.UP * rng.randf_range(2, 5))
+			_fracture_block(body, center)
 			body.queue_free()
 	# unfreeze nearby blocks so unsupported parts collapse,
 	# but only if this hit actually broke something (no mere shifting)
@@ -2238,7 +2311,7 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v2026-12-17x FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v2026-12-17y FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -2469,7 +2542,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v2026-12-17x shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v2026-12-17y shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
