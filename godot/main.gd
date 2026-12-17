@@ -70,7 +70,7 @@ var terrain_vertex_count := 0
 var chest_count := 0
 var jp_font: Font = null
 var _part_mats := {}  # shared materials for mob parts (web draw cost)
-# v2026-12-17y bisect: every 3D object is invisible in the web build
+# v2026-12-17z bisect: every 3D object is invisible in the web build
 # since the MultiMesh vegetation/sea-life landed, while the same build
 # renders fine locally. Turn all MultiMesh off to test that suspect;
 # re-enable (or replace) once the public build shows houses/sheep.
@@ -135,7 +135,7 @@ func _build_environment() -> void:
 	add_child(sun)
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
-	# v2026-12-17y bisect: in the web build only sky + HUD showed and the
+	# v2026-12-17z bisect: in the web build only sky + HUD showed and the
 	# flat green "ground" was the sky's ground colour, i.e. the
 	# ProceduralSky may be covering every 3D object on WebGL. Use a plain
 	# background colour (darkened underground in _update_darkness) and
@@ -472,16 +472,32 @@ func _build_terrain() -> void:
 	add_child(terrain_body)
 
 func _build_sea() -> void:
-	# Plain transparent material, no custom shader and no depth write:
-	# the old depth_prepass_alpha shader plane covered the whole island
-	# and is a suspect for every 3D object vanishing in the web build.
-	# Inland the plane sits under the terrain and is occluded by it, so
-	# water only shows where the seabed is really below sea level.
+	# Sea surface exists ONLY where the seabed is really below sea
+	# level. There is no water plane under the island, so digging
+	# inland never makes water seep out.
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var step := 4.0
+	var ext := WORLD * 0.75
+	var x := -ext
+	while x < ext:
+		var z := -ext
+		while z < ext:
+			var cx := x + step * 0.5
+			var cz := z + step * 0.5
+			if height_at(cx, cz) < SEA_Y - 0.05 or Vector2(cx, cz).length() > WORLD * 0.52:
+				st.set_normal(Vector3.UP)
+				st.add_vertex(Vector3(x, SEA_Y, z))
+				st.add_vertex(Vector3(x + step, SEA_Y, z))
+				st.add_vertex(Vector3(x, SEA_Y, z + step))
+				st.add_vertex(Vector3(x + step, SEA_Y, z))
+				st.add_vertex(Vector3(x + step, SEA_Y, z + step))
+				st.add_vertex(Vector3(x, SEA_Y, z + step))
+			z += step
+		x += step
 	var sea := MeshInstance3D.new()
-	var plane := PlaneMesh.new()
-	plane.size = Vector2(WORLD * 2.2, WORLD * 2.2)
-	sea.mesh = plane
-	sea.position.y = SEA_Y
+	sea.mesh = st.commit()
+	sea.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var mat := _mat()
 	sea_mat = mat
 	mat.albedo_color = Color(0.08, 0.42, 0.82, 0.78)
@@ -660,6 +676,7 @@ func _build_river() -> void:
 			Vector3(0.55, 3.4, 0.55), wood.darkened(0.25), 2.5)
 		post.set_meta("dam", true)
 		dam_total += 1
+	_sign("地下世界への竪穴\n鉱脈・マグマ・大帝国", Vector3(SHAFT_POS.x - 4.5, height_at(SHAFT_POS.x - 4.5, SHAFT_POS.y) + 1.6, SHAFT_POS.y), -PI / 2)
 	_sign("ダム\n壊すと決壊して濁流！", dam_pos - dam_side * 4.6 + Vector3(0, 2.2, 0),
 		atan2(dam_side.x, dam_side.z))
 	# flood wave front, hidden until the dam breaks
@@ -1895,7 +1912,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v2026-12-17y 起動中…"
+	debug_label.text = "DEBUG v2026-12-17z 起動中…"
 	layer.add_child(debug_label)
 	# crosshair: attacks hit the centre of the screen
 	var cross := Label.new()
@@ -2063,7 +2080,7 @@ func _explode(center: Vector3, radius: float, power: int = 99) -> void:
 	# deform terrain into a crater (surface only: underground rock walls are
 	# static, ore and structures down there break as rigid blocks instead)
 	var changed := false
-	if center.y < -2.0:
+	if center.y < -8.0:
 		_explode_blocks(center, radius, power)
 		return
 	# dig radius must exceed the 2 m heightmap cell, or a spoon (0.55 m)
@@ -2311,7 +2328,7 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v2026-12-17y FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v2026-12-17z FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -2542,7 +2559,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v2026-12-17y shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v2026-12-17z shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
