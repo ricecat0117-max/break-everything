@@ -110,7 +110,7 @@ func _build_environment() -> void:
 	env.ambient_light_energy = 0.55
 	env.tonemap_exposure = 0.92
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.fog_enabled = true
+	env.fog_enabled = false  # DEBUG: fog may wash out objects on web
 	env.fog_light_color = Color(0.75, 0.85, 0.95)
 	env.fog_density = 0.0035
 	env.ambient_light_energy = 1.0
@@ -1547,6 +1547,17 @@ func _physics_process(delta: float) -> void:
 			yaw, pitch, camera.global_position.x, camera.global_position.y,
 			camera.global_position.z, -camera.global_transform.basis.z.x,
 			-camera.global_transform.basis.z.y, -camera.global_transform.basis.z.z]
+		var pillar_pos := Vector3(3, height_at(3, 18) + 3.0, 18)
+		var screen_pos := camera.unproject_position(pillar_pos)
+		var sheep_pos: Vector3 = mobs[0]["node"].global_position if not mobs.is_empty() else Vector3.ZERO
+		debug_label.text += "\n柱画面(%.0f,%.0f) 画面内:%s 羊0(%.0f,%.0f,%.0f) 描画物%d 頂点%d 画面%dx%d" % [
+			screen_pos.x, screen_pos.y,
+			"はい" if camera.is_position_in_frustum(pillar_pos) else "いいえ",
+			sheep_pos.x, sheep_pos.y, sheep_pos.z,
+			RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME),
+			RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME),
+			int(get_viewport().get_visible_rect().size.x),
+			int(get_viewport().get_visible_rect().size.y)]
 		if not debug_errors.is_empty():
 			debug_label.text += "\n" + str(debug_errors[debug_errors.size() - 1])
 	_update_darkness(delta)
