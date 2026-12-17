@@ -78,6 +78,29 @@ func _fix_aabb(node: Node) -> void:
 		_fix_aabb(child)
 
 func _ready() -> void:
+	# MINIMAL TEST: one red box only
+	var cam := Camera3D.new()
+	cam.position = Vector3(0, 1.6, 6)
+	cam.current = true
+	add_child(cam)
+	var sun2 := DirectionalLight3D.new()
+	sun2.rotation_degrees = Vector3(-50, -30, 0)
+	add_child(sun2)
+	var box := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(2, 2, 2)
+	box.mesh = bm
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.9, 0.1, 0.1)
+	box.material_override = mat
+	add_child(box)
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	var lab := Label.new()
+	lab.text = "MINIMAL TEST v2026-12-17n red box"
+	lab.add_theme_font_size_override("font_size", 32)
+	layer.add_child(lab)
+	return
 	rng.randomize()
 	_build_environment()
 	_generate_heights()
