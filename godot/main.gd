@@ -44,11 +44,11 @@ var hp := 100.0
 var ore_count := 0
 var chest_count := 0
 var jp_font: Font = null
-# v2026-12-17k bisect: every 3D object is invisible in the web build
+# v2026-12-17l bisect: every 3D object is invisible in the web build
 # since the MultiMesh vegetation/sea-life landed, while the same build
 # renders fine locally. Turn all MultiMesh off to test that suspect;
 # re-enable (or replace) once the public build shows houses/sheep.
-const USE_MULTIMESH := false
+const USE_MULTIMESH := true  # restored in v-l: MultiMesh was not the cause
 
 const TOOLS := [
 	{"name": "スプーン", "radius": 0.55, "power": 1, "cost": 0},
@@ -100,13 +100,12 @@ func _ready() -> void:
 func _build_environment() -> void:
 	sun = DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52, -35, 0)
-	sun.shadow_enabled = false  # v2026-12-17k bisect: web build draws no 3D objects; shadow pass is a suspect
+	sun.shadow_enabled = true  # restored in v-l: shadows were not the cause
 	sun.light_energy = 0.95
 	add_child(sun)
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.35, 0.62, 0.88)
+	env.background_mode = Environment.BG_SKY
 	var sky := Sky.new()
 	var sky_mat := ProceduralSkyMaterial.new()
 	sky_mat.sky_top_color = Color(0.18, 0.45, 0.85)
@@ -114,11 +113,10 @@ func _build_environment() -> void:
 	sky_mat.ground_bottom_color = Color(0.25, 0.3, 0.25)
 	sky.sky_material = sky_mat
 	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR  # v-k bisect (was SKY)
-	env.ambient_light_color = Color(0.75, 0.82, 0.95)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_energy = 0.55
 	env.tonemap_exposure = 0.92
-	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR  # v-k bisect (was ACES)
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.fog_enabled = false  # DEBUG: fog may wash out objects on web
 	env.fog_light_color = Color(0.75, 0.85, 0.95)
 	env.fog_density = 0.0035
@@ -320,7 +318,7 @@ func _build_village() -> void:
 	_house(9, -12, Color(0.85, 0.78, 0.66), Color(0.35, 0.4, 0.65))
 	_house(-4, 10, Color(0.9, 0.8, 0.72), Color(0.4, 0.55, 0.35))
 	_house(14, 6, Color(0.88, 0.82, 0.74), Color(0.7, 0.45, 0.25))
-	# DIAGNOSTIC (v2026-12-17k): bright red pillar where DEBUG reports
+	# DIAGNOSTIC (v2026-12-17l): bright red pillar where DEBUG reports
 	# the screen position, to prove objects render in the web build.
 	# Remove once the public build shows houses/sheep again.
 	var pillar := _block(Vector3(3, height_at(3, 18) + 3.0, 18),
@@ -500,7 +498,6 @@ func _torch_at(pos: Vector3) -> void:
 	flame.material_override = fmat
 	root.add_child(flame)
 	var light := OmniLight3D.new()
-	light.visible = false  # v2026-12-17k bisect: 16 omni lights may break WebGL 3D shaders; flame mesh stays
 	light.position.y = 1.05
 	light.light_color = Color(1.0, 0.62, 0.3)
 	light.light_energy = 1.25
@@ -1296,7 +1293,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v2026-12-17k 起動中…"
+	debug_label.text = "DEBUG v2026-12-17l 起動中…"
 	layer.add_child(debug_label)
 	var smash_btn := Button.new()
 	smash_btn.text = "壊す！"
@@ -1566,7 +1563,7 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v2026-12-17k FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v2026-12-17l FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -1579,14 +1576,16 @@ func _physics_process(delta: float) -> void:
 		var pillar_pos := Vector3(3, height_at(3, 18) + 3.0, 18)
 		var screen_pos := camera.unproject_position(pillar_pos)
 		var sheep_pos: Vector3 = mobs[0]["node"].global_position if not mobs.is_empty() else Vector3.ZERO
-		debug_label.text += "\n柱画面(%.0f,%.0f) 画面内:%s 羊0(%.0f,%.0f,%.0f) 描画物%d 頂点%d 画面%dx%d" % [
+		debug_label.text += "\n柱画面(%.0f,%.0f) 画面内:%s 羊0(%.0f,%.0f,%.0f) 描画物%d 頂点%d 画面%dx%d 方式:%s GPU:%s" % [
 			screen_pos.x, screen_pos.y,
 			"はい" if camera.is_position_in_frustum(pillar_pos) else "いいえ",
 			sheep_pos.x, sheep_pos.y, sheep_pos.z,
 			RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME),
 			RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME),
 			int(get_viewport().get_visible_rect().size.x),
-			int(get_viewport().get_visible_rect().size.y)]
+			int(get_viewport().get_visible_rect().size.y),
+			ProjectSettings.get_setting("rendering/renderer/rendering_method"),
+			RenderingServer.get_video_adapter_name()]
 		if not debug_errors.is_empty():
 			debug_label.text += "\n" + str(debug_errors[debug_errors.size() - 1])
 	_update_darkness(delta)
@@ -1741,7 +1740,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v2026-12-17k shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v2026-12-17l shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
