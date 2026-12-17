@@ -267,7 +267,7 @@ func _build_trees() -> void:
 	for i in 90:
 		var x := rng.randf_range(-85, 85)
 		var z := rng.randf_range(-85, 85)
-		if Vector2(x, z).length() < 20.0:
+		if Vector2(x, z).length() < 20.0 or Vector2(x, z - 27).length() < 9.0:
 			continue
 		if Vector2(x, z).distance_to(SHAFT_POS) < 10.0:
 			continue
@@ -757,36 +757,74 @@ func _build_player() -> void:
 	add_child(player)
 
 # ---------- mobs ----------
+func _part(parent: Node3D, mesh: Mesh, pos: Vector3, color: Color,
+		scale_v := Vector3.ONE) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.position = pos
+	mi.scale = scale_v
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	mat.roughness = 0.95
+	mi.material_override = mat
+	parent.add_child(mi)
+	return mi
+
+func _sheep() -> Dictionary:
+	# a sheep you can recognize: woolly body, face with ears and eyes,
+	# four legs that actually touch the ground and swing while walking
+	var mob := Node3D.new()
+	var wool := Color(0.96, 0.94, 0.9)
+	var dark := Color(0.32, 0.28, 0.26)
+	var body_sph := SphereMesh.new()
+	body_sph.radius = 0.5
+	body_sph.height = 0.95
+	_part(mob, body_sph, Vector3(0, 0.72, 0), wool, Vector3(0.92, 0.9, 1.3))
+	_part(mob, body_sph, Vector3(0, 0.86, 0.28), wool, Vector3(0.8, 0.75, 0.8))
+	_part(mob, body_sph, Vector3(0, 0.84, -0.34), wool, Vector3(0.78, 0.72, 0.78))
+	# head at the front (+z), lower than the wool
+	var head_sph := SphereMesh.new()
+	head_sph.radius = 0.24
+	head_sph.height = 0.46
+	_part(mob, head_sph, Vector3(0, 0.78, 0.78), dark, Vector3(0.85, 0.95, 1.15))
+	_part(mob, body_sph, Vector3(0, 1.0, 0.66), wool, Vector3(0.55, 0.4, 0.55))  # topknot
+	for side in [-1.0, 1.0]:
+		var ear := SphereMesh.new()
+		ear.radius = 0.11
+		ear.height = 0.2
+		var e := _part(mob, ear, Vector3(side * 0.26, 0.88, 0.72), dark,
+			Vector3(1.3, 0.45, 0.7))
+		e.rotation.z = side * -0.5
+		var eye := SphereMesh.new()
+		eye.radius = 0.045
+		eye.height = 0.09
+		_part(mob, eye, Vector3(side * 0.13, 0.86, 0.97), Color(0.05, 0.05, 0.05))
+	# legs: pivots at the hip so they can swing
+	var legs: Array = []
+	for lx in [-0.26, 0.26]:
+		for lz in [-0.38, 0.38]:
+			var pivot := Node3D.new()
+			pivot.position = Vector3(lx, 0.52, lz)
+			mob.add_child(pivot)
+			var leg := CylinderMesh.new()
+			leg.top_radius = 0.07
+			leg.bottom_radius = 0.06
+			leg.height = 0.52
+			_part(pivot, leg, Vector3(0, -0.26, 0), dark)
+			legs.append(pivot)
+	return {"node": mob, "legs": legs}
+
 func _build_mobs() -> void:
 	for i in 14:
-		var mob := Node3D.new()
 		var x := rng.randf_range(-30, 30)
 		var z := rng.randf_range(-30, 30)
+		var built := _sheep()
+		var mob: Node3D = built["node"]
 		mob.position = Vector3(x, height_at(x, z), z)
-		var body := MeshInstance3D.new()
-		var sph := SphereMesh.new()
-		sph.radius = 0.55
-		sph.height = 1.0
-		body.mesh = sph
-		body.position.y = 0.75
-		body.scale = Vector3(1.25, 0.9, 0.9)
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color = Color(0.95, 0.93, 0.88)
-		body.material_override = mat
-		mob.add_child(body)
-		var head := MeshInstance3D.new()
-		var hs := SphereMesh.new()
-		hs.radius = 0.3
-		hs.height = 0.55
-		head.mesh = hs
-		head.position = Vector3(0.75, 1.0, 0)
-		var hmat := StandardMaterial3D.new()
-		hmat.albedo_color = Color(0.35, 0.3, 0.28)
-		head.material_override = hmat
-		mob.add_child(head)
 		add_child(mob)
-		mobs.append({"node": mob, "dir": rng.randf_range(0, TAU),
-			"timer": rng.randf_range(1, 4), "vel": Vector3.ZERO})
+		mobs.append({"node": mob, "legs": built["legs"],
+			"dir": rng.randf_range(0, TAU), "timer": rng.randf_range(1, 4),
+			"vel": Vector3.ZERO, "phase": rng.randf_range(0, TAU)})
 
 # ---------- HUD ----------
 func _build_hud() -> void:
@@ -1107,6 +1145,12 @@ func _physics_process(delta: float) -> void:
 				node.position.z = clampf(node.position.z, b.position.y, b.position.y + b.size.y)
 			node.position.y = m.get("under_y", height_at(node.position.x, node.position.z))
 			node.rotation.y = dir
+			if m.has("legs"):
+				m["phase"] = float(m.get("phase", 0.0)) + delta * 7.0
+				var swing := sin(float(m["phase"])) * 0.55
+				var legs: Array = m["legs"]
+				for li in legs.size():
+					(legs[li] as Node3D).rotation.x = swing if li % 2 == 0 else -swing
 
 # ---------- dev checks (only with --selftest / --shot=<place> user args) ----------
 func _handle_dev_args() -> void:
