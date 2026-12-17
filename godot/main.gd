@@ -70,7 +70,7 @@ var terrain_vertex_count := 0
 var chest_count := 0
 var jp_font: Font = null
 var _part_mats := {}  # shared materials for mob parts (web draw cost)
-# v2026-12-17r bisect: every 3D object is invisible in the web build
+# v2026-12-17w bisect: every 3D object is invisible in the web build
 # since the MultiMesh vegetation/sea-life landed, while the same build
 # renders fine locally. Turn all MultiMesh off to test that suspect;
 # re-enable (or replace) once the public build shows houses/sheep.
@@ -135,7 +135,7 @@ func _build_environment() -> void:
 	add_child(sun)
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
-	# v2026-12-17r bisect: in the web build only sky + HUD showed and the
+	# v2026-12-17w bisect: in the web build only sky + HUD showed and the
 	# flat green "ground" was the sky's ground colour, i.e. the
 	# ProceduralSky may be covering every 3D object on WebGL. Use a plain
 	# background colour (darkened underground in _update_darkness) and
@@ -158,6 +158,47 @@ func _build_environment() -> void:
 	_build_sky_bodies()
 
 var cloud_root: Node3D
+var tool_view: Node3D
+var swing_t := 1.0
+var look_touch_start := Vector2.ZERO
+var look_touch_moved := 0.0
+
+func _build_tool_view() -> void:
+	# First-person tool in the bottom-right of the view; swings on smash.
+	tool_view = Node3D.new()
+	tool_view.position = Vector3(0.5, -0.42, -1.0)
+	tool_view.rotation_degrees = Vector3(-18, -12, 24)
+	camera.add_child(tool_view)
+	var metal := StandardMaterial3D.new()
+	metal.albedo_color = Color(0.9, 0.93, 0.98)
+	metal.metallic = 0.2
+	metal.roughness = 0.3
+	metal.emission_enabled = true
+	metal.emission = Color(0.55, 0.6, 0.68)
+	metal.emission_energy_multiplier = 0.55
+	var handle := MeshInstance3D.new()
+	var hc := CylinderMesh.new()
+	hc.top_radius = 0.016
+	hc.bottom_radius = 0.02
+	hc.height = 0.42
+	hc.radial_segments = 10
+	handle.mesh = hc
+	handle.material_override = metal
+	handle.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	tool_view.add_child(handle)
+	var bowl := MeshInstance3D.new()
+	var bs := SphereMesh.new()
+	bs.radius = 0.08
+	bs.height = 0.16
+	bs.radial_segments = 16
+	bs.rings = 10
+	bowl.mesh = bs
+	bowl.material_override = metal
+	bowl.scale = Vector3(0.78, 1.25, 0.32)
+	bowl.position = Vector3(0, 0.32, 0)
+	bowl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	tool_view.add_child(bowl)
+
 
 func _build_clouds() -> void:
 	# Fluffy drifting clouds: clusters of flattened white puffs.
@@ -1615,6 +1656,7 @@ func _build_player() -> void:
 	camera.far = 500.0  # island is 192m; tighter range, healthier WebGL depth
 	camera.current = true
 	player.add_child(camera)
+	_build_tool_view()
 	headlamp = SpotLight3D.new()  # bought mid-game with H (¥15,000)
 	headlamp.position = Vector3(0, 0.12, 0)
 	headlamp.light_color = Color(1.0, 0.95, 0.85)
@@ -1823,7 +1865,7 @@ func _build_hud() -> void:
 	if jp_font: hud_label.add_theme_font_override("font", jp_font)
 	layer.add_child(hud_label)
 	var help := Label.new()
-	help.text = "WASD移動 / マウス視点 / クリックで壊す / Eで装備アップグレード\nR:松明を置く T:松明10本¥100 H:ヘッドランプ¥15,000（中盤）\n地下世界は南東の竪穴から。西の川・滝・ダム（壊すと決壊）。スマホ: 左ドラッグ移動・右ドラッグ視点"
+	help.text = "WASD移動 / マウス視点 / クリックで壊す / Eで装備アップグレード\nR:松明を置く T:松明10本¥100 H:ヘッドランプ¥15,000（中盤）\n地下世界は南東の竪穴から。西の川・滝・ダム（壊すと決壊）。スマホ: 左ドラッグ移動・右ドラッグ視点・右タップで真ん中を壊す"
 	help.position = Vector2(16, 132)
 	help.add_theme_font_size_override("font_size", 17)
 	help.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
@@ -1847,17 +1889,19 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v2026-12-17v 起動中…"
+	debug_label.text = "DEBUG v2026-12-17w 起動中…"
 	layer.add_child(debug_label)
-	var smash_btn := Button.new()
-	smash_btn.text = "壊す！"
-	smash_btn.custom_minimum_size = Vector2(150, 84)
-	smash_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	smash_btn.position = Vector2(-180, -120)
-	smash_btn.add_theme_font_size_override("font_size", 32)
-	smash_btn.pressed.connect(func() -> void: smash())
-	if jp_font: smash_btn.add_theme_font_override("font", jp_font)
-	layer.add_child(smash_btn)
+	# crosshair: attacks hit the centre of the screen
+	var cross := Label.new()
+	cross.text = "+"
+	cross.set_anchors_preset(Control.PRESET_CENTER)
+	cross.position = Vector2(-11, -26)
+	cross.add_theme_font_size_override("font_size", 36)
+	cross.add_theme_color_override("font_color", Color(1, 1, 1, 0.9))
+	cross.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
+	cross.add_theme_constant_override("shadow_offset_x", 1)
+	cross.add_theme_constant_override("shadow_offset_y", 1)
+	layer.add_child(cross)
 	var jump_btn := Button.new()
 	jump_btn.text = "ジャンプ"
 	jump_btn.custom_minimum_size = Vector2(130, 64)
@@ -1928,6 +1972,7 @@ func smash() -> void:
 	if smash_cooldown > 0.0:
 		return
 	smash_cooldown = 0.28
+	swing_t = 0.0
 	var tool: Dictionary = TOOLS[tool_level]
 	var radius: float = tool["radius"]
 	var from := camera.global_position
@@ -1942,6 +1987,9 @@ func smash() -> void:
 		center = hit["position"]
 	else:
 		center = from + dir * 6.0
+	for i in 10:
+		_spawn_fragment(center, Color(1, 1, 1),
+			Vector3(rng.randf_range(-4, 4), rng.randf_range(1, 6), rng.randf_range(-4, 4)))
 	_explode(center, radius, int(tool["power"]))
 
 func _explode(center: Vector3, radius: float, power: int = 99) -> void:
@@ -2059,16 +2107,21 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif look_touch_id == -1:
 				look_touch_id = event.index
 				last_look_pos = event.position
+				look_touch_start = event.position
+				look_touch_moved = 0.0
 		else:
 			if event.index == move_touch_id:
 				move_touch_id = -1
 				touch_move = Vector2.ZERO
 			if event.index == look_touch_id:
 				look_touch_id = -1
+				if look_touch_moved < 24.0:
+					smash()  # tap attacks the centre of the screen
 	if event is InputEventScreenDrag:
 		if event.index == move_touch_id:
 			touch_move = (touch_move + event.relative * 0.02).limit_length(1.0)
 		elif event.index == look_touch_id:
+			look_touch_moved += event.relative.length()
 			yaw -= event.relative.x * 0.005
 			pitch = clampf(pitch - event.relative.y * 0.005, -1.35, 1.35)
 
@@ -2088,6 +2141,13 @@ func _physics_process(delta: float) -> void:
 			if c.position.x > 125.0:
 				c.position.x = -125.0
 	smash_cooldown = maxf(0.0, smash_cooldown - delta)
+	if tool_view:
+		swing_t = minf(1.0, swing_t + delta * 3.2)
+		var sw := sin(swing_t * PI)
+		tool_view.rotation_degrees = Vector3(-18 - sw * 95.0, -12, 24 - sw * 30.0)
+		tool_view.position = Vector3(0.5 - sw * 0.2, -0.42 + sw * 0.18, -1.0 - sw * 0.15)
+		var ts := 1.0 + float(tool_level) * 0.22
+		tool_view.scale = Vector3.ONE * ts * 0.72
 	if Engine.get_physics_frames() % 30 == 0:
 		_update_fov()
 	for f in fish:
@@ -2167,7 +2227,7 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v2026-12-17v FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v2026-12-17w FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -2398,7 +2458,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v2026-12-17v shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v2026-12-17w shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
