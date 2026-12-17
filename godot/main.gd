@@ -64,7 +64,9 @@ func _mat() -> StandardMaterial3D:
 
 func _fix_aabb(node: Node) -> void:
 	if node is MeshInstance3D or node is MultiMeshInstance3D:
-		node.custom_aabb = AABB(Vector3(-600, -600, -600), Vector3(1200, 1200, 1200))
+		# a huge custom AABB made web builds cull whole objects;
+		# a generous cull margin keeps houses/sheep on screen instead
+		node.extra_cull_margin = 64.0
 	for child in node.get_children():
 		_fix_aabb(child)
 
@@ -75,15 +77,6 @@ func _ready() -> void:
 	_build_terrain()
 	_build_sea()
 	_build_village()
-	var pillar := MeshInstance3D.new()
-	var pbox := BoxMesh.new()
-	pbox.size = Vector3(0.6, 6.0, 0.6)
-	pillar.mesh = pbox
-	pillar.position = Vector3(3, height_at(3, 18) + 3.0, 18)
-	var pmat := _mat()
-	pmat.albedo_color = Color(0.9, 0.15, 0.15)
-	pillar.material_override = pmat
-	add_child(pillar)
 	_build_trees()
 	_build_vegetation()
 	_build_sea_life()
@@ -828,8 +821,8 @@ func _build_vegetation() -> void:
 	# 1) grass blades: thin tapered cones in three greens
 	var blade := CylinderMesh.new()
 	blade.top_radius = 0.0
-	blade.bottom_radius = 0.055
-	blade.height = 0.42
+	blade.bottom_radius = 0.032
+	blade.height = 0.34
 	blade.radial_segments = 5
 	for shade in [Color(0.2, 0.55, 0.2), Color(0.32, 0.66, 0.24),
 			Color(0.45, 0.62, 0.2)]:
@@ -867,13 +860,22 @@ func _build_vegetation() -> void:
 	head.height = 0.17
 	head.radial_segments = 8
 	head.rings = 6
+	var stem := CylinderMesh.new()
+	stem.top_radius = 0.015
+	stem.bottom_radius = 0.02
+	stem.height = 0.34
+	stem.radial_segments = 5
+	var stem_ts: Array = []
 	for fc in [Color(0.95, 0.45, 0.55), Color(0.98, 0.85, 0.3),
 			Color(0.95, 0.95, 0.98), Color(0.65, 0.5, 0.9)]:
 		var ts: Array = []
 		for pos in _scatter(130):
-			ts.append(_xform(pos + Vector3(0, rng.randf_range(0.22, 0.36), 0),
-				Vector3.ONE))
+			var hh := rng.randf_range(0.22, 0.36)
+			ts.append(_xform(pos + Vector3(0, hh, 0), Vector3.ONE))
+			stem_ts.append(_xform(pos + Vector3(0, hh * 0.5, 0),
+				Vector3(1, hh / 0.34, 1)))
 		_multimesh(head, fc, ts)
+	_multimesh(stem, Color(0.22, 0.5, 0.22), stem_ts)
 	# 5) ferns in shady spots: wide flattened cones
 	var fern := CylinderMesh.new()
 	fern.top_radius = 0.06
@@ -882,6 +884,8 @@ func _build_vegetation() -> void:
 	fern.radial_segments = 8
 	var fern_ts: Array = []
 	for pos in _scatter(150):
+		if absf(pos.x) < 30.0 and pos.z > -24.0 and pos.z < 34.0:
+			continue
 		fern_ts.append(_xform(pos + Vector3(0, 0.22, 0),
 			Vector3(rng.randf_range(0.8, 1.5), 1, rng.randf_range(0.8, 1.5))))
 	_multimesh(fern, Color(0.14, 0.42, 0.26), fern_ts)
@@ -893,6 +897,8 @@ func _build_vegetation() -> void:
 	rock.rings = 5
 	var rock_ts: Array = []
 	for pos in _scatter(170, SEA_Y - 0.5):
+		if absf(pos.x) < 30.0 and pos.z > -24.0 and pos.z < 34.0:
+			continue
 		var sc := rng.randf_range(0.35, 1.6)
 		rock_ts.append(_xform(pos + Vector3(0, sc * 0.18, 0),
 			Vector3(sc, sc * rng.randf_range(0.55, 0.85), sc)))
@@ -935,6 +941,45 @@ func _build_vegetation() -> void:
 	for pos in _scatter(80):
 		cap_ts.append(_xform(pos + Vector3(0, 0.16, 0), Vector3(1, 0.65, 1)))
 	_multimesh(cap, Color(0.85, 0.3, 0.25), cap_ts)
+	# 9) village meadow: grass, clover and flowers near spawn and houses,
+	# kept out of house footprints so the foreground is not bare green
+	var houses := [Vector2(-10, -8), Vector2(9, -12), Vector2(-4, 10),
+		Vector2(14, 6)]
+	var meadow: Array = []
+	var mtries := 0
+	while meadow.size() < 900 and mtries < 6000:
+		mtries += 1
+		var x := rng.randf_range(-24, 24)
+		var z := rng.randf_range(-20, 30)
+		var clear := true
+		for hp2 in houses:
+			if absf(x - hp2.x) < 4.2 and absf(z - hp2.y) < 3.7:
+				clear = false
+		if Vector2(x, z).distance_to(SHAFT_POS) < 9.0:
+			clear = false
+		if clear:
+			meadow.append(Vector3(x, height_at(x, z), z))
+	var mgrass: Array = []
+	var mclover: Array = []
+	var mflower: Array = []
+	var mstem: Array = []
+	for i in meadow.size():
+		var pos: Vector3 = meadow[i]
+		if i % 5 == 0:
+			mclover.append(_xform(pos + Vector3(0, 0.1, 0),
+				Vector3(rng.randf_range(0.8, 1.5), 0.45, rng.randf_range(0.8, 1.5))))
+		elif i % 9 == 0:
+			var hh2 := rng.randf_range(0.24, 0.38)
+			mflower.append(_xform(pos + Vector3(0, hh2, 0), Vector3.ONE))
+			mstem.append(_xform(pos + Vector3(0, hh2 * 0.5, 0),
+				Vector3(1, hh2 / 0.34, 1)))
+		else:
+			mgrass.append(_xform(pos + Vector3(0, 0.24, 0),
+				Vector3(1, rng.randf_range(0.7, 1.5), 1)))
+	_multimesh(blade, Color(0.26, 0.6, 0.22), mgrass)
+	_multimesh(clover, Color(0.2, 0.52, 0.26), mclover)
+	_multimesh(head, Color(0.98, 0.75, 0.35), mflower)
+	_multimesh(stem, Color(0.22, 0.5, 0.22), mstem)
 
 
 # ---------- sea life: fish and seaweed, only where the sea actually is ----------
@@ -1019,6 +1064,15 @@ func _build_sea_life() -> void:
 			"speed": rng.randf_range(0.35, 0.7) * (1.0 if i % 2 else -1.0)})
 
 # ---------- player ----------
+func _update_fov() -> void:
+	if camera == null:
+		return
+	var vp := get_viewport().get_visible_rect().size
+	var aspect := vp.x / maxf(vp.y, 1.0)
+	# portrait phones: 72deg vertical leaves only ~43deg horizontal,
+	# houses fill the screen; widen so the village fits
+	camera.fov = 72.0 if aspect >= 1.0 else clampf(72.0 / aspect * 0.72, 82.0, 98.0)
+
 func _build_player() -> void:
 	player = CharacterBody3D.new()
 	player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
@@ -1032,6 +1086,7 @@ func _build_player() -> void:
 	camera = Camera3D.new()
 	camera.position.y = 1.62
 	camera.fov = 72
+	_update_fov()
 	camera.near = 0.05
 	camera.far = 2000.0
 	camera.current = true
@@ -1150,6 +1205,17 @@ func _sheep() -> Dictionary:
 	return {"node": mob, "legs": legs}
 
 func _build_mobs() -> void:
+	# three sheep on the meadow in front of spawn, faces toward the player,
+	# so the first screen always shows the village is alive
+	for sp in [Vector2(-2.6, 19.5), Vector2(2.4, 17.0), Vector2(-5.5, 14.5)]:
+		var built0 := _sheep()
+		var mob0: Node3D = built0["node"]
+		mob0.position = Vector3(sp.x, height_at(sp.x, sp.y), sp.y)
+		mob0.rotation.y = 0.0
+		add_child(mob0)
+		mobs.append({"node": mob0, "legs": built0["legs"], "dir": 0.0,
+			"timer": rng.randf_range(3.0, 6.0), "vel": Vector3.ZERO,
+			"phase": rng.randf_range(0, TAU), "speed": 0.55})
 	for i in 14:
 		var x := rng.randf_range(-30, 30)
 		var z := rng.randf_range(-30, 30)
@@ -1178,8 +1244,11 @@ func _build_hud() -> void:
 	layer.add_child(hud_label)
 	var help := Label.new()
 	help.text = "WASD移動 / マウス視点 / クリックで壊す / Eで装備アップグレード\nR:松明を置く T:松明10本¥100 H:ヘッドランプ¥15,000（中盤）\n地下世界は南東の竪穴から。スマホ: 左ドラッグ移動・右ドラッグ視点"
-	help.position = Vector2(16, 128)
+	help.position = Vector2(16, 132)
 	help.add_theme_font_size_override("font_size", 17)
+	help.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
+	help.add_theme_constant_override("shadow_offset_x", 1)
+	help.add_theme_constant_override("shadow_offset_y", 1)
 	if jp_font: help.add_theme_font_override("font", jp_font)
 	layer.add_child(help)
 	debug_label = Label.new()
@@ -1191,6 +1260,14 @@ func _build_hud() -> void:
 	debug_label.add_theme_constant_override("shadow_offset_x", 1)
 	debug_label.add_theme_constant_override("shadow_offset_y", 1)
 	if jp_font: debug_label.add_theme_font_override("font", jp_font)
+	var dbg_bg := StyleBoxFlat.new()
+	dbg_bg.bg_color = Color(0, 0, 0, 0.45)
+	dbg_bg.content_margin_left = 6
+	dbg_bg.content_margin_right = 6
+	dbg_bg.content_margin_top = 3
+	dbg_bg.content_margin_bottom = 3
+	debug_label.add_theme_stylebox_override("normal", dbg_bg)
+	debug_label.text = "DEBUG v2026-12-17g 起動中…"
 	layer.add_child(debug_label)
 	var smash_btn := Button.new()
 	smash_btn.text = "壊す！"
@@ -1415,6 +1492,8 @@ func _upgrade() -> void:
 
 func _physics_process(delta: float) -> void:
 	smash_cooldown = maxf(0.0, smash_cooldown - delta)
+	if Engine.get_physics_frames() % 30 == 0:
+		_update_fov()
 	for f in fish:
 		f["phase"] = float(f["phase"]) + delta * float(f["speed"])
 		var ph: float = f["phase"]
@@ -1458,8 +1537,11 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v2026-12-17f FPS %d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
-			Engine.get_frames_per_second(), player.position.x,
+		debug_label.text = "DEBUG v2026-12-17g FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+			Engine.get_frames_per_second(),
+			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
+			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
+			player.position.x,
 			player.position.y, player.position.z, ground_h,
 			"はい" if player.is_on_floor() else "いいえ", mobs.size(), fish.size(),
 			yaw, pitch, camera.global_position.x, camera.global_position.y,
@@ -1548,6 +1630,12 @@ func _run_selftest() -> void:
 		if not ok:
 			fails.append(name)
 	check.call("ore veins placed (%d)" % ore_count, ore_count >= 25)
+	var near_sheep := 0
+	for m in mobs:
+		var n: Node3D = m["node"]
+		if Vector2(n.position.x, n.position.z).distance_to(Vector2(0, 27)) < 16.0 and n.position.y > -2.0:
+			near_sheep += 1
+	check.call("sheep near spawn (%d)" % near_sheep, near_sheep >= 3)
 	check.call("treasure chests placed (%d)" % chest_count, chest_count == 4)
 	check.call("pre-placed torches lit (%d)" % placed_torches.size(), placed_torches.size() >= 10)
 	check.call("darkness surface=0", darkness_at(4.0) == 0.0)
@@ -1585,6 +1673,10 @@ func _run_selftest() -> void:
 
 func _take_shot(place: String) -> void:
 	match place:
+		"spawn":
+			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+			yaw = 0.0
+			pitch = -0.15
 		"surface":
 			player.position = Vector3(14, height_at(14, 14) + 1.0, 14)
 			yaw = -2.35
@@ -1608,7 +1700,11 @@ func _take_shot(place: String) -> void:
 	darkness = darkness_at(player.position.y)
 	_update_darkness(1.0)
 	_update_hud()
-	for i in 100:
+	if debug_label:
+		debug_label.text = "DEBUG v2026-12-17g shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+			place, player.position.x, player.position.y, player.position.z,
+			mobs.size(), fish.size()]
+	for i in 20:
 		await get_tree().process_frame
 	var img := get_viewport().get_texture().get_image()
 	var path := "/tmp/shot_%s.png" % place
