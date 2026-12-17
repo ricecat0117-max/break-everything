@@ -1431,10 +1431,11 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v2026-12-17b FPS %d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v2026-12-17c FPS %d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f" % [
 			Engine.get_frames_per_second(), player.position.x,
 			player.position.y, player.position.z, ground_h,
-			"はい" if player.is_on_floor() else "いいえ", mobs.size(), fish.size()]
+			"はい" if player.is_on_floor() else "いいえ", mobs.size(), fish.size(),
+			yaw, pitch]
 		if not debug_errors.is_empty():
 			debug_label.text += "\n" + str(debug_errors[debug_errors.size() - 1])
 	_update_darkness(delta)
