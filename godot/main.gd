@@ -63,10 +63,12 @@ func _mat() -> StandardMaterial3D:
 	return m
 
 func _fix_aabb(node: Node) -> void:
-	if node is MeshInstance3D or node is MultiMeshInstance3D:
-		# a huge custom AABB made web builds cull whole objects;
-		# a generous cull margin keeps houses/sheep on screen instead
-		node.extra_cull_margin = 64.0
+	# Only MultiMesh needs help: its instances span the whole island, so
+	# give it a world-sized custom AABB. Regular meshes (houses, sheep,
+	# trees) keep their correct mesh AABBs and default culling; setting
+	# extra_cull_margin on everything did not fix the web build.
+	if node is MultiMeshInstance3D:
+		node.custom_aabb = AABB(Vector3(-110, -25, -110), Vector3(220, 70, 220))
 	for child in node.get_children():
 		_fix_aabb(child)
 
@@ -219,6 +221,8 @@ func _build_terrain() -> void:
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	terrain_mesh_instance = MeshInstance3D.new()
 	terrain_mesh_instance.mesh = st.commit()
+	terrain_mesh_instance.custom_aabb = AABB(Vector3(-110, -25, -110),
+		Vector3(220, 70, 220))
 	terrain_mesh_instance.material_override = mat
 	add_child(terrain_mesh_instance)
 	terrain_body = StaticBody3D.new()
@@ -233,15 +237,22 @@ func _build_terrain() -> void:
 	add_child(terrain_body)
 
 func _build_sea() -> void:
+	# Plain transparent material, no custom shader and no depth write:
+	# the old depth_prepass_alpha shader plane covered the whole island
+	# and is a suspect for every 3D object vanishing in the web build.
+	# Inland the plane sits under the terrain and is occluded by it, so
+	# water only shows where the seabed is really below sea level.
 	var sea := MeshInstance3D.new()
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(WORLD * 2.2, WORLD * 2.2)
 	sea.mesh = plane
 	sea.position.y = SEA_Y
-	var shader := Shader.new()
-	shader.code = "shader_type spatial;\nrender_mode blend_mix, depth_prepass_alpha, cull_disabled;\nvoid fragment() {\n float d = length((MODEL_MATRIX * vec4(VERTEX, 1.0)).xz);\n ALBEDO = vec3(0.08, 0.42, 0.82);\n ALPHA = smoothstep(52.0, 70.0, d) * 0.8;\n ROUGHNESS = 0.15;\n SPECULAR = 0.6;\n}"
-	var mat := ShaderMaterial.new()
-	mat.shader = shader
+	var mat := _mat()
+	mat.albedo_color = Color(0.08, 0.42, 0.82, 0.78)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	mat.roughness = 0.15
+	mat.metallic = 0.1
 	sea.material_override = mat
 	add_child(sea)
 
@@ -302,6 +313,16 @@ func _build_village() -> void:
 	_house(9, -12, Color(0.85, 0.78, 0.66), Color(0.35, 0.4, 0.65))
 	_house(-4, 10, Color(0.9, 0.8, 0.72), Color(0.4, 0.55, 0.35))
 	_house(14, 6, Color(0.88, 0.82, 0.74), Color(0.7, 0.45, 0.25))
+	# DIAGNOSTIC (v2026-12-17i): bright red pillar where DEBUG reports
+	# the screen position, to prove objects render in the web build.
+	# Remove once the public build shows houses/sheep again.
+	var pillar := _block(Vector3(3, height_at(3, 18) + 3.0, 18),
+		Vector3(0.6, 6.0, 0.6), Color(1, 0.1, 0.1), 5.0)
+	pillar.set_meta("hardness", 99)
+	var pmat: StandardMaterial3D = pillar.get_child(1).material_override
+	pmat.emission_enabled = true
+	pmat.emission = Color(1, 0.1, 0.1)
+	pmat.emission_energy_multiplier = 1.5
 	# explosive barrels
 	for p in [Vector3(-6, 0, -4), Vector3(-5.2, 0, -4), Vector3(12, 0, -8)]:
 		var b := _block(Vector3(p.x, height_at(p.x, p.z) + 0.55, p.z),
@@ -1087,8 +1108,8 @@ func _build_player() -> void:
 	camera.position.y = 1.62
 	camera.fov = 72
 	_update_fov()
-	camera.near = 0.05
-	camera.far = 2000.0
+	camera.near = 0.1
+	camera.far = 500.0  # island is 192m; tighter range, healthier WebGL depth
 	camera.current = true
 	player.add_child(camera)
 	headlamp = SpotLight3D.new()  # bought mid-game with H (¥15,000)
@@ -1267,7 +1288,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v2026-12-17h 起動中…"
+	debug_label.text = "DEBUG v2026-12-17i 起動中…"
 	layer.add_child(debug_label)
 	var smash_btn := Button.new()
 	smash_btn.text = "壊す！"
@@ -1537,7 +1558,7 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v2026-12-17h FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v2026-12-17i FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -1712,7 +1733,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v2026-12-17h shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v2026-12-17i shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
