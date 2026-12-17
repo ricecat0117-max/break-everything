@@ -80,8 +80,8 @@ func _ready() -> void:
 	_build_sea()
 	_build_village()
 	_build_trees()
-	_build_vegetation()
-	_build_sea_life()
+	# _build_vegetation()  # DEBUG web: draw load cut
+	# _build_sea_life()  # DEBUG web: draw load cut
 	_build_underground()
 	_build_player()
 	_build_mobs()
@@ -95,7 +95,7 @@ func _ready() -> void:
 func _build_environment() -> void:
 	sun = DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52, -35, 0)
-	sun.shadow_enabled = true
+	sun.shadow_enabled = false  # DEBUG web
 	sun.light_energy = 0.95
 	add_child(sun)
 	var we := WorldEnvironment.new()
@@ -313,7 +313,7 @@ func _build_village() -> void:
 	_house(9, -12, Color(0.85, 0.78, 0.66), Color(0.35, 0.4, 0.65))
 	_house(-4, 10, Color(0.9, 0.8, 0.72), Color(0.4, 0.55, 0.35))
 	_house(14, 6, Color(0.88, 0.82, 0.74), Color(0.7, 0.45, 0.25))
-	# DIAGNOSTIC (v2026-12-17i): bright red pillar where DEBUG reports
+	# DIAGNOSTIC (v2026-12-17j): bright red pillar where DEBUG reports
 	# the screen position, to prove objects render in the web build.
 	# Remove once the public build shows houses/sheep again.
 	var pillar := _block(Vector3(3, height_at(3, 18) + 3.0, 18),
@@ -1156,7 +1156,7 @@ func _sheep() -> Dictionary:
 	_part(mob, core, Vector3(0, 0.66, 0), wool, Vector3(1.05, 0.95, 1.2))
 	var puff_rng := RandomNumberGenerator.new()
 	puff_rng.seed = 42
-	for i in 42:
+	for i in 14:
 		var theta := puff_rng.randf_range(0, TAU)
 		var phi := acos(puff_rng.randf_range(-0.55, 1.0))
 		var dir := Vector3(sin(phi) * cos(theta), cos(phi), sin(phi) * sin(theta))
@@ -1288,7 +1288,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v2026-12-17i 起動中…"
+	debug_label.text = "DEBUG v2026-12-17j 起動中…"
 	layer.add_child(debug_label)
 	var smash_btn := Button.new()
 	smash_btn.text = "壊す！"
@@ -1558,7 +1558,7 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v2026-12-17i FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v2026-12-17j FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -1733,7 +1733,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v2026-12-17i shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v2026-12-17j shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
