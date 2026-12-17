@@ -62,6 +62,15 @@ func _ready() -> void:
 	_build_terrain()
 	_build_sea()
 	_build_village()
+	var pillar := MeshInstance3D.new()
+	var pbox := BoxMesh.new()
+	pbox.size = Vector3(0.6, 6.0, 0.6)
+	pillar.mesh = pbox
+	pillar.position = Vector3(3, height_at(3, 18) + 3.0, 18)
+	var pmat := StandardMaterial3D.new()
+	pmat.albedo_color = Color(0.9, 0.15, 0.15)
+	pillar.material_override = pmat
+	add_child(pillar)
 	_build_trees()
 	_build_vegetation()
 	_build_sea_life()
@@ -1431,11 +1440,13 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v2026-12-17c FPS %d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f" % [
+		debug_label.text = "DEBUG v2026-12-17d FPS %d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(), player.position.x,
 			player.position.y, player.position.z, ground_h,
 			"はい" if player.is_on_floor() else "いいえ", mobs.size(), fish.size(),
-			yaw, pitch]
+			yaw, pitch, camera.global_position.x, camera.global_position.y,
+			camera.global_position.z, -camera.global_transform.basis.z.x,
+			-camera.global_transform.basis.z.y, -camera.global_transform.basis.z.z]
 		if not debug_errors.is_empty():
 			debug_label.text += "\n" + str(debug_errors[debug_errors.size() - 1])
 	_update_darkness(delta)
