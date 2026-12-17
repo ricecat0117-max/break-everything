@@ -62,6 +62,12 @@ func _mat() -> StandardMaterial3D:
 	m.cull_mode = BaseMaterial3D.CULL_DISABLED
 	return m
 
+func _fix_aabb(node: Node) -> void:
+	if node is MeshInstance3D or node is MultiMeshInstance3D:
+		node.custom_aabb = AABB(Vector3(-600, -600, -600), Vector3(1200, 1200, 1200))
+	for child in node.get_children():
+		_fix_aabb(child)
+
 func _ready() -> void:
 	rng.randomize()
 	_build_environment()
@@ -86,6 +92,8 @@ func _ready() -> void:
 	_build_mobs()
 	_build_hud()
 	_update_hud()
+	# web builds culled every object mesh; disable frustum culling via AABB
+	_fix_aabb(self)
 	_handle_dev_args()
 
 # ---------- environment ----------
@@ -1024,6 +1032,9 @@ func _build_player() -> void:
 	camera = Camera3D.new()
 	camera.position.y = 1.62
 	camera.fov = 72
+	camera.near = 0.05
+	camera.far = 2000.0
+	camera.current = true
 	player.add_child(camera)
 	headlamp = SpotLight3D.new()  # bought mid-game with H (¥15,000)
 	headlamp.position = Vector3(0, 0.12, 0)
@@ -1447,7 +1458,7 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v2026-12-17e FPS %d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v2026-12-17f FPS %d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(), player.position.x,
 			player.position.y, player.position.z, ground_h,
 			"はい" if player.is_on_floor() else "いいえ", mobs.size(), fish.size(),
