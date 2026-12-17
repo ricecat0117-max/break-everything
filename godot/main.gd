@@ -4,7 +4,7 @@ extends Node3D
 ## destructible houses, wandering mobs, money and tool upgrades.
 
 const WORLD := 192.0          # terrain size (m)
-const GRID := 96              # heightmap resolution
+const GRID := 192              # heightmap resolution
 const SEA_Y := 1.2
 const SHAFT_POS := Vector2(26.0, 26.0)  # mine shaft entrance (x, z)
 const UNDER_Y := -16.0                  # underground floor height
@@ -70,7 +70,7 @@ var terrain_vertex_count := 0
 var chest_count := 0
 var jp_font: Font = null
 var _part_mats := {}  # shared materials for mob parts (web draw cost)
-# v2026-12-17w bisect: every 3D object is invisible in the web build
+# v2026-12-17x bisect: every 3D object is invisible in the web build
 # since the MultiMesh vegetation/sea-life landed, while the same build
 # renders fine locally. Turn all MultiMesh off to test that suspect;
 # re-enable (or replace) once the public build shows houses/sheep.
@@ -135,7 +135,7 @@ func _build_environment() -> void:
 	add_child(sun)
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
-	# v2026-12-17w bisect: in the web build only sky + HUD showed and the
+	# v2026-12-17x bisect: in the web build only sky + HUD showed and the
 	# flat green "ground" was the sky's ground colour, i.e. the
 	# ProceduralSky may be covering every 3D object on WebGL. Use a plain
 	# background colour (darkened underground in _update_darkness) and
@@ -751,29 +751,35 @@ func _house(cx: float, cz: float, wall: Color, roof: Color) -> void:
 	# walls as stacked block rows; window blocks (dark glass) on both
 	# long faces so the house reads as a house from the spawn side too
 	var glass := Color(0.16, 0.3, 0.45)
-	for row in 3:
-		var y := gy + 0.55 + row * 1.05
-		for i in 6:
-			var x := cx - w / 2 + 0.5 + i
-			var is_window := row == 1 and (i == 1 or i == 4)
-			if row < 2 and i == 2:
-				pass  # door gap on front
-			else:
-				_block(Vector3(x, y, cz - d / 2), Vector3(1, 1, 0.5),
-					glass if is_window else wall)
-			_block(Vector3(x, y, cz + d / 2), Vector3(1, 1, 0.5),
-				glass if is_window else wall)
-		for i in 5:
-			var z := cz - d / 2 + 0.5 + i
-			_block(Vector3(cx - w / 2, y, z), Vector3(0.5, 1, 1), wall)
-			_block(Vector3(cx + w / 2, y, z), Vector3(0.5, 1, 1), wall)
+	for row in 6:
+		var y := gy + 0.3 + row * 0.53
+		for i in 12:
+			var x := cx - w / 2 + 0.25 + i * 0.5
+			var is_window := row in [2, 3] and (i in [2, 3, 8, 9])
+			if not (row < 4 and i in [5, 6]):
+				var bf := _block(Vector3(x, y, cz - d / 2), Vector3(0.48, 0.5, 0.4),
+					glass if is_window else wall, 0.6)
+				bf.set_meta("hardness", 1)
+			var bb := _block(Vector3(x, y, cz + d / 2), Vector3(0.48, 0.5, 0.4),
+				glass if is_window else wall, 0.6)
+			bb.set_meta("hardness", 1)
+		for i in 10:
+			var z := cz - d / 2 + 0.25 + i * 0.5
+			var bl := _block(Vector3(cx - w / 2, y, z), Vector3(0.4, 0.5, 0.48), wall, 0.6)
+			bl.set_meta("hardness", 1)
+			var br := _block(Vector3(cx + w / 2, y, z), Vector3(0.4, 0.5, 0.48), wall, 0.6)
+			br.set_meta("hardness", 1)
 	# roof slabs
 	for i in 4:
 		var t := float(i) / 3.0
 		var y := gy + h + 0.3 + t * 1.5
 		var inset := t * 2.2
-		_block(Vector3(cx, y, cz - d / 2 + inset), Vector3(w + 0.8, 0.35, 1.6), roof, 1.2)
-		_block(Vector3(cx, y, cz + d / 2 - inset), Vector3(w + 0.8, 0.35, 1.6), roof, 1.2)
+		for seg in 6:
+			var sx := cx - w / 2 + 0.5 + seg * 1.05
+			var r1 := _block(Vector3(sx, y, cz - d / 2 + inset), Vector3(1.0, 0.32, 1.6), roof, 0.7)
+			r1.set_meta("hardness", 1)
+			var r2 := _block(Vector3(sx, y, cz + d / 2 - inset), Vector3(1.0, 0.32, 1.6), roof, 0.7)
+			r2.set_meta("hardness", 1)
 
 func _build_village() -> void:
 	_house(-10, -8, Color(0.92, 0.85, 0.7), Color(0.75, 0.3, 0.22))
@@ -1889,7 +1895,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v2026-12-17w 起動中…"
+	debug_label.text = "DEBUG v2026-12-17x 起動中…"
 	layer.add_child(debug_label)
 	# crosshair: attacks hit the centre of the screen
 	var cross := Label.new()
@@ -2001,7 +2007,7 @@ func _explode(center: Vector3, radius: float, power: int = 99) -> void:
 		return
 	# dig radius must exceed the 2 m heightmap cell, or a spoon (0.55 m)
 	# often hits no vertex at all and the ground never dents
-	var dig_r := maxf(radius, 1.9)
+	var dig_r := maxf(radius, 0.95)
 	var cell := WORLD / GRID
 	var min_ix := clampi(int((center.x - dig_r) / cell + GRID / 2.0), 0, GRID)
 	var max_ix := clampi(int((center.x + dig_r) / cell + GRID / 2.0), 0, GRID)
@@ -2013,7 +2019,7 @@ func _explode(center: Vector3, radius: float, power: int = 99) -> void:
 			var z := (float(iz) / GRID - 0.5) * WORLD
 			var d := Vector2(x - center.x, z - center.z).length()
 			if d < dig_r:
-				var depth := (1.0 - d / dig_r) * (0.55 + radius * 0.45)
+				var depth := (1.0 - d / dig_r) * (0.4 + radius * 0.5)
 				var idx := iz * (GRID + 1) + ix
 				if heights[idx] > center.y - depth:
 					heights[idx] = maxf(heights[idx] - depth, -22.0)
@@ -2029,6 +2035,7 @@ func _explode(center: Vector3, radius: float, power: int = 99) -> void:
 	_explode_blocks(center, radius, power)
 
 func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
+	var destroyed_before := destroyed
 	# break destructible blocks in range into fragments
 	var space := get_world_3d().direct_space_state
 	var shape_query := PhysicsShapeQueryParameters3D.new()
@@ -2054,7 +2061,11 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
 					body.get_meta("frag_color", Color(0.8, 0.72, 0.6)),
 					(body.global_position - center).normalized() * rng.randf_range(2, 5) + Vector3.UP * rng.randf_range(2, 5))
 			body.queue_free()
-	# unfreeze nearby blocks so unsupported parts collapse
+	# unfreeze nearby blocks so unsupported parts collapse,
+	# but only if this hit actually broke something (no mere shifting)
+	if destroyed == destroyed_before:
+		_update_hud()
+		return
 	var big := PhysicsShapeQueryParameters3D.new()
 	var big_sphere := SphereShape3D.new()
 	big_sphere.radius = radius + 7.0
@@ -2227,7 +2238,7 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v2026-12-17w FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v2026-12-17x FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -2458,7 +2469,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v2026-12-17w shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v2026-12-17x shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
