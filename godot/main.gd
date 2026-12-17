@@ -22,6 +22,8 @@ var money := 0
 var destroyed := 0
 var tool_level := 0
 var hud_label: Label
+var debug_label: Label
+var debug_errors: Array = []
 var smash_cooldown := 0.0
 var mobs: Array = []
 var fish: Array = []
@@ -1153,6 +1155,16 @@ func _build_hud() -> void:
 	help.add_theme_font_size_override("font_size", 17)
 	if jp_font: help.add_theme_font_override("font", jp_font)
 	layer.add_child(help)
+	debug_label = Label.new()
+	debug_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	debug_label.position = Vector2(12, -92)
+	debug_label.add_theme_font_size_override("font_size", 15)
+	debug_label.add_theme_color_override("font_color", Color(1, 0.95, 0.6))
+	debug_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
+	debug_label.add_theme_constant_override("shadow_offset_x", 1)
+	debug_label.add_theme_constant_override("shadow_offset_y", 1)
+	if jp_font: debug_label.add_theme_font_override("font", jp_font)
+	layer.add_child(debug_label)
 	var smash_btn := Button.new()
 	smash_btn.text = "壊す！"
 	smash_btn.custom_minimum_size = Vector2(150, 84)
@@ -1406,6 +1418,25 @@ func _physics_process(delta: float) -> void:
 	player.rotation.y = yaw
 	camera.rotation.x = pitch
 	player.move_and_slide()
+	# safety net: never fall through the world (slow devices can tunnel
+	# through the heightmap between physics frames)
+	var ground_h := height_at(player.position.x, player.position.z)
+	if player.position.y > -2.0 and player.position.y < ground_h - 2.5:
+		debug_errors.append("地面すり抜けを復帰 y=%.1f ground=%.1f" %
+			[player.position.y, ground_h])
+		player.position.y = ground_h + 1.2
+		player.velocity.y = 0.0
+	if player.position.y < UNDER_Y - 6.0:
+		debug_errors.append("地下落下を復帰 y=%.1f" % player.position.y)
+		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
+		player.velocity = Vector3.ZERO
+	if debug_label and Engine.get_physics_frames() % 15 == 0:
+		debug_label.text = "DEBUG v2026-12-17b FPS %d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d" % [
+			Engine.get_frames_per_second(), player.position.x,
+			player.position.y, player.position.z, ground_h,
+			"はい" if player.is_on_floor() else "いいえ", mobs.size(), fish.size()]
+		if not debug_errors.is_empty():
+			debug_label.text += "\n" + str(debug_errors[debug_errors.size() - 1])
 	_update_darkness(delta)
 	# torch flames flicker (real point lights)
 	var tsec := Time.get_ticks_msec() / 1000.0
