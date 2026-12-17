@@ -44,7 +44,8 @@ var hp := 100.0
 var ore_count := 0
 var chest_count := 0
 var jp_font: Font = null
-# v2026-12-17p bisect: every 3D object is invisible in the web build
+var _part_mats := {}  # shared materials for mob parts (web draw cost)
+# v2026-12-17q bisect: every 3D object is invisible in the web build
 # since the MultiMesh vegetation/sea-life landed, while the same build
 # renders fine locally. Turn all MultiMesh off to test that suspect;
 # re-enable (or replace) once the public build shows houses/sheep.
@@ -105,7 +106,7 @@ func _build_environment() -> void:
 	add_child(sun)
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
-	# v2026-12-17p bisect: in the web build only sky + HUD showed and the
+	# v2026-12-17q bisect: in the web build only sky + HUD showed and the
 	# flat green "ground" was the sky's ground colour, i.e. the
 	# ProceduralSky may be covering every 3D object on WebGL. Use a plain
 	# background colour (darkened underground in _update_darkness) and
@@ -280,6 +281,8 @@ func _block(pos: Vector3, size: Vector3, color: Color, mass := 2.0) -> RigidBody
 	mat.albedo_color = color
 	mat.roughness = 0.85
 	mesh.material_override = mat
+	if pos.y < -2.0:
+		mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.add_child(mesh)
 	body.set_meta("destructible", true)
 	body.set_meta("hardness", 2)
@@ -405,6 +408,7 @@ func _static_box(pos: Vector3, size: Vector3, color: Color, emission := 0.0) -> 
 		mat.emission = color
 		mat.emission_energy_multiplier = emission
 	mesh.material_override = mat
+	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.add_child(mesh)
 	add_child(body)
 	return body
@@ -493,6 +497,7 @@ func _torch_at(pos: Vector3) -> void:
 	var smat := _mat()
 	smat.albedo_color = Color(0.4, 0.28, 0.16)
 	stick.material_override = smat
+	stick.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(stick)
 	var flame := MeshInstance3D.new()
 	var sph := SphereMesh.new()
@@ -508,6 +513,7 @@ func _torch_at(pos: Vector3) -> void:
 	fmat.emission = Color(1.0, 0.5, 0.12)
 	fmat.emission_energy_multiplier = 2.4
 	flame.material_override = fmat
+	flame.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(flame)
 	var light := OmniLight3D.new()
 	light.position.y = 1.05
@@ -840,6 +846,7 @@ func _multimesh(mesh: Mesh, color: Color, transforms: Array) -> void:
 	mat.albedo_color = color
 	mat.roughness = 1.0
 	mmi.material_override = mat
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mmi)
 
 func _scatter(count: int, min_h := SEA_Y + 0.7) -> Array:
@@ -901,8 +908,8 @@ func _build_vegetation() -> void:
 	clover.rings = 6
 	var clover_ts: Array = []
 	for pos in _scatter(320):
-		clover_ts.append(_xform(pos + Vector3(0, 0.1, 0),
-			Vector3(rng.randf_range(0.8, 1.6), 0.45, rng.randf_range(0.8, 1.6))))
+		clover_ts.append(_xform(pos + Vector3(0, 0.06, 0),
+			Vector3(rng.randf_range(0.45, 0.85), 0.32, rng.randf_range(0.45, 0.85))))
 	_multimesh(clover, Color(0.18, 0.5, 0.24), clover_ts)
 	# 4) flowers: colored heads on the grass
 	var head := SphereMesh.new()
@@ -1025,8 +1032,8 @@ func _build_vegetation() -> void:
 	for i in meadow.size():
 		var pos: Vector3 = meadow[i]
 		if i % 5 == 0:
-			mclover.append(_xform(pos + Vector3(0, 0.1, 0),
-				Vector3(rng.randf_range(0.8, 1.5), 0.45, rng.randf_range(0.8, 1.5))))
+			mclover.append(_xform(pos + Vector3(0, 0.06, 0),
+				Vector3(rng.randf_range(0.45, 0.8), 0.32, rng.randf_range(0.45, 0.8))))
 		elif i % 9 == 0:
 			var hh2 := rng.randf_range(0.24, 0.38)
 			mflower.append(_xform(pos + Vector3(0, hh2, 0), Vector3.ONE))
@@ -1177,10 +1184,13 @@ func _part(parent: Node3D, mesh: Mesh, pos: Vector3, color: Color,
 	mi.mesh = mesh
 	mi.position = pos
 	mi.scale = scale_v
-	var mat := _mat()
-	mat.albedo_color = color
-	mat.roughness = 0.95
-	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if not _part_mats.has(color):
+		var mat := _mat()
+		mat.albedo_color = color
+		mat.roughness = 0.95
+		_part_mats[color] = mat
+	mi.material_override = _part_mats[color]
 	parent.add_child(mi)
 	return mi
 
@@ -1197,8 +1207,8 @@ func _sheep() -> Dictionary:
 	puff.rings = 10
 	puff.radius = 0.3
 	puff.height = 0.58
-	puff.radial_segments = 12
-	puff.rings = 8
+	puff.radial_segments = 10
+	puff.rings = 7
 	# fluffy body: core + puffs all over the surface
 	var core := SphereMesh.new()
 	core.radial_segments = 14  # low-poly: web FPS fix
@@ -1208,14 +1218,22 @@ func _sheep() -> Dictionary:
 	_part(mob, core, Vector3(0, 0.66, 0), wool, Vector3(1.05, 0.95, 1.2))
 	var puff_rng := RandomNumberGenerator.new()
 	puff_rng.seed = 42
-	for i in 42:
+	for i in 24:
 		var theta := puff_rng.randf_range(0, TAU)
 		var phi := acos(puff_rng.randf_range(-0.55, 1.0))
 		var dir := Vector3(sin(phi) * cos(theta), cos(phi), sin(phi) * sin(theta))
 		var pos := Vector3(0, 0.66, 0) + Vector3(dir.x * 0.44, dir.y * 0.4, dir.z * 0.52)
-		var sc := puff_rng.randf_range(0.55, 0.95)
+		var sc := puff_rng.randf_range(0.75, 1.15)
 		_part(mob, puff, pos, wool if i % 3 else wool_shade,
 			Vector3(sc, sc * 0.9, sc))
+	# soft blob shadow (parts cast no sun shadow: web FPS)
+	var blob := SphereMesh.new()
+	blob.radial_segments = 12
+	blob.rings = 6
+	blob.radius = 0.55
+	blob.height = 0.1
+	_part(mob, blob, Vector3(0, 0.04, 0), Color(0.08, 0.18, 0.08),
+		Vector3(1.0, 0.35, 1.25))
 	# tail puff
 	_part(mob, puff, Vector3(0, 0.78, -0.62), wool, Vector3(0.8, 0.8, 0.8))
 	# big round head, low and front
@@ -1355,7 +1373,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v2026-12-17p 起動中…"
+	debug_label.text = "DEBUG v2026-12-17q 起動中…"
 	layer.add_child(debug_label)
 	var smash_btn := Button.new()
 	smash_btn.text = "壊す！"
@@ -1625,7 +1643,7 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v2026-12-17p FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v2026-12-17q FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -1635,13 +1653,7 @@ func _physics_process(delta: float) -> void:
 			yaw, pitch, camera.global_position.x, camera.global_position.y,
 			camera.global_position.z, -camera.global_transform.basis.z.x,
 			-camera.global_transform.basis.z.y, -camera.global_transform.basis.z.z]
-		var pillar_pos := Vector3(3, height_at(3, 18) + 3.0, 18)
-		var screen_pos := camera.unproject_position(pillar_pos)
-		var sheep_pos: Vector3 = mobs[0]["node"].global_position if not mobs.is_empty() else Vector3.ZERO
-		debug_label.text += "\n柱画面(%.0f,%.0f) 画面内:%s 羊0(%.0f,%.0f,%.0f) 描画物%d 頂点%d 画面%dx%d 方式:%s GPU:%s" % [
-			screen_pos.x, screen_pos.y,
-			"はい" if camera.is_position_in_frustum(pillar_pos) else "いいえ",
-			sheep_pos.x, sheep_pos.y, sheep_pos.z,
+		debug_label.text += "\n描画物%d 頂点%d 画面%dx%d 方式:%s GPU:%s" % [
 			RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME),
 			RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME),
 			int(get_viewport().get_visible_rect().size.x),
@@ -1802,7 +1814,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v2026-12-17p shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v2026-12-17q shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
