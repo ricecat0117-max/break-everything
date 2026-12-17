@@ -166,16 +166,19 @@ var look_touch_moved := 0.0
 func _build_tool_view() -> void:
 	# First-person tool in the bottom-right of the view; swings on smash.
 	tool_view = Node3D.new()
-	tool_view.position = Vector3(0.5, -0.42, -1.0)
+	tool_view.position = Vector3(0.44, -0.4, -1.0)
 	tool_view.rotation_degrees = Vector3(-18, -12, 24)
+	# match the in-play scale from the start, so dev screenshots (which
+	# hold physics still) show the same size the player actually sees
+	tool_view.scale = Vector3.ONE * 0.62
 	camera.add_child(tool_view)
 	var metal := StandardMaterial3D.new()
-	metal.albedo_color = Color(0.9, 0.93, 0.98)
-	metal.metallic = 0.2
-	metal.roughness = 0.3
+	metal.albedo_color = Color(0.72, 0.76, 0.83)
+	metal.metallic = 0.35
+	metal.roughness = 0.35
 	metal.emission_enabled = true
-	metal.emission = Color(0.55, 0.6, 0.68)
-	metal.emission_energy_multiplier = 0.55
+	metal.emission = Color(0.4, 0.44, 0.52)
+	metal.emission_energy_multiplier = 0.18
 	var handle := MeshInstance3D.new()
 	var hc := CylinderMesh.new()
 	hc.top_radius = 0.016
@@ -198,6 +201,27 @@ func _build_tool_view() -> void:
 	bowl.position = Vector3(0, 0.32, 0)
 	bowl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	tool_view.add_child(bowl)
+	# darker hollow on the camera side, so the bowl reads as a spoon
+	# instead of a plain white egg
+	var hollow := MeshInstance3D.new()
+	var hs := SphereMesh.new()
+	hs.radius = 0.08
+	hs.height = 0.16
+	hs.radial_segments = 16
+	hs.rings = 10
+	hollow.mesh = hs
+	var hollow_mat := StandardMaterial3D.new()
+	hollow_mat.albedo_color = Color(0.42, 0.47, 0.56)
+	hollow_mat.metallic = 0.35
+	hollow_mat.roughness = 0.45
+	hollow_mat.emission_enabled = true
+	hollow_mat.emission = Color(0.25, 0.28, 0.34)
+	hollow_mat.emission_energy_multiplier = 0.18
+	hollow.material_override = hollow_mat
+	hollow.scale = Vector3(0.6, 1.02, 0.2)
+	hollow.position = Vector3(0, 0.32, 0.014)
+	hollow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	tool_view.add_child(hollow)
 
 
 func _build_clouds() -> void:
@@ -1912,7 +1936,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.01 起動中…"
+	debug_label.text = "DEBUG v0.02 起動中…"
 	layer.add_child(debug_label)
 	# crosshair: attacks hit the centre of the screen
 	var cross := Label.new()
@@ -2246,9 +2270,9 @@ func _physics_process(delta: float) -> void:
 		swing_t = minf(1.0, swing_t + delta * 3.2)
 		var sw := sin(swing_t * PI)
 		tool_view.rotation_degrees = Vector3(-18 - sw * 95.0, -12, 24 - sw * 30.0)
-		tool_view.position = Vector3(0.5 - sw * 0.2, -0.42 + sw * 0.18, -1.0 - sw * 0.15)
+		tool_view.position = Vector3(0.44 - sw * 0.2, -0.4 + sw * 0.18, -1.0 - sw * 0.15)
 		var ts := 1.0 + float(tool_level) * 0.22
-		tool_view.scale = Vector3.ONE * ts * 0.72
+		tool_view.scale = Vector3.ONE * ts * 0.62
 	if Engine.get_physics_frames() % 30 == 0:
 		_update_fov()
 	for f in fish:
@@ -2328,7 +2352,7 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.01 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.02 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -2505,6 +2529,9 @@ func _run_selftest() -> void:
 	check.call("foam travels downstream", foam_s[0] != foam_before)
 	var dry := river_info(Vector2(0, 27))
 	check.call("spawn is dry land away from river", dry["dist"] > 20.0)
+	check.call("spoon viewmodel compact with hollow bowl",
+		tool_view != null and tool_view.scale.x < 0.7
+		and tool_view.get_child_count() >= 3)
 	_trigger_surge()
 	check.call("dam break triggers flood", surge_time > 0.0 and surge_wave.visible)
 	surge_time = 0.0
@@ -2543,9 +2570,11 @@ func _take_shot(place: String) -> void:
 			yaw = atan2(-(dpos.x - player.position.x), -(dpos.z - player.position.z))
 			pitch = -0.16
 		"falls":
-			player.position = Vector3(-29.0, height_at(-29, -21) + 1.2, -21.0)
+			# elevated viewpoint: at eye level a random tree canopy can
+			# fill the whole frame and hide the waterfall
+			player.position = Vector3(-25.0, height_at(-25, -22) + 6.5, -22.0)
 			yaw = atan2(-(-38.0 - player.position.x), -(-35.0 - player.position.z))
-			pitch = -0.08
+			pitch = -0.3
 		"empire":
 			player.position = Vector3(-28.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
@@ -2559,7 +2588,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v0.01 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.02 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
