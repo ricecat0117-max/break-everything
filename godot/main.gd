@@ -42,6 +42,7 @@ var headlamp_on := false
 var headlamp: SpotLight3D
 var hp := 100.0
 var ore_count := 0
+var tree_count := 0
 var chest_count := 0
 var jp_font: Font = null
 var _part_mats := {}  # shared materials for mob parts (web draw cost)
@@ -380,6 +381,16 @@ func _build_village() -> void:
 		b.set_meta("hardness", 1)
 
 func _build_trees() -> void:
+	# Trees as MultiMesh batches: trunks in one draw, canopies as clusters
+	# of overlapping puffs in three greens (fluffy, not a single lollipop
+	# ball), plus dark conifers for variety. ~180 mesh draws become ~6,
+	# which matters for the web build's draw-call count. A separate RNG
+	# keeps the downstream vegetation/mob scatter unchanged.
+	var tree_rng := RandomNumberGenerator.new()
+	tree_rng.seed = 20261217
+	var trunk_ts: Array = []
+	var canopy_ts: Array = [[], [], []]
+	var conifer_ts: Array = []
 	for i in 90:
 		var x := rng.randf_range(-85, 85)
 		var z := rng.randf_range(-85, 85)
@@ -390,31 +401,55 @@ func _build_trees() -> void:
 		var gy := height_at(x, z)
 		if gy < SEA_Y + 0.6:
 			continue
-		var trunk := MeshInstance3D.new()
-		var cyl := CylinderMesh.new()
-		cyl.radial_segments = 12  # low-poly: web FPS fix
-		cyl.top_radius = 0.18
-		cyl.bottom_radius = 0.28
-		cyl.height = 2.4
-		trunk.mesh = cyl
-		trunk.position = Vector3(x, gy + 1.2, z)
-		var tmat := _mat()
-		tmat.albedo_color = Color(0.42, 0.3, 0.2)
-		trunk.material_override = tmat
-		add_child(trunk)
-		var leaves := MeshInstance3D.new()
-		var sph := SphereMesh.new()
-		sph.radial_segments = 14  # low-poly: web FPS fix
-		sph.rings = 10
-		sph.radius = rng.randf_range(1.4, 2.1)
-		sph.height = sph.radius * 1.7
-		leaves.mesh = sph
-		leaves.position = Vector3(x, gy + 3.4, z)
-		var lmat := _mat()
-		lmat.albedo_color = Color(0.2, 0.5, 0.22)
-		lmat.roughness = 1.0
-		leaves.material_override = lmat
-		add_child(leaves)
+		var r := rng.randf_range(1.4, 2.1)
+		tree_count += 1
+		var trunk_h := tree_rng.randf_range(0.85, 1.3)
+		trunk_ts.append(Transform3D(
+			Basis(Vector3.UP, tree_rng.randf_range(0, TAU)).scaled(
+				Vector3(1, trunk_h, 1)),
+			Vector3(x, gy + 1.2 * trunk_h, z)))
+		if tree_rng.randf() < 0.28:
+			# conifer: three stacked cones, dark green
+			for layer in 3:
+				var cr := r * (1.05 - layer * 0.28)
+				conifer_ts.append(Transform3D(
+					Basis(Vector3.UP, tree_rng.randf_range(0, TAU)).scaled(
+						Vector3(cr, r * 0.95, cr)),
+					Vector3(x, gy + (2.1 + layer * 1.05) * trunk_h, z)))
+		else:
+			# broadleaf: main puff plus satellite puffs around it
+			var cy := gy + 3.4 * trunk_h
+			canopy_ts[tree_rng.randi_range(0, 2)].append(Transform3D(
+				Basis().scaled(Vector3(r, r * 0.95, r)), Vector3(x, cy, z)))
+			for k in 3:
+				var ang := tree_rng.randf_range(0, TAU)
+				var pr := r * tree_rng.randf_range(0.5, 0.72)
+				canopy_ts[tree_rng.randi_range(0, 2)].append(Transform3D(
+					Basis().scaled(Vector3(pr, pr * 0.92, pr)),
+					Vector3(x + cos(ang) * r * 0.72,
+						cy + tree_rng.randf_range(-0.35, 0.55),
+						z + sin(ang) * r * 0.72)))
+	var trunk_mesh := CylinderMesh.new()
+	trunk_mesh.radial_segments = 8
+	trunk_mesh.top_radius = 0.18
+	trunk_mesh.bottom_radius = 0.28
+	trunk_mesh.height = 2.4
+	_multimesh(trunk_mesh, Color(0.42, 0.3, 0.2), trunk_ts, true)
+	var puff_mesh := SphereMesh.new()
+	puff_mesh.radial_segments = 12
+	puff_mesh.rings = 8
+	puff_mesh.radius = 1.0
+	puff_mesh.height = 2.0
+	var greens := [Color(0.18, 0.46, 0.2), Color(0.24, 0.55, 0.23),
+		Color(0.33, 0.6, 0.24)]
+	for gi in 3:
+		_multimesh(puff_mesh, greens[gi], canopy_ts[gi], true)
+	var cone_mesh := CylinderMesh.new()
+	cone_mesh.radial_segments = 9
+	cone_mesh.top_radius = 0.04
+	cone_mesh.bottom_radius = 1.0
+	cone_mesh.height = 2.0
+	_multimesh(cone_mesh, Color(0.13, 0.38, 0.22), conifer_ts, true)
 
 # ---------- underground world (v2) ----------
 ## Mine shaft -> corridor -> cavern (ore veins, magma pool, underground lake)
@@ -866,7 +901,7 @@ func _toggle_headlamp() -> void:
 
 
 # ---------- vegetation & ground detail ----------
-func _multimesh(mesh: Mesh, color: Color, transforms: Array) -> void:
+func _multimesh(mesh: Mesh, color: Color, transforms: Array, shadow := false) -> void:
 	if not USE_MULTIMESH or transforms.is_empty():
 		return
 	var mm := MultiMesh.new()
@@ -881,7 +916,8 @@ func _multimesh(mesh: Mesh, color: Color, transforms: Array) -> void:
 	mat.albedo_color = color
 	mat.roughness = 1.0
 	mmi.material_override = mat
-	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadow \
+		else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mmi)
 
 func _scatter(count: int, min_h := SEA_Y + 0.7) -> Array:
@@ -896,6 +932,8 @@ func _scatter(count: int, min_h := SEA_Y + 0.7) -> Array:
 			continue
 		if Vector2(x, z).length() < 19.0:
 			continue  # keep the village ground clear
+		if Vector2(x, z).distance_to(Vector2(0, 27)) < 3.2:
+			continue  # nothing giant in the spawn foreground
 		var slope := absf(height_at(x + 1.5, z) - h) + absf(height_at(x, z + 1.5) - h)
 		if slope > 1.1:
 			continue
@@ -1058,6 +1096,8 @@ func _build_vegetation() -> void:
 				clear = false
 		if Vector2(x, z).distance_to(SHAFT_POS) < 9.0:
 			clear = false
+		if Vector2(x, z).distance_to(Vector2(0, 27)) < 2.8:
+			clear = false  # keep the spawn foreground free of giant blobs
 		if clear:
 			meadow.append(Vector3(x, height_at(x, z), z))
 	var mgrass: Array = []
@@ -1434,7 +1474,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v2026-12-17r 起動中…"
+	debug_label.text = "DEBUG v2026-12-17s 起動中…"
 	layer.add_child(debug_label)
 	var smash_btn := Button.new()
 	smash_btn.text = "壊す！"
@@ -1709,7 +1749,7 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v2026-12-17r FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v2026-12-17s FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -1822,6 +1862,7 @@ func _run_selftest() -> void:
 				wool_batches += 1
 	check.call("sheep wool batched (%d)" % wool_batches, wool_batches >= 80)
 	check.call("treasure chests placed (%d)" % chest_count, chest_count == 4)
+	check.call("trees planted (%d)" % tree_count, tree_count >= 40)
 	check.call("pre-placed torches lit (%d)" % placed_torches.size(), placed_torches.size() >= 10)
 	check.call("darkness surface=0", darkness_at(4.0) == 0.0)
 	check.call("darkness shaft mouth graded", darkness_at(-3.0) > 0.2 and darkness_at(-3.0) < 0.8)
@@ -1886,7 +1927,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v2026-12-17r shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v2026-12-17s shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
