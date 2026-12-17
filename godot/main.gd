@@ -24,6 +24,7 @@ var tool_level := 0
 var hud_label: Label
 var smash_cooldown := 0.0
 var mobs: Array = []
+var fish: Array = []
 var rng := RandomNumberGenerator.new()
 var touch_move := Vector2.ZERO
 var move_touch_id := -1
@@ -60,6 +61,8 @@ func _ready() -> void:
 	_build_sea()
 	_build_village()
 	_build_trees()
+	_build_vegetation()
+	_build_sea_life()
 	_build_underground()
 	_build_player()
 	_build_mobs()
@@ -110,7 +113,11 @@ func _generate_heights() -> void:
 			var x := (float(ix) / GRID - 0.5) * WORLD
 			var z := (float(iz) / GRID - 0.5) * WORLD
 			var d := Vector2(x, z).length()
-			var h := 4.0 + _noise(x, z) + maxf(0.0, d - 55.0) * 0.16
+			var h := 4.0 + _noise(x, z) + maxf(0.0, d - 55.0) * 0.1
+			# island: the land sinks into a real seabed toward the edges,
+			# so the sea has depth, seaweed and fish. Inland stays dry.
+			var sea_t := smoothstep(64.0, 90.0, d)
+			h = lerpf(h, -4.5 + _noise(x * 0.5, z * 0.5) * 0.4, sea_t)
 			if d < 26.0:
 				h = lerpf(4.0, h, d / 26.0)  # flat village plateau
 			# mine shaft: funnel carved down to the underground floor
@@ -133,16 +140,36 @@ func height_at(x: float, z: float) -> float:
 	var d := heights[(iz + 1) * (GRID + 1) + ix + 1]
 	return lerpf(lerpf(a, b, tx), lerpf(c, d, tx), tz)
 
-func _terrain_color(h: float, slope: float) -> Color:
+func _patch_noise(x: float, z: float) -> float:
+	return sin(x * 0.21 + sin(z * 0.17) * 2.0) * cos(z * 0.19 + sin(x * 0.13) * 2.0)
+
+func _terrain_color(h: float, slope: float, x := 0.0, z := 0.0) -> Color:
 	if h < -1.0:
 		return Color(0.32, 0.3, 0.32)  # exposed rock in the shaft
 	if h < SEA_Y + 0.5:
-		return Color(0.85, 0.78, 0.55)
-	if slope > 0.55:
-		return Color(0.45, 0.44, 0.46)
+		# sand only at the real coast; a dug inland crater is dirt and rock,
+		# never water-colored
+		if Vector2(x, z).length() > 50.0:
+			return Color(0.85, 0.78, 0.55)
+		return Color(0.4, 0.31, 0.22)
+	if slope > 0.5:
+		# cliff: banded rock strata
+		var band := int(floor(h * 1.4)) % 3
+		return [Color(0.4, 0.34, 0.3), Color(0.5, 0.42, 0.34),
+			Color(0.34, 0.3, 0.28)][band]
 	if h > 17.0:
 		return Color(0.95, 0.96, 0.98)
-	return Color(0.16, 0.42, 0.16).lerp(Color(0.28, 0.52, 0.2), clampf(h / 14.0, 0.0, 1.0))
+	var n := _patch_noise(x, z)
+	var n2 := _patch_noise(x * 2.7 + 40.0, z * 2.7)
+	if n > 0.62:
+		return Color(0.45, 0.34, 0.22)  # bare dirt patch
+	if n < -0.68:
+		return Color(0.38, 0.36, 0.34)  # gravel / exposed rock
+	if h < SEA_Y + 1.1 and n2 > 0.25:
+		return Color(0.3, 0.26, 0.2)  # wet mud near water
+	var grass := Color(0.16, 0.42, 0.16).lerp(Color(0.3, 0.54, 0.2),
+		clampf(h / 14.0, 0.0, 1.0))
+	return grass.lerp(Color(0.42, 0.58, 0.22), clampf(n2 * 0.5 + 0.5, 0.0, 1.0) * 0.45)
 
 func _build_terrain() -> void:
 	if terrain_mesh_instance:
@@ -162,7 +189,7 @@ func _build_terrain() -> void:
 					var z := (float(gz) / GRID - 0.5) * WORLD
 					corners.append(Vector3(x, heights[gz * (GRID + 1) + gx], z))
 			var slope := absf(corners[1].y - corners[0].y) + absf(corners[2].y - corners[0].y)
-			var col := _terrain_color(corners[0].y, slope)
+			var col := _terrain_color(corners[0].y, slope, corners[0].x, corners[0].z)
 			for v in [corners[0], corners[1], corners[2], corners[1], corners[3], corners[2]]:
 				st.set_color(col)
 				st.add_vertex(v)
@@ -193,7 +220,7 @@ func _build_sea() -> void:
 	sea.mesh = plane
 	sea.position.y = SEA_Y
 	var shader := Shader.new()
-	shader.code = "shader_type spatial;\nrender_mode blend_mix, depth_prepass_alpha, cull_disabled;\nvoid fragment() {\n float d = length((MODEL_MATRIX * vec4(VERTEX, 1.0)).xz);\n ALBEDO = vec3(0.08, 0.42, 0.82);\n ALPHA = smoothstep(58.0, 78.0, d) * 0.8;\n ROUGHNESS = 0.15;\n SPECULAR = 0.6;\n}"
+	shader.code = "shader_type spatial;\nrender_mode blend_mix, depth_prepass_alpha, cull_disabled;\nvoid fragment() {\n float d = length((MODEL_MATRIX * vec4(VERTEX, 1.0)).xz);\n ALBEDO = vec3(0.08, 0.42, 0.82);\n ALPHA = smoothstep(52.0, 70.0, d) * 0.8;\n ROUGHNESS = 0.15;\n SPECULAR = 0.6;\n}"
 	var mat := ShaderMaterial.new()
 	mat.shader = shader
 	sea.material_override = mat
@@ -731,6 +758,240 @@ func _toggle_headlamp() -> void:
 		headlamp.visible = headlamp_on
 	_update_hud()
 
+
+# ---------- vegetation & ground detail ----------
+func _multimesh(mesh: Mesh, color: Color, transforms: Array) -> void:
+	if transforms.is_empty():
+		return
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = mesh
+	mm.instance_count = transforms.size()
+	for i in transforms.size():
+		mm.set_instance_transform(i, transforms[i])
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	mat.roughness = 1.0
+	mmi.material_override = mat
+	add_child(mmi)
+
+func _scatter(count: int, min_h := SEA_Y + 0.7) -> Array:
+	var out: Array = []
+	var tries := 0
+	while out.size() < count and tries < count * 6:
+		tries += 1
+		var x := rng.randf_range(-88, 88)
+		var z := rng.randf_range(-88, 88)
+		var h := height_at(x, z)
+		if h < min_h:
+			continue
+		if Vector2(x, z).length() < 19.0:
+			continue  # keep the village ground clear
+		var slope := absf(height_at(x + 1.5, z) - h) + absf(height_at(x, z + 1.5) - h)
+		if slope > 1.1:
+			continue
+		out.append(Vector3(x, h, z))
+	return out
+
+func _xform(pos: Vector3, scale_v: Vector3) -> Transform3D:
+	return Transform3D(Basis(Vector3.UP, rng.randf_range(0, TAU)).scaled(scale_v), pos)
+
+func _build_vegetation() -> void:
+	# 1) grass blades: thin tapered cones in three greens
+	var blade := CylinderMesh.new()
+	blade.top_radius = 0.0
+	blade.bottom_radius = 0.055
+	blade.height = 0.42
+	blade.radial_segments = 5
+	for shade in [Color(0.2, 0.55, 0.2), Color(0.32, 0.66, 0.24),
+			Color(0.45, 0.62, 0.2)]:
+		var ts: Array = []
+		for pos in _scatter(700):
+			ts.append(_xform(pos + Vector3(0, 0.24, 0),
+				Vector3(1, rng.randf_range(0.7, 1.5), 1)))
+		_multimesh(blade, shade, ts)
+	# 2) tall grass / reeds near water
+	var reed := CylinderMesh.new()
+	reed.top_radius = 0.01
+	reed.bottom_radius = 0.05
+	reed.height = 1.3
+	reed.radial_segments = 5
+	var reed_ts: Array = []
+	for pos in _scatter(260, SEA_Y + 0.2):
+		if pos.y < SEA_Y + 2.2:
+			reed_ts.append(_xform(pos + Vector3(0, 0.6, 0),
+				Vector3(1, rng.randf_range(0.8, 1.4), 1)))
+	_multimesh(reed, Color(0.5, 0.62, 0.3), reed_ts)
+	# 3) clover / low leafy patches: flattened spheres
+	var clover := SphereMesh.new()
+	clover.radius = 0.32
+	clover.height = 0.5
+	clover.radial_segments = 10
+	clover.rings = 6
+	var clover_ts: Array = []
+	for pos in _scatter(320):
+		clover_ts.append(_xform(pos + Vector3(0, 0.1, 0),
+			Vector3(rng.randf_range(0.8, 1.6), 0.45, rng.randf_range(0.8, 1.6))))
+	_multimesh(clover, Color(0.18, 0.5, 0.24), clover_ts)
+	# 4) flowers: colored heads on the grass
+	var head := SphereMesh.new()
+	head.radius = 0.07
+	head.height = 0.17
+	head.radial_segments = 8
+	head.rings = 6
+	for fc in [Color(0.95, 0.45, 0.55), Color(0.98, 0.85, 0.3),
+			Color(0.95, 0.95, 0.98), Color(0.65, 0.5, 0.9)]:
+		var ts: Array = []
+		for pos in _scatter(130):
+			ts.append(_xform(pos + Vector3(0, rng.randf_range(0.22, 0.36), 0),
+				Vector3.ONE))
+		_multimesh(head, fc, ts)
+	# 5) ferns in shady spots: wide flattened cones
+	var fern := CylinderMesh.new()
+	fern.top_radius = 0.06
+	fern.bottom_radius = 0.5
+	fern.height = 0.5
+	fern.radial_segments = 8
+	var fern_ts: Array = []
+	for pos in _scatter(150):
+		fern_ts.append(_xform(pos + Vector3(0, 0.22, 0),
+			Vector3(rng.randf_range(0.8, 1.5), 1, rng.randf_range(0.8, 1.5))))
+	_multimesh(fern, Color(0.14, 0.42, 0.26), fern_ts)
+	# 6) rocks and boulders
+	var rock := SphereMesh.new()
+	rock.radius = 0.5
+	rock.height = 0.9
+	rock.radial_segments = 7
+	rock.rings = 5
+	var rock_ts: Array = []
+	for pos in _scatter(170, SEA_Y - 0.5):
+		var sc := rng.randf_range(0.35, 1.6)
+		rock_ts.append(_xform(pos + Vector3(0, sc * 0.18, 0),
+			Vector3(sc, sc * rng.randf_range(0.55, 0.85), sc)))
+	_multimesh(rock, Color(0.48, 0.47, 0.49), rock_ts)
+	# 7) puddles in low flat ground: reflective discs
+	var puddle := CylinderMesh.new()
+	puddle.top_radius = 1.0
+	puddle.bottom_radius = 1.0
+	puddle.height = 0.03
+	puddle.radial_segments = 20
+	var puddle_ts: Array = []
+	for pos in _scatter(90, SEA_Y + 0.3):
+		if pos.y < SEA_Y + 2.6 and Vector2(pos.x, pos.z).length() > 48.0:
+			var sc := rng.randf_range(0.8, 2.4)
+			puddle_ts.append(_xform(pos + Vector3(0, 0.04, 0),
+				Vector3(sc, 1, sc * rng.randf_range(0.6, 1.0))))
+	if not puddle_ts.is_empty():
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = puddle
+		mm.instance_count = puddle_ts.size()
+		for i in puddle_ts.size():
+			mm.set_instance_transform(i, puddle_ts[i])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = Color(0.35, 0.62, 0.9, 0.85)
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.roughness = 0.05
+		mat.metallic = 0.55
+		mmi.material_override = mat
+		add_child(mmi)
+	# 8) mushrooms
+	var cap := SphereMesh.new()
+	cap.radius = 0.16
+	cap.height = 0.3
+	cap.radial_segments = 10
+	cap.rings = 6
+	var cap_ts: Array = []
+	for pos in _scatter(80):
+		cap_ts.append(_xform(pos + Vector3(0, 0.16, 0), Vector3(1, 0.65, 1)))
+	_multimesh(cap, Color(0.85, 0.3, 0.25), cap_ts)
+
+
+# ---------- sea life: fish and seaweed, only where the sea actually is ----------
+func _fish(color: Color) -> Node3D:
+	var f := Node3D.new()
+	var body := SphereMesh.new()
+	body.radius = 0.22
+	body.height = 0.42
+	_part(f, body, Vector3.ZERO, color, Vector3(0.55, 0.85, 1.5))
+	var tail := CylinderMesh.new()
+	tail.top_radius = 0.0
+	tail.bottom_radius = 0.2
+	tail.height = 0.34
+	tail.radial_segments = 6
+	var t := _part(f, tail, Vector3(0, 0, -0.42), color, Vector3(0.25, 1, 1))
+	t.rotation.x = PI / 2.0
+	for side in [-1.0, 1.0]:
+		var eye := SphereMesh.new()
+		eye.radius = 0.045
+		eye.height = 0.09
+		_part(f, eye, Vector3(side * 0.11, 0.06, 0.24), Color(0.05, 0.05, 0.08))
+		var fin := SphereMesh.new()
+		fin.radius = 0.12
+		fin.height = 0.22
+		var fn := _part(f, fin, Vector3(side * 0.16, -0.06, 0.02), color,
+			Vector3(0.3, 0.7, 1.1))
+		fn.rotation.z = side * 0.7
+	return f
+
+func _build_sea_life() -> void:
+	# find real underwater spots: terrain below sea level, away from village
+	var spots: Array = []
+	var tries := 0
+	while spots.size() < 60 and tries < 4000:
+		tries += 1
+		var x := rng.randf_range(-92, 92)
+		var z := rng.randf_range(-92, 92)
+		if Vector2(x, z).length() < 55.0:
+			continue
+		if height_at(x, z) < SEA_Y - 0.8:
+			spots.append(Vector3(x, height_at(x, z), z))
+	# seaweed: tall wavy blades from the seabed
+	var weed := CylinderMesh.new()
+	weed.top_radius = 0.02
+	weed.bottom_radius = 0.09
+	weed.height = 1.8
+	weed.radial_segments = 6
+	for shade in [Color(0.12, 0.5, 0.3), Color(0.2, 0.62, 0.34)]:
+		var ts: Array = []
+		for spot in spots:
+			for k in 4:
+				var pos: Vector3 = spot + Vector3(rng.randf_range(-1.6, 1.6), 0.85,
+					rng.randf_range(-1.6, 1.6))
+				ts.append(_xform(pos, Vector3(1, rng.randf_range(0.6, 1.3), 1)))
+		_multimesh(weed, shade, ts)
+	# coral clusters
+	var coral := SphereMesh.new()
+	coral.radius = 0.3
+	coral.height = 0.55
+	coral.radial_segments = 8
+	coral.rings = 6
+	for cc in [Color(0.95, 0.5, 0.45), Color(0.95, 0.65, 0.35),
+			Color(0.8, 0.5, 0.85)]:
+		var ts: Array = []
+		for spot in spots:
+			if rng.randf() < 0.4:
+				ts.append(_xform(spot + Vector3(rng.randf_range(-2, 2), 0.18,
+					rng.randf_range(-2, 2)),
+					Vector3.ONE * rng.randf_range(0.7, 1.8)))
+		_multimesh(coral, cc, ts)
+	# fish schools swimming in circles under the surface
+	var fish_colors := [Color(0.98, 0.6, 0.2), Color(0.3, 0.65, 0.95),
+		Color(0.95, 0.85, 0.3), Color(0.95, 0.5, 0.65)]
+	for i in mini(36, spots.size()):
+		var center: Vector3 = spots[i]
+		var node := _fish(fish_colors[i % fish_colors.size()])
+		add_child(node)
+		fish.append({"node": node, "center": Vector3(center.x,
+			SEA_Y - rng.randf_range(0.5, 1.1), center.z),
+			"radius": rng.randf_range(2.5, 6.0),
+			"phase": rng.randf_range(0, TAU),
+			"speed": rng.randf_range(0.35, 0.7) * (1.0 if i % 2 else -1.0)})
+
 # ---------- player ----------
 func _build_player() -> void:
 	player = CharacterBody3D.new()
@@ -1115,6 +1376,17 @@ func _upgrade() -> void:
 
 func _physics_process(delta: float) -> void:
 	smash_cooldown = maxf(0.0, smash_cooldown - delta)
+	for f in fish:
+		f["phase"] = float(f["phase"]) + delta * float(f["speed"])
+		var ph: float = f["phase"]
+		var c: Vector3 = f["center"]
+		var r: float = f["radius"]
+		var node: Node3D = f["node"]
+		node.position = c + Vector3(cos(ph) * r, sin(ph * 2.3) * 0.18, sin(ph) * r)
+		var ahead := c + Vector3(cos(ph + 0.1 * signf(float(f["speed"]))) * r, 0,
+			sin(ph + 0.1 * signf(float(f["speed"]))) * r)
+		node.look_at(Vector3(ahead.x, node.position.y, ahead.z), Vector3.UP)
+		node.rotate_object_local(Vector3.UP, PI)
 	var input_dir := Vector2.ZERO
 	if Input.is_key_pressed(KEY_W): input_dir.y -= 1
 	if Input.is_key_pressed(KEY_S): input_dir.y += 1
