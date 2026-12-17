@@ -70,7 +70,7 @@ var terrain_vertex_count := 0
 var chest_count := 0
 var jp_font: Font = null
 var _part_mats := {}  # shared materials for mob parts (web draw cost)
-# v2026-12-17z bisect: every 3D object is invisible in the web build
+# v0.01 bisect: every 3D object is invisible in the web build
 # since the MultiMesh vegetation/sea-life landed, while the same build
 # renders fine locally. Turn all MultiMesh off to test that suspect;
 # re-enable (or replace) once the public build shows houses/sheep.
@@ -135,7 +135,7 @@ func _build_environment() -> void:
 	add_child(sun)
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
-	# v2026-12-17z bisect: in the web build only sky + HUD showed and the
+	# v0.01 bisect: in the web build only sky + HUD showed and the
 	# flat green "ground" was the sky's ground colour, i.e. the
 	# ProceduralSky may be covering every 3D object on WebGL. Use a plain
 	# background colour (darkened underground in _update_darkness) and
@@ -1912,7 +1912,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v2026-12-17z 起動中…"
+	debug_label.text = "DEBUG v0.01 起動中…"
 	layer.add_child(debug_label)
 	# crosshair: attacks hit the centre of the screen
 	var cross := Label.new()
@@ -2328,7 +2328,7 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v2026-12-17z FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.01 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -2559,7 +2559,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v2026-12-17z shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.01 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
