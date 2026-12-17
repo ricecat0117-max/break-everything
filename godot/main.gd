@@ -44,7 +44,7 @@ var hp := 100.0
 var ore_count := 0
 var chest_count := 0
 var jp_font: Font = null
-# v2026-12-17m bisect: every 3D object is invisible in the web build
+# v2026-12-17n bisect: every 3D object is invisible in the web build
 # since the MultiMesh vegetation/sea-life landed, while the same build
 # renders fine locally. Turn all MultiMesh off to test that suspect;
 # re-enable (or replace) once the public build shows houses/sheep.
@@ -105,15 +105,15 @@ func _build_environment() -> void:
 	add_child(sun)
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
-	env.background_mode = Environment.BG_SKY
-	var sky := Sky.new()
-	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.18, 0.45, 0.85)
-	sky_mat.sky_horizon_color = Color(0.78, 0.89, 0.97)
-	sky_mat.ground_bottom_color = Color(0.25, 0.3, 0.25)
-	sky.sky_material = sky_mat
-	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	# v2026-12-17n bisect: in the web build only sky + HUD showed and the
+	# flat green "ground" was the sky's ground colour, i.e. the
+	# ProceduralSky may be covering every 3D object on WebGL. Use a plain
+	# background colour (darkened underground in _update_darkness) and
+	# colour ambient light instead of the sky.
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.35, 0.62, 0.88)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.75, 0.85, 0.95)
 	env.ambient_light_energy = 0.55
 	env.tonemap_exposure = 0.92
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
@@ -291,16 +291,32 @@ func _house(cx: float, cz: float, wall: Color, roof: Color) -> void:
 	var w := 6.0
 	var d := 5.0
 	var h := 3.2
-	# walls as stacked block rows
+	# stone foundation skirt, half-buried, so the house sits on the
+	# ground instead of looking like it floats above the grass
+	var stone := Color(0.45, 0.44, 0.42)
+	for i in 7:
+		var fx := cx - w / 2 - 0.25 + i * 1.08
+		_block(Vector3(fx, gy + 0.12, cz - d / 2 - 0.15), Vector3(1.05, 0.75, 0.7), stone, 3.0)
+		_block(Vector3(fx, gy + 0.12, cz + d / 2 + 0.15), Vector3(1.05, 0.75, 0.7), stone, 3.0)
+	for i in 5:
+		var fz := cz - d / 2 + 0.55 + i * 1.0
+		_block(Vector3(cx - w / 2 - 0.15, gy + 0.12, fz), Vector3(0.7, 0.75, 1.05), stone, 3.0)
+		_block(Vector3(cx + w / 2 + 0.15, gy + 0.12, fz), Vector3(0.7, 0.75, 1.05), stone, 3.0)
+	# walls as stacked block rows; window blocks (dark glass) on both
+	# long faces so the house reads as a house from the spawn side too
+	var glass := Color(0.16, 0.3, 0.45)
 	for row in 3:
 		var y := gy + 0.55 + row * 1.05
 		for i in 6:
 			var x := cx - w / 2 + 0.5 + i
+			var is_window := row == 1 and (i == 1 or i == 4)
 			if row < 2 and i == 2:
 				pass  # door gap on front
 			else:
-				_block(Vector3(x, y, cz - d / 2), Vector3(1, 1, 0.5), wall)
-			_block(Vector3(x, y, cz + d / 2), Vector3(1, 1, 0.5), wall)
+				_block(Vector3(x, y, cz - d / 2), Vector3(1, 1, 0.5),
+					glass if is_window else wall)
+			_block(Vector3(x, y, cz + d / 2), Vector3(1, 1, 0.5),
+				glass if is_window else wall)
 		for i in 5:
 			var z := cz - d / 2 + 0.5 + i
 			_block(Vector3(cx - w / 2, y, z), Vector3(0.5, 1, 1), wall)
@@ -318,7 +334,7 @@ func _build_village() -> void:
 	_house(9, -12, Color(0.85, 0.78, 0.66), Color(0.35, 0.4, 0.65))
 	_house(-4, 10, Color(0.9, 0.8, 0.72), Color(0.4, 0.55, 0.35))
 	_house(14, 6, Color(0.88, 0.82, 0.74), Color(0.7, 0.45, 0.25))
-	# DIAGNOSTIC (v2026-12-17m): bright red pillar where DEBUG reports
+	# DIAGNOSTIC (v2026-12-17n): bright red pillar where DEBUG reports
 	# the screen position, to prove objects render in the web build.
 	# Remove once the public build shows houses/sheep again.
 	var pillar := _block(Vector3(3, height_at(3, 18) + 3.0, 18),
@@ -787,6 +803,8 @@ func _update_darkness(delta: float) -> void:
 	var target := darkness_at(player.position.y)
 	darkness = lerpf(darkness, target, clampf(delta * 2.5, 0.0, 1.0))
 	world_env.ambient_light_energy = lerpf(0.55, 0.08, darkness)
+	world_env.background_color = Color(0.35, 0.62, 0.88).lerp(
+		Color(0.02, 0.02, 0.04), darkness)
 	world_env.fog_light_color = Color(0.75, 0.85, 0.95).lerp(Color(0.05, 0.05, 0.08), darkness)
 	world_env.fog_density = lerpf(0.0035, 0.012, darkness)
 
@@ -1293,7 +1311,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v2026-12-17m 起動中…"
+	debug_label.text = "DEBUG v2026-12-17n 起動中…"
 	layer.add_child(debug_label)
 	var smash_btn := Button.new()
 	smash_btn.text = "壊す！"
@@ -1563,7 +1581,7 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v2026-12-17m FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v2026-12-17n FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -1740,7 +1758,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v2026-12-17m shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v2026-12-17n shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
