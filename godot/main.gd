@@ -43,6 +43,7 @@ var headlamp: SpotLight3D
 var hp := 100.0
 var ore_count := 0
 var tree_count := 0
+var terrain_vertex_count := 0
 var chest_count := 0
 var jp_font: Font = null
 var _part_mats := {}  # shared materials for mob parts (web draw cost)
@@ -239,30 +240,52 @@ func _build_terrain() -> void:
 		terrain_mesh_instance.queue_free()
 	if terrain_body:
 		terrain_body.queue_free()
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# Indexed mesh with one vertex per height sample: colours and normals
+	# interpolate across each quad, so the ground reads as smooth land
+	# instead of flat-shaded 2m facets (and vertices drop 55k -> 9.4k,
+	# which also lightens the web build). Collision stays the heightmap.
+	var cell := WORLD / GRID
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var colors := PackedColorArray()
+	for iz in GRID + 1:
+		for ix in GRID + 1:
+			var x := (float(ix) / GRID - 0.5) * WORLD
+			var z := (float(iz) / GRID - 0.5) * WORLD
+			var h := heights[iz * (GRID + 1) + ix]
+			var hx0 := heights[iz * (GRID + 1) + maxi(ix - 1, 0)]
+			var hx1 := heights[iz * (GRID + 1) + mini(ix + 1, GRID)]
+			var hz0 := heights[maxi(iz - 1, 0) * (GRID + 1) + ix]
+			var hz1 := heights[mini(iz + 1, GRID) * (GRID + 1) + ix]
+			var dhdx := (hx1 - hx0) / (2.0 * cell)
+			var dhdz := (hz1 - hz0) / (2.0 * cell)
+			verts.append(Vector3(x, h, z))
+			normals.append(Vector3(-dhdx, 1.0, -dhdz).normalized())
+			var slope := (absf(dhdx) + absf(dhdz)) * cell
+			colors.append(_terrain_color(h, slope, x, z))
+	var indices := PackedInt32Array()
 	for iz in GRID:
 		for ix in GRID:
-			var corners: Array = []
-			for dz in 2:
-				for dx in 2:
-					var gx := ix + dx
-					var gz := iz + dz
-					var x := (float(gx) / GRID - 0.5) * WORLD
-					var z := (float(gz) / GRID - 0.5) * WORLD
-					corners.append(Vector3(x, heights[gz * (GRID + 1) + gx], z))
-			var slope := absf(corners[1].y - corners[0].y) + absf(corners[2].y - corners[0].y)
-			var col := _terrain_color(corners[0].y, slope, corners[0].x, corners[0].z)
-			for v in [corners[0], corners[1], corners[2], corners[1], corners[3], corners[2]]:
-				st.set_color(col)
-				st.add_vertex(v)
-	st.generate_normals()
+			var a := iz * (GRID + 1) + ix
+			var b := a + 1
+			var c := a + GRID + 1
+			var d := c + 1
+			indices.append_array(PackedInt32Array([a, b, c, b, d, c]))
+	terrain_vertex_count = verts.size()
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var terrain_mesh := ArrayMesh.new()
+	terrain_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	var mat := _mat()
 	mat.vertex_color_use_as_albedo = true
 	mat.roughness = 0.95
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	terrain_mesh_instance = MeshInstance3D.new()
-	terrain_mesh_instance.mesh = st.commit()
+	terrain_mesh_instance.mesh = terrain_mesh
 	terrain_mesh_instance.custom_aabb = AABB(Vector3(-110, -25, -110),
 		Vector3(220, 70, 220))
 	terrain_mesh_instance.material_override = mat
@@ -1474,7 +1497,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v2026-12-17s 起動中…"
+	debug_label.text = "DEBUG v2026-12-17t 起動中…"
 	layer.add_child(debug_label)
 	var smash_btn := Button.new()
 	smash_btn.text = "壊す！"
@@ -1749,7 +1772,7 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v2026-12-17s FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v2026-12-17t FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -1863,6 +1886,7 @@ func _run_selftest() -> void:
 	check.call("sheep wool batched (%d)" % wool_batches, wool_batches >= 80)
 	check.call("treasure chests placed (%d)" % chest_count, chest_count == 4)
 	check.call("trees planted (%d)" % tree_count, tree_count >= 40)
+	check.call("terrain indexed smooth (%d verts)" % terrain_vertex_count, terrain_vertex_count == (GRID + 1) * (GRID + 1))
 	check.call("pre-placed torches lit (%d)" % placed_torches.size(), placed_torches.size() >= 10)
 	check.call("darkness surface=0", darkness_at(4.0) == 0.0)
 	check.call("darkness shaft mouth graded", darkness_at(-3.0) > 0.2 and darkness_at(-3.0) < 0.8)
@@ -1927,7 +1951,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v2026-12-17s shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v2026-12-17t shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
