@@ -771,46 +771,91 @@ func _part(parent: Node3D, mesh: Mesh, pos: Vector3, color: Color,
 	return mi
 
 func _sheep() -> Dictionary:
-	# a sheep you can recognize: woolly body, face with ears and eyes,
-	# four legs that actually touch the ground and swing while walking
+	# 250x cuter: chibi proportions, a body made of many overlapping wool
+	# puffs (fluffy silhouette), big glossy eyes, blush cheeks, floppy ears,
+	# tiny legs, and a round tail puff
 	var mob := Node3D.new()
-	var wool := Color(0.96, 0.94, 0.9)
-	var dark := Color(0.32, 0.28, 0.26)
-	var body_sph := SphereMesh.new()
-	body_sph.radius = 0.5
-	body_sph.height = 0.95
-	_part(mob, body_sph, Vector3(0, 0.72, 0), wool, Vector3(0.92, 0.9, 1.3))
-	_part(mob, body_sph, Vector3(0, 0.86, 0.28), wool, Vector3(0.8, 0.75, 0.8))
-	_part(mob, body_sph, Vector3(0, 0.84, -0.34), wool, Vector3(0.78, 0.72, 0.78))
-	# head at the front (+z), lower than the wool
+	var wool := Color(0.99, 0.97, 0.94)
+	var wool_shade := Color(0.93, 0.9, 0.87)
+	var face_c := Color(0.45, 0.38, 0.36)
+	var puff := SphereMesh.new()
+	puff.radius = 0.3
+	puff.height = 0.58
+	puff.radial_segments = 12
+	puff.rings = 8
+	# fluffy body: core + puffs all over the surface
+	var core := SphereMesh.new()
+	core.radius = 0.46
+	core.height = 0.9
+	_part(mob, core, Vector3(0, 0.66, 0), wool, Vector3(1.05, 0.95, 1.2))
+	var puff_rng := RandomNumberGenerator.new()
+	puff_rng.seed = 42
+	for i in 42:
+		var theta := puff_rng.randf_range(0, TAU)
+		var phi := acos(puff_rng.randf_range(-0.55, 1.0))
+		var dir := Vector3(sin(phi) * cos(theta), cos(phi), sin(phi) * sin(theta))
+		var pos := Vector3(0, 0.66, 0) + Vector3(dir.x * 0.44, dir.y * 0.4, dir.z * 0.52)
+		var sc := puff_rng.randf_range(0.55, 0.95)
+		_part(mob, puff, pos, wool if i % 3 else wool_shade,
+			Vector3(sc, sc * 0.9, sc))
+	# tail puff
+	_part(mob, puff, Vector3(0, 0.78, -0.62), wool, Vector3(0.8, 0.8, 0.8))
+	# big round head, low and front
 	var head_sph := SphereMesh.new()
-	head_sph.radius = 0.24
-	head_sph.height = 0.46
-	_part(mob, head_sph, Vector3(0, 0.78, 0.78), dark, Vector3(0.85, 0.95, 1.15))
-	_part(mob, body_sph, Vector3(0, 1.0, 0.66), wool, Vector3(0.55, 0.4, 0.55))  # topknot
+	head_sph.radius = 0.3
+	head_sph.height = 0.58
+	_part(mob, head_sph, Vector3(0, 0.72, 0.72), face_c, Vector3(0.95, 0.92, 0.9))
+	# wool topknot: three puffs
+	for off in [Vector3(0, 1.02, 0.66), Vector3(-0.18, 0.96, 0.7),
+			Vector3(0.18, 0.96, 0.7)]:
+		_part(mob, puff, off, wool, Vector3(0.62, 0.55, 0.62))
 	for side in [-1.0, 1.0]:
+		# floppy ears
 		var ear := SphereMesh.new()
-		ear.radius = 0.11
-		ear.height = 0.2
-		var e := _part(mob, ear, Vector3(side * 0.26, 0.88, 0.72), dark,
-			Vector3(1.3, 0.45, 0.7))
-		e.rotation.z = side * -0.5
+		ear.radius = 0.14
+		ear.height = 0.27
+		var e := _part(mob, ear, Vector3(side * 0.32, 0.82, 0.66), face_c,
+			Vector3(1.15, 0.5, 0.75))
+		e.rotation.z = side * -0.85
+		# big glossy eyes with a white highlight
 		var eye := SphereMesh.new()
-		eye.radius = 0.045
-		eye.height = 0.09
-		_part(mob, eye, Vector3(side * 0.13, 0.86, 0.97), Color(0.05, 0.05, 0.05))
-	# legs: pivots at the hip so they can swing
+		eye.radius = 0.075
+		eye.height = 0.15
+		_part(mob, eye, Vector3(side * 0.14, 0.78, 0.97), Color(0.06, 0.05, 0.06),
+			Vector3(1, 1.25, 0.55))
+		var hl := SphereMesh.new()
+		hl.radius = 0.028
+		hl.height = 0.055
+		_part(mob, hl, Vector3(side * 0.115, 0.83, 1.02), Color(1, 1, 1))
+		# blush cheeks
+		var cheek := SphereMesh.new()
+		cheek.radius = 0.07
+		cheek.height = 0.13
+		_part(mob, cheek, Vector3(side * 0.22, 0.66, 0.93),
+			Color(0.98, 0.62, 0.62), Vector3(1, 0.7, 0.4))
+	# tiny mouth
+	var mouth := SphereMesh.new()
+	mouth.radius = 0.035
+	mouth.height = 0.07
+	_part(mob, mouth, Vector3(0, 0.62, 0.99), Color(0.25, 0.18, 0.18),
+		Vector3(1.3, 0.6, 0.5))
+	# short legs with hooves
 	var legs: Array = []
-	for lx in [-0.26, 0.26]:
-		for lz in [-0.38, 0.38]:
+	for lx in [-0.24, 0.24]:
+		for lz in [-0.34, 0.34]:
 			var pivot := Node3D.new()
-			pivot.position = Vector3(lx, 0.52, lz)
+			pivot.position = Vector3(lx, 0.42, lz)
 			mob.add_child(pivot)
 			var leg := CylinderMesh.new()
-			leg.top_radius = 0.07
-			leg.bottom_radius = 0.06
-			leg.height = 0.52
-			_part(pivot, leg, Vector3(0, -0.26, 0), dark)
+			leg.top_radius = 0.075
+			leg.bottom_radius = 0.065
+			leg.height = 0.4
+			_part(pivot, leg, Vector3(0, -0.2, 0), face_c)
+			var hoof := SphereMesh.new()
+			hoof.radius = 0.085
+			hoof.height = 0.16
+			_part(pivot, hoof, Vector3(0, -0.4, 0.02), Color(0.3, 0.25, 0.24),
+				Vector3(1, 0.55, 1.15))
 			legs.append(pivot)
 	return {"node": mob, "legs": legs}
 
