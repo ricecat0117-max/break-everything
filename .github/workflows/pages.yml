@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GODOT_VERSION: 4.3-stable
+  GODOT_VERSION: 4.5.1-stable
 
 jobs:
   build:
@@ -28,9 +28,9 @@ jobs:
           unzip -q godot.zip
           chmod +x "Godot_v${GODOT_VERSION}_linux.x86_64"
           curl -sL -o templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
-          mkdir -p ~/.local/share/godot/export_templates/4.3.stable
+          mkdir -p ~/.local/share/godot/export_templates/4.5.1.stable
           unzip -o -q templates.tpz "templates/web*" "templates/version.txt" -d tpz
-          cp tpz/templates/* ~/.local/share/godot/export_templates/4.3.stable/
+          cp tpz/templates/* ~/.local/share/godot/export_templates/4.5.1.stable/
       - name: Export Web build
         run: |
           mkdir -p godot/fonts
