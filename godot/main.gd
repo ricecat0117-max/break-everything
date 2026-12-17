@@ -9,6 +9,13 @@ const SEA_Y := 1.2
 const SHAFT_POS := Vector2(26.0, 26.0)  # mine shaft entrance (x, z)
 const UNDER_Y := -16.0                  # underground floor height
 const MAGMA_RECT := Rect2(-14.0, 30.0, 8.0, 6.0)  # x, z, w, d in the cavern
+# River (v3 fluid): a real carved channel from the NW hill to the SW sea.
+# Water exists only inside this channel (plus sea / underground lake);
+# digging dry inland ground never makes water well up.
+const RIVER_PATH := [Vector2(-34, -54), Vector2(-40, -42), Vector2(-36, -30),
+	Vector2(-43, -18), Vector2(-38, -6), Vector2(-44, 6), Vector2(-40, 20),
+	Vector2(-47, 34), Vector2(-54, 46), Vector2(-62, 56)]
+const RIVER_Y := [10.8, 9.2, 6.2, 4.9, 3.8, 3.55, 3.15, 2.85, 2.2, 1.25]
 
 var heights: PackedFloat32Array
 var terrain_mesh_instance: MeshInstance3D
@@ -41,7 +48,23 @@ var has_headlamp := false      # mid-game: ¥15,000
 var headlamp_on := false
 var headlamp: SpotLight3D
 var hp := 100.0
+var day_hour := 9.0            # starts mid-morning; full cycle below
+const DAY_LENGTH_SEC := 480.0  # 8 real minutes = 1 game day
+var cloud_mat: StandardMaterial3D
+var sea_mat: StandardMaterial3D
+var star_mat: StandardMaterial3D
+var moon: MeshInstance3D
 var ore_count := 0
+var river_mat: StandardMaterial3D
+var foam_mm: MultiMesh
+var foam_s: Array = []        # arc-length positions of foam streaks
+var foam_lat: Array = []      # lateral offsets inside the channel
+var fragments: Array = []     # live rigid fragments (river current pushes them)
+var dam_total := 0
+var dam_broken := 0
+var surge_time := 0.0         # dam-break flood: strong downstream current
+var surge_wave: MeshInstance3D
+var surge_s := 0.0            # arc position of the flood wave front
 var tree_count := 0
 var terrain_vertex_count := 0
 var chest_count := 0
@@ -82,10 +105,13 @@ func _fix_aabb(node: Node) -> void:
 
 func _ready() -> void:
 	rng.randomize()
+	if ResourceLoader.exists("res://fonts/NotoSansJP.ttf"):
+		jp_font = load("res://fonts/NotoSansJP.ttf")
 	_build_environment()
 	_generate_heights()
 	_build_terrain()
 	_build_sea()
+	_build_river()
 	_build_village()
 	_build_trees()
 	_build_vegetation()
@@ -94,6 +120,7 @@ func _ready() -> void:
 	_build_player()
 	_build_mobs()
 	_build_hud()
+	_update_daynight(0.0)
 	_update_hud()
 	# web builds culled every object mesh; disable frustum culling via AABB
 	# _fix_aabb(self)  # DEBUG web
@@ -128,6 +155,7 @@ func _build_environment() -> void:
 	we.environment = env
 	add_child(we)
 	_build_clouds()
+	_build_sky_bodies()
 
 var cloud_root: Node3D
 
@@ -136,6 +164,7 @@ func _build_clouds() -> void:
 	cloud_root = Node3D.new()
 	add_child(cloud_root)
 	var mat := StandardMaterial3D.new()
+	cloud_mat = mat
 	mat.albedo_color = Color(1, 1, 1, 0.95)
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.roughness = 1.0  # shaded spheres read as volume, not flat discs
@@ -163,6 +192,100 @@ func _build_clouds() -> void:
 			cloud.add_child(m)
 		cloud_root.add_child(cloud)
 
+# ---------- day / night cycle (v3) ----------
+func _build_sky_bodies() -> void:
+	# Stars: one MultiMesh of tiny unshaded spheres on a dome, faded in
+	# at night. Moon: one pale sphere opposite the sun.
+	var star := SphereMesh.new()
+	star.radius = 0.55
+	star.height = 1.1
+	star.radial_segments = 6
+	star.rings = 4
+	var ts: Array = []
+	var srng := RandomNumberGenerator.new()
+	srng.seed = 20261217
+	for i in 320:
+		var az := srng.randf_range(0.0, TAU)
+		var el := srng.randf_range(0.12, 1.45)
+		var pos := Vector3(cos(az) * cos(el), sin(el), sin(az) * cos(el)) * 185.0
+		var sc := srng.randf_range(0.6, 1.7)
+		ts.append(Transform3D(Basis().scaled(Vector3.ONE * sc), pos))
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = star
+	mm.instance_count = ts.size()
+	for i in ts.size():
+		mm.set_instance_transform(i, ts[i])
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mmi.custom_aabb = AABB(Vector3(-200, -10, -200), Vector3(400, 220, 400))
+	star_mat = StandardMaterial3D.new()
+	star_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	star_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	star_mat.albedo_color = Color(1, 1, 1, 0.0)
+	mmi.material_override = star_mat
+	add_child(mmi)
+	moon = MeshInstance3D.new()
+	var moon_mesh := SphereMesh.new()
+	moon_mesh.radius = 5.0
+	moon_mesh.height = 10.0
+	moon_mesh.radial_segments = 20
+	moon_mesh.rings = 12
+	moon.mesh = moon_mesh
+	moon.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var moon_mat := StandardMaterial3D.new()
+	moon_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	moon_mat.albedo_color = Color(0.92, 0.94, 0.98)
+	moon.material_override = moon_mat
+	add_child(moon)
+
+func day_factor(hour: float) -> float:
+	# 1 = full daylight, 0 = night; smooth dawn (5-7h) and dusk (17-19h)
+	return smoothstep(5.0, 7.0, hour) * (1.0 - smoothstep(17.0, 19.0, hour))
+
+func _sky_color(hour: float) -> Color:
+	var f := day_factor(hour)
+	var col := Color(0.03, 0.05, 0.13).lerp(Color(0.35, 0.62, 0.88), f)
+	# warm tint while the sun is low (dawn / dusk)
+	var low := clampf(1.0 - absf(sin((hour - 6.0) / 12.0 * PI)) * 2.2, 0.0, 1.0)
+	if hour > 4.5 and hour < 20.0:
+		col = col.lerp(Color(0.95, 0.55, 0.32), low * 0.45)
+	return col
+
+func _clock_text() -> String:
+	var hh := int(day_hour)
+	var mm := int((day_hour - hh) * 60.0)
+	var phase := "夜"
+	if day_hour >= 5.0 and day_hour < 8.0: phase = "朝"
+	elif day_hour >= 8.0 and day_hour < 16.5: phase = "昼"
+	elif day_hour >= 16.5 and day_hour < 19.0: phase = "夕方"
+	return "%s %02d:%02d" % [phase, hh, mm]
+
+func _update_daynight(delta: float) -> void:
+	day_hour = fmod(day_hour + delta * 24.0 / DAY_LENGTH_SEC, 24.0)
+	var f := day_factor(day_hour)
+	# sun arcs east->west; at night it becomes faint blue moonlight so
+	# shapes stay readable but the world is clearly night
+	var ang := (day_hour - 6.0) / 12.0 * PI  # 0 at 6h, PI at 18h
+	sun.rotation_degrees = Vector3(-rad_to_deg(sin(ang)) * 0.9 - 4.0,
+		-35.0 - rad_to_deg(ang) * 0.55, 0)
+	sun.light_energy = lerpf(0.30, 0.95, f)
+	sun.light_color = Color(0.55, 0.65, 0.95).lerp(Color(1.0, 0.97, 0.9), f)
+	if star_mat:
+		star_mat.albedo_color.a = (1.0 - f) * 0.95
+	if moon:
+		moon.visible = f < 0.85
+		var mang := (day_hour - 18.0) / 12.0 * PI
+		moon.position = Vector3(cos(mang) * 120.0,
+			maxf(sin(mang), -0.2) * 52.0 + 24.0, -110.0)
+	if cloud_mat:
+		var c := Color(0.34, 0.38, 0.52, 0.95).lerp(Color(1, 1, 1, 0.95), f)
+		cloud_mat.albedo_color = c
+	if sea_mat:
+		sea_mat.albedo_color = Color(0.02, 0.08, 0.22, 0.85).lerp(
+			Color(0.08, 0.42, 0.82, 0.78), f)
+
 # ---------- terrain ----------
 func _noise(x: float, z: float) -> float:
 	return sin(x * 0.045) * cos(z * 0.038) * 3.2 \
@@ -185,6 +308,12 @@ func _generate_heights() -> void:
 			if d < 26.0:
 				h = lerpf(4.0, h, d / 26.0)  # flat village plateau
 			# mine shaft: funnel carved down to the underground floor
+			# river channel: bed below the water profile, banks blended out
+			var ri := river_info(Vector2(x, z))
+			if ri["dist"] < 4.2:
+				var bed: float = ri["water_y"] - 0.95
+				var t := smoothstep(1.9, 4.2, ri["dist"])
+				h = lerpf(bed, h, t)
 			var sd := Vector2(x, z).distance_to(SHAFT_POS)
 			if sd < 7.5:
 				var t := clampf((sd - 2.6) / 4.9, 0.0, 1.0)
@@ -313,6 +442,7 @@ func _build_sea() -> void:
 	sea.mesh = plane
 	sea.position.y = SEA_Y
 	var mat := _mat()
+	sea_mat = mat
 	mat.albedo_color = Color(0.08, 0.42, 0.82, 0.78)
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
@@ -320,6 +450,219 @@ func _build_sea() -> void:
 	mat.metallic = 0.1
 	sea.material_override = mat
 	add_child(sea)
+
+# ---------- river & waterfall & dam (v3 fluid) ----------
+func river_info(p: Vector2) -> Dictionary:
+	# nearest point on the river polyline: distance, water height there,
+	# downstream direction and arc-length position
+	var best := {"dist": 1e9, "water_y": SEA_Y, "dir": Vector2(0, 1), "s": 0.0}
+	var arc := 0.0
+	for i in RIVER_PATH.size() - 1:
+		var a: Vector2 = RIVER_PATH[i]
+		var b: Vector2 = RIVER_PATH[i + 1]
+		var ab := b - a
+		var seg_len := ab.length()
+		var t := clampf((p - a).dot(ab) / (seg_len * seg_len), 0.0, 1.0)
+		var q := a + ab * t
+		var d := p.distance_to(q)
+		if d < best["dist"]:
+			best = {"dist": d, "dir": ab / seg_len, "s": arc + seg_len * t,
+				"water_y": lerpf(RIVER_Y[i], RIVER_Y[i + 1], t)}
+		arc += seg_len
+	return best
+
+func river_length() -> float:
+	var total := 0.0
+	for i in RIVER_PATH.size() - 1:
+		total += RIVER_PATH[i].distance_to(RIVER_PATH[i + 1])
+	return total
+
+func river_point_at(s_pos: float) -> Dictionary:
+	var arc := 0.0
+	for i in RIVER_PATH.size() - 1:
+		var a: Vector2 = RIVER_PATH[i]
+		var b: Vector2 = RIVER_PATH[i + 1]
+		var seg_len := a.distance_to(b)
+		if s_pos <= arc + seg_len or i == RIVER_PATH.size() - 2:
+			var t := clampf((s_pos - arc) / seg_len, 0.0, 1.0)
+			var q := a.lerp(b, t)
+			return {"pos": Vector3(q.x, lerpf(RIVER_Y[i], RIVER_Y[i + 1], t), q.y),
+				"dir": (b - a) / seg_len}
+		arc += seg_len
+	return {"pos": Vector3.ZERO, "dir": Vector2(0, 1)}
+
+func _build_river() -> void:
+	# water ribbon following the carved channel, descending to the sea;
+	# the steep drop below (-40,-42) is the waterfall reach
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var indices := PackedInt32Array()
+	var steps := 140
+	var total := river_length()
+	for i in steps + 1:
+		var rp := river_point_at(total * float(i) / steps)
+		var pos: Vector3 = rp["pos"]
+		var dir: Vector2 = rp["dir"]
+		var side := Vector3(-dir.y, 0, dir.x)
+		verts.append(pos - side * 1.85)
+		verts.append(pos + side * 1.85)
+		normals.append(Vector3.UP)
+		normals.append(Vector3.UP)
+		if i < steps:
+			var a := i * 2
+			indices.append_array(PackedInt32Array([a, a + 1, a + 2, a + 1, a + 3, a + 2]))
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.custom_aabb = AABB(Vector3(-80, -5, -70), Vector3(80, 25, 140))
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	river_mat = _mat()
+	river_mat.albedo_color = Color(0.12, 0.5, 0.85, 0.82)
+	river_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	river_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	river_mat.roughness = 0.12
+	mi.material_override = river_mat
+	add_child(mi)
+	# foam streaks that actually travel downstream (one MultiMesh draw)
+	var foam_mesh := SphereMesh.new()
+	foam_mesh.radius = 0.32
+	foam_mesh.height = 0.64
+	foam_mesh.radial_segments = 8
+	foam_mesh.rings = 5
+	foam_mm = MultiMesh.new()
+	foam_mm.transform_format = MultiMesh.TRANSFORM_3D
+	foam_mm.mesh = foam_mesh
+	foam_mm.instance_count = 110
+	var frng := RandomNumberGenerator.new()
+	frng.seed = 20261218
+	for i in 110:
+		foam_s.append(frng.randf_range(0.0, total))
+		foam_lat.append(frng.randf_range(-1.25, 1.25))
+	var foam_mi := MultiMeshInstance3D.new()
+	foam_mi.multimesh = foam_mm
+	foam_mi.custom_aabb = AABB(Vector3(-80, -5, -70), Vector3(80, 25, 140))
+	foam_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var foam_mat := _mat()
+	foam_mat.albedo_color = Color(0.95, 0.98, 1.0, 0.75)
+	foam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	foam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	foam_mi.material_override = foam_mat
+	add_child(foam_mi)
+	_update_foam(0.0)
+	# waterfall sheet: near-vertical white water on the steep reach
+	var fall_top := river_point_at(river_info(Vector2(-39, -39))["s"])
+	var fall_bot := river_point_at(river_info(Vector2(-36.5, -31))["s"])
+	var ft: Vector3 = fall_top["pos"]
+	var fb: Vector3 = fall_bot["pos"]
+	var fdir: Vector2 = fall_top["dir"]
+	var fside := Vector3(-fdir.y, 0, fdir.x)
+	var fall_mat := _mat()
+	fall_mat.albedo_color = Color(0.82, 0.93, 1.0, 0.72)
+	fall_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	fall_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	for k in 7:
+		var off := (float(k) - 3.0) * 0.48
+		var strip := MeshInstance3D.new()
+		var quad := QuadMesh.new()
+		quad.size = Vector2(0.42, ft.y - fb.y + 0.6)
+		strip.mesh = quad
+		strip.material_override = fall_mat
+		strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		strip.position = (ft + fb) * 0.5 + fside * off + Vector3(0, 0.15, 0)
+		strip.rotation.y = atan2(-fdir.x, -fdir.y)
+		add_child(strip)
+	# waterfall mist: soft white puffs at the foot of the steep reach
+	var mist_mat := _mat()
+	mist_mat.albedo_color = Color(1, 1, 1, 0.09)
+	mist_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mist_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var puff := SphereMesh.new()
+	puff.radius = 1.0
+	puff.height = 2.0
+	puff.radial_segments = 10
+	puff.rings = 6
+	for i in 9:
+		var m := MeshInstance3D.new()
+		m.mesh = puff
+		m.material_override = mist_mat
+		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var base: Vector3 = river_point_at(river_info(Vector2(-36, -30))["s"])["pos"]
+		m.position = base + Vector3(frng.randf_range(-1.6, 1.6),
+			frng.randf_range(0.2, 1.5), frng.randf_range(-1.6, 1.6))
+		var sc := frng.randf_range(0.4, 0.75)
+		m.scale = Vector3(sc, sc * 0.6, sc)
+		add_child(m)
+	# wooden dam across the river: break half of it and the flood comes
+	var dam_s: float = river_info(Vector2(-42, 13))["s"]
+	var dam_rp := river_point_at(dam_s)
+	var dam_pos: Vector3 = dam_rp["pos"]
+	var dam_dir: Vector2 = dam_rp["dir"]
+	var dam_side := Vector3(-dam_dir.y, 0, dam_dir.x)
+	var wood := Color(0.52, 0.36, 0.2)
+	for row in 3:
+		for k in 7:
+			var off := (float(k) - 3.0) * 0.82
+			var bp := dam_pos + dam_side * off + Vector3(0, -0.35 + row * 0.85, 0)
+			var b := _block(bp, Vector3(0.8, 0.82, 0.55), wood.darkened(row * 0.08), 1.6)
+			b.rotation.y = atan2(dam_dir.x, dam_dir.y)
+			b.set_meta("dam", true)
+			b.set_meta("hardness", 2)
+			dam_total += 1
+	for k in [-3.4, 3.4]:  # support posts on both banks
+		var post := _block(dam_pos + dam_side * k + Vector3(0, 0.9, 0),
+			Vector3(0.55, 3.4, 0.55), wood.darkened(0.25), 2.5)
+		post.set_meta("dam", true)
+		dam_total += 1
+	_sign("ダム\n壊すと決壊して濁流！", dam_pos - dam_side * 4.6 + Vector3(0, 2.2, 0),
+		atan2(dam_side.x, dam_side.z))
+	# flood wave front, hidden until the dam breaks
+	surge_wave = MeshInstance3D.new()
+	var wave_mesh := SphereMesh.new()
+	wave_mesh.radius = 1.0
+	wave_mesh.height = 2.0
+	wave_mesh.radial_segments = 12
+	wave_mesh.rings = 8
+	surge_wave.mesh = wave_mesh
+	surge_wave.scale = Vector3(2.3, 1.15, 1.6)
+	surge_wave.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var wave_mat := _mat()
+	wave_mat.albedo_color = Color(0.75, 0.88, 0.98, 0.92)
+	wave_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	surge_wave.material_override = wave_mat
+	surge_wave.visible = false
+	add_child(surge_wave)
+
+func _update_foam(delta: float) -> void:
+	if foam_mm == null:
+		return
+	var total := river_length()
+	var speed := 3.2 + (7.0 if surge_time > 0.0 else 0.0)
+	for i in foam_s.size():
+		foam_s[i] = fmod(float(foam_s[i]) + delta * speed, total)
+		var rp := river_point_at(float(foam_s[i]))
+		var pos: Vector3 = rp["pos"]
+		var dir: Vector2 = rp["dir"]
+		var side := Vector3(-dir.y, 0, dir.x)
+		var p := pos + side * float(foam_lat[i]) + Vector3(0, 0.06, 0)
+		var basis := Basis(Vector3.UP, atan2(dir.x, dir.y)).scaled(
+			Vector3(0.42, 0.14, 0.85))
+		foam_mm.set_instance_transform(i, Transform3D(basis, p))
+
+func _trigger_surge() -> void:
+	if surge_time > 0.0:
+		return
+	surge_time = 7.0
+	surge_s = river_info(Vector2(-42, 13))["s"]
+	surge_wave.visible = true
+	money += 3000
+	destroyed += 10
+	_update_hud()
 
 # ---------- destructible houses (stacked rigid blocks) ----------
 func _block(pos: Vector3, size: Vector3, color: Color, mass := 2.0) -> RigidBody3D:
@@ -414,13 +757,15 @@ func _build_trees() -> void:
 	var trunk_ts: Array = []
 	var canopy_ts: Array = [[], [], []]
 	var conifer_ts: Array = []
-	for i in 90:
+	for i in 130:
 		var x := rng.randf_range(-85, 85)
 		var z := rng.randf_range(-85, 85)
 		if Vector2(x, z).length() < 20.0 or Vector2(x, z - 27).length() < 9.0:
 			continue
 		if Vector2(x, z).distance_to(SHAFT_POS) < 10.0:
 			continue
+		if river_info(Vector2(x, z))["dist"] < 3.4:
+			continue  # no trees standing in the river
 		var gy := height_at(x, z)
 		if gy < SEA_Y + 0.6:
 			continue
@@ -903,8 +1248,11 @@ func darkness_at(y: float) -> float:
 func _update_darkness(delta: float) -> void:
 	var target := darkness_at(player.position.y)
 	darkness = lerpf(darkness, target, clampf(delta * 2.5, 0.0, 1.0))
-	world_env.ambient_light_energy = lerpf(0.55, 0.08, darkness)
-	world_env.background_color = Color(0.35, 0.62, 0.88).lerp(
+	var f := day_factor(day_hour)
+	world_env.ambient_light_energy = lerpf(lerpf(0.44, 0.55, f), 0.08, darkness)
+	world_env.ambient_light_color = Color(0.35, 0.45, 0.7).lerp(
+		Color(0.75, 0.85, 0.95), f)
+	world_env.background_color = _sky_color(day_hour).lerp(
 		Color(0.02, 0.02, 0.04), darkness)
 	world_env.fog_light_color = Color(0.75, 0.85, 0.95).lerp(Color(0.05, 0.05, 0.08), darkness)
 	world_env.fog_density = lerpf(0.0035, 0.012, darkness)
@@ -955,6 +1303,8 @@ func _scatter(count: int, min_h := SEA_Y + 0.7) -> Array:
 			continue
 		if Vector2(x, z).length() < 19.0:
 			continue  # keep the village ground clear
+		if river_info(Vector2(x, z))["dist"] < 2.3:
+			continue  # keep the river channel clear of vegetation
 		if Vector2(x, z).distance_to(Vector2(0, 27)) < 3.2:
 			continue  # nothing giant in the spawn foreground
 		var slope := absf(height_at(x + 1.5, z) - h) + absf(height_at(x, z + 1.5) - h)
@@ -1473,7 +1823,7 @@ func _build_hud() -> void:
 	if jp_font: hud_label.add_theme_font_override("font", jp_font)
 	layer.add_child(hud_label)
 	var help := Label.new()
-	help.text = "WASD移動 / マウス視点 / クリックで壊す / Eで装備アップグレード\nR:松明を置く T:松明10本¥100 H:ヘッドランプ¥15,000（中盤）\n地下世界は南東の竪穴から。スマホ: 左ドラッグ移動・右ドラッグ視点"
+	help.text = "WASD移動 / マウス視点 / クリックで壊す / Eで装備アップグレード\nR:松明を置く T:松明10本¥100 H:ヘッドランプ¥15,000（中盤）\n地下世界は南東の竪穴から。西の川・滝・ダム（壊すと決壊）。スマホ: 左ドラッグ移動・右ドラッグ視点"
 	help.position = Vector2(16, 132)
 	help.add_theme_font_size_override("font_size", 17)
 	help.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
@@ -1497,7 +1847,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v2026-12-17t 起動中…"
+	debug_label.text = "DEBUG v2026-12-17v 起動中…"
 	layer.add_child(debug_label)
 	var smash_btn := Button.new()
 	smash_btn.text = "壊す！"
@@ -1536,8 +1886,9 @@ func _update_hud() -> void:
 	if player and player.position.y < -2.0:
 		place = "地下 %.0fm" % (-player.position.y)
 	var lamp := "ヘッドランプON" if headlamp_on else ("ヘッドランプOFF" if has_headlamp else "ヘッドランプ未購入")
-	hud_label.text = "¥%d　壊した数 %d　HP %d\n%s%s\n松明 %d本　%s　%s" % [
-		money, destroyed, int(hp), tool["name"], next_text, torches, place, lamp]
+	hud_label.text = "¥%d　壊した数 %d　HP %d　%s\n%s%s\n松明 %d本　%s　%s" % [
+		money, destroyed, int(hp), _clock_text(), tool["name"], next_text,
+		torches, place, lamp]
 
 # ---------- destruction ----------
 func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3) -> void:
@@ -1563,6 +1914,9 @@ func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3) -> void:
 	mesh.material_override = mat
 	body.add_child(mesh)
 	add_child(body)
+	fragments.append(body)
+	if fragments.size() > 260:
+		fragments = fragments.slice(fragments.size() - 260)
 	body.apply_central_impulse(impulse)
 	body.apply_torque_impulse(Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)) * 0.08)
 	# fragments stay and pile up; only cull far-away sleepers eventually
@@ -1597,18 +1951,21 @@ func _explode(center: Vector3, radius: float, power: int = 99) -> void:
 	if center.y < -2.0:
 		_explode_blocks(center, radius, power)
 		return
+	# dig radius must exceed the 2 m heightmap cell, or a spoon (0.55 m)
+	# often hits no vertex at all and the ground never dents
+	var dig_r := maxf(radius, 1.9)
 	var cell := WORLD / GRID
-	var min_ix := clampi(int((center.x - radius) / cell + GRID / 2.0), 0, GRID)
-	var max_ix := clampi(int((center.x + radius) / cell + GRID / 2.0), 0, GRID)
-	var min_iz := clampi(int((center.z - radius) / cell + GRID / 2.0), 0, GRID)
-	var max_iz := clampi(int((center.z + radius) / cell + GRID / 2.0), 0, GRID)
+	var min_ix := clampi(int((center.x - dig_r) / cell + GRID / 2.0), 0, GRID)
+	var max_ix := clampi(int((center.x + dig_r) / cell + GRID / 2.0), 0, GRID)
+	var min_iz := clampi(int((center.z - dig_r) / cell + GRID / 2.0), 0, GRID)
+	var max_iz := clampi(int((center.z + dig_r) / cell + GRID / 2.0), 0, GRID)
 	for iz in range(min_iz, max_iz + 1):
 		for ix in range(min_ix, max_ix + 1):
 			var x := (float(ix) / GRID - 0.5) * WORLD
 			var z := (float(iz) / GRID - 0.5) * WORLD
 			var d := Vector2(x - center.x, z - center.z).length()
-			if d < radius:
-				var depth := (1.0 - d / radius) * radius * 0.4
+			if d < dig_r:
+				var depth := (1.0 - d / dig_r) * (0.55 + radius * 0.45)
 				var idx := iz * (GRID + 1) + ix
 				if heights[idx] > center.y - depth:
 					heights[idx] = maxf(heights[idx] - depth, -22.0)
@@ -1636,6 +1993,10 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
 	for r in results:
 		var body: Object = r["collider"]
 		if body is RigidBody3D and body.has_meta("destructible") and power >= int(body.get_meta("hardness", 2)):
+			if body.has_meta("dam"):
+				dam_broken += 1
+				if dam_broken * 2 >= dam_total:
+					_trigger_surge()
 			if body.has_meta("barrel"):
 				barrels.append(body.global_position)
 			money += int(body.get_meta("value", 45))
@@ -1752,6 +2113,40 @@ func _physics_process(delta: float) -> void:
 	var speed := 11.0 if Input.is_key_pressed(KEY_SHIFT) else 7.0
 	player.velocity.x = wish.x * speed
 	player.velocity.z = wish.z * speed
+	# river current: inside the channel the water carries you downstream
+	# and buoys you up; a dam-break flood carries you much harder
+	var pri := river_info(Vector2(player.position.x, player.position.z))
+	if pri["dist"] < 2.1 and player.position.y < pri["water_y"] + 0.35 \
+			and player.position.y > pri["water_y"] - 2.2:
+		var cdir: Vector2 = pri["dir"]
+		var strength := 2.6 + (6.5 if surge_time > 0.0 else 0.0)
+		player.velocity.x += cdir.x * strength
+		player.velocity.z += cdir.y * strength
+		var float_y: float = pri["water_y"] - 0.55
+		if player.position.y < float_y:
+			player.velocity.y = maxf(player.velocity.y,
+				(float_y - player.position.y) * 3.5)
+	_update_foam(delta)
+	if surge_time > 0.0:
+		surge_time -= delta
+		surge_s += delta * 11.0
+		var wrp := river_point_at(minf(surge_s, river_length()))
+		var wpos: Vector3 = wrp["pos"]
+		var wdir: Vector2 = wrp["dir"]
+		surge_wave.position = wpos + Vector3(0, 0.55, 0)
+		surge_wave.rotation.y = atan2(wdir.x, wdir.y)
+		if surge_time <= 0.0:
+			surge_wave.visible = false
+	# fragments in the river get carried downstream by the same current
+	for fb in fragments:
+		if not is_instance_valid(fb):
+			continue
+		var fri := river_info(Vector2(fb.position.x, fb.position.z))
+		if fri["dist"] < 2.1 and fb.position.y < fri["water_y"] + 0.2 \
+				and fb.position.y > fri["water_y"] - 1.6:
+			var fdir: Vector2 = fri["dir"]
+			var fstr := 14.0 + (40.0 if surge_time > 0.0 else 0.0)
+			fb.apply_central_force(Vector3(fdir.x, 2.2, fdir.y) * fstr * fb.mass)
 	if not player.is_on_floor():
 		player.velocity.y -= 24.0 * delta
 	elif Input.is_key_pressed(KEY_SPACE):
@@ -1772,7 +2167,7 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v2026-12-17t FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v2026-12-17v FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -1791,6 +2186,7 @@ func _physics_process(delta: float) -> void:
 			RenderingServer.get_video_adapter_name()]
 		if not debug_errors.is_empty():
 			debug_label.text += "\n" + str(debug_errors[debug_errors.size() - 1])
+	_update_daynight(delta)
 	_update_darkness(delta)
 	# torch flames flicker (real point lights)
 	var tsec := Time.get_ticks_msec() / 1000.0
@@ -1891,6 +2287,16 @@ func _run_selftest() -> void:
 	check.call("darkness surface=0", darkness_at(4.0) == 0.0)
 	check.call("darkness shaft mouth graded", darkness_at(-3.0) > 0.2 and darkness_at(-3.0) < 0.8)
 	check.call("darkness deep=1", darkness_at(UNDER_Y) == 1.0)
+	check.call("day factor noon=1", day_factor(12.0) > 0.99)
+	check.call("day factor midnight=0", day_factor(0.0) < 0.01)
+	check.call("dawn/dusk graded", day_factor(6.0) > 0.2 and day_factor(6.0) < 0.8
+		and day_factor(18.0) > 0.2 and day_factor(18.0) < 0.8)
+	day_hour = 21.5
+	_update_daynight(0.0)
+	check.call("night stars visible", star_mat.albedo_color.a > 0.8 and moon.visible)
+	day_hour = 9.0
+	_update_daynight(0.0)
+	check.call("morning stars hidden", star_mat.albedo_color.a < 0.05)
 	check.call("magma rect inside cavern", MAGMA_RECT.has_point(Vector2(-10, 33)))
 	check.call("shaft carved to underground floor",
 		height_at(SHAFT_POS.x, SHAFT_POS.y) < UNDER_Y + 1.0)
@@ -1918,6 +2324,30 @@ func _run_selftest() -> void:
 	var h_before := height_at(-39, 26)
 	_explode(Vector3(-39, UNDER_Y + 2.0, 26), 3.0)
 	check.call("underground smash leaves surface intact", height_at(-39, 26) == h_before)
+	# spoon (radius 0.55, smaller than the 2m terrain cell) must still
+	# dent the ground where it hits
+	var spoon_h := height_at(0, 27)
+	_explode(Vector3(0, spoon_h, 27), 0.55, 1)
+	check.call("spoon digs a dent in the ground", height_at(0, 27) < spoon_h - 0.05)
+	# river: channel carved below water, dry inland stays dry and high
+	var rmid: Vector3 = river_point_at(river_length() * 0.55)["pos"]
+	check.call("river bed below water surface",
+		height_at(rmid.x, rmid.z) < rmid.y - 0.4)
+	check.call("river flows downhill to the sea",
+		RIVER_Y[0] > RIVER_Y[4] and RIVER_Y[4] > RIVER_Y[9]
+		and absf(RIVER_Y[9] - SEA_Y) < 0.1)
+	check.call("waterfall drop is steep", RIVER_Y[1] - RIVER_Y[2] >= 2.5)
+	check.call("dam built (%d blocks)" % dam_total, dam_total >= 20)
+	check.call("foam streaks placed (%d)" % foam_s.size(), foam_s.size() >= 100)
+	var foam_before: float = foam_s[0]
+	_update_foam(1.0)
+	check.call("foam travels downstream", foam_s[0] != foam_before)
+	var dry := river_info(Vector2(0, 27))
+	check.call("spawn is dry land away from river", dry["dist"] > 20.0)
+	_trigger_surge()
+	check.call("dam break triggers flood", surge_time > 0.0 and surge_wave.visible)
+	surge_time = 0.0
+	surge_wave.visible = false
 	print("SELFTEST DONE fails=%d" % fails.size())
 	get_tree().quit(1 if fails.size() > 0 else 0)
 
@@ -1927,6 +2357,12 @@ func _take_shot(place: String) -> void:
 			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
 			yaw = 0.0
 			pitch = -0.15
+		"dusk", "night":
+			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+			yaw = 0.0
+			pitch = -0.15
+			day_hour = 18.2 if place == "dusk" else 21.5
+			_update_daynight(0.0)
 		"surface":
 			player.position = Vector3(14, height_at(14, 14) + 1.0, 14)
 			yaw = -2.35
@@ -1939,6 +2375,16 @@ func _take_shot(place: String) -> void:
 			player.position = Vector3(4.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
 			pitch = -0.05
+		"river":
+			var dam_rp2 := river_point_at(river_info(Vector2(-42, 13))["s"])
+			var dpos: Vector3 = dam_rp2["pos"]
+			player.position = dpos + Vector3(7.5, 3.2, 10.5)
+			yaw = atan2(-(dpos.x - player.position.x), -(dpos.z - player.position.z))
+			pitch = -0.16
+		"falls":
+			player.position = Vector3(-29.0, height_at(-29, -21) + 1.2, -21.0)
+			yaw = atan2(-(-38.0 - player.position.x), -(-35.0 - player.position.z))
+			pitch = -0.08
 		"empire":
 			player.position = Vector3(-28.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
@@ -1948,10 +2394,11 @@ func _take_shot(place: String) -> void:
 	player.rotation.y = yaw
 	camera.rotation.x = pitch
 	darkness = darkness_at(player.position.y)
+	_update_daynight(0.0)
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v2026-12-17t shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v2026-12-17v shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
