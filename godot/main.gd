@@ -55,6 +55,13 @@ const TOOLS := [
 	{"name": "惑星破壊ドリル", "radius": 8.0, "power": 99, "cost": 300000},
 ]
 
+func _mat() -> StandardMaterial3D:
+	# web builds culled every object mesh (only sky/terrain/HUD showed);
+	# render both faces everywhere
+	var m := StandardMaterial3D.new()
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return m
+
 func _ready() -> void:
 	rng.randomize()
 	_build_environment()
@@ -67,7 +74,7 @@ func _ready() -> void:
 	pbox.size = Vector3(0.6, 6.0, 0.6)
 	pillar.mesh = pbox
 	pillar.position = Vector3(3, height_at(3, 18) + 3.0, 18)
-	var pmat := StandardMaterial3D.new()
+	var pmat := _mat()
 	pmat.albedo_color = Color(0.9, 0.15, 0.15)
 	pillar.material_override = pmat
 	add_child(pillar)
@@ -205,7 +212,7 @@ func _build_terrain() -> void:
 				st.set_color(col)
 				st.add_vertex(v)
 	st.generate_normals()
-	var mat := StandardMaterial3D.new()
+	var mat := _mat()
 	mat.vertex_color_use_as_albedo = true
 	mat.roughness = 0.95
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
@@ -252,7 +259,7 @@ func _block(pos: Vector3, size: Vector3, color: Color, mass := 2.0) -> RigidBody
 	var box := BoxMesh.new()
 	box.size = size
 	mesh.mesh = box
-	var mat := StandardMaterial3D.new()
+	var mat := _mat()
 	mat.albedo_color = color
 	mat.roughness = 0.85
 	mesh.material_override = mat
@@ -319,7 +326,7 @@ func _build_trees() -> void:
 		cyl.height = 2.4
 		trunk.mesh = cyl
 		trunk.position = Vector3(x, gy + 1.2, z)
-		var tmat := StandardMaterial3D.new()
+		var tmat := _mat()
 		tmat.albedo_color = Color(0.42, 0.3, 0.2)
 		trunk.material_override = tmat
 		add_child(trunk)
@@ -329,7 +336,7 @@ func _build_trees() -> void:
 		sph.height = sph.radius * 1.7
 		leaves.mesh = sph
 		leaves.position = Vector3(x, gy + 3.4, z)
-		var lmat := StandardMaterial3D.new()
+		var lmat := _mat()
 		lmat.albedo_color = Color(0.2, 0.5, 0.22)
 		lmat.roughness = 1.0
 		leaves.material_override = lmat
@@ -354,7 +361,7 @@ func _static_box(pos: Vector3, size: Vector3, color: Color, emission := 0.0) -> 
 	var box := BoxMesh.new()
 	box.size = size
 	mesh.mesh = box
-	var mat := StandardMaterial3D.new()
+	var mat := _mat()
 	mat.albedo_color = color
 	mat.roughness = 0.95
 	if emission > 0.0:
@@ -446,7 +453,7 @@ func _torch_at(pos: Vector3) -> void:
 	stick.mesh = cyl
 	stick.position.y = 0.42
 	stick.rotation.z = 0.18
-	var smat := StandardMaterial3D.new()
+	var smat := _mat()
 	smat.albedo_color = Color(0.4, 0.28, 0.16)
 	stick.material_override = smat
 	root.add_child(stick)
@@ -456,7 +463,7 @@ func _torch_at(pos: Vector3) -> void:
 	sph.height = 0.42
 	flame.mesh = sph
 	flame.position = Vector3(-0.08, 0.98, 0)
-	var fmat := StandardMaterial3D.new()
+	var fmat := _mat()
 	fmat.albedo_color = Color(1.0, 0.55, 0.15)
 	fmat.emission_enabled = true
 	fmat.emission = Color(1.0, 0.5, 0.12)
@@ -503,7 +510,7 @@ func _under_mob(pos: Vector3, body_color: Color, scale_f: float, bounds: Rect2, 
 	cone.height = 1.25 * scale_f
 	robe.mesh = cone
 	robe.position.y = 0.62 * scale_f
-	var rmat := StandardMaterial3D.new()
+	var rmat := _mat()
 	rmat.albedo_color = body_color
 	robe.material_override = rmat
 	mob.add_child(robe)
@@ -513,7 +520,7 @@ func _under_mob(pos: Vector3, body_color: Color, scale_f: float, bounds: Rect2, 
 	hs.height = 0.58 * scale_f
 	head.mesh = hs
 	head.position.y = 1.5 * scale_f
-	var hmat := StandardMaterial3D.new()
+	var hmat := _mat()
 	hmat.albedo_color = Color(0.92, 0.76, 0.62)
 	head.material_override = hmat
 	mob.add_child(head)
@@ -523,7 +530,7 @@ func _under_mob(pos: Vector3, body_color: Color, scale_f: float, bounds: Rect2, 
 		cb.size = Vector3(0.55, 0.28, 0.55) * scale_f
 		cr.mesh = cb
 		cr.position.y = 1.88 * scale_f
-		var cmat := StandardMaterial3D.new()
+		var cmat := _mat()
 		cmat.albedo_color = Color(0.98, 0.8, 0.2)
 		cmat.emission_enabled = true
 		cmat.emission = Color(0.98, 0.8, 0.2)
@@ -548,7 +555,7 @@ func _build_underground() -> void:
 	pcyl.height = 21.0
 	pillar.mesh = pcyl
 	pillar.position = Vector3(SHAFT_POS.x, UNDER_Y + 10.5, SHAFT_POS.y)
-	var pmat := StandardMaterial3D.new()
+	var pmat := _mat()
 	pmat.albedo_color = rock
 	pmat.roughness = 0.95
 	pillar.material_override = pmat
@@ -608,7 +615,7 @@ func _build_underground() -> void:
 		cm.height = rng.randf_range(1.6, 3.6)
 		cone.mesh = cm
 		cone.position = Vector3(x, -7.0 - cm.height / 2.0 + 0.4, z)
-		var cmat := StandardMaterial3D.new()
+		var cmat := _mat()
 		cmat.albedo_color = Color(0.38, 0.37, 0.42)
 		cone.material_override = cmat
 		add_child(cone)
@@ -622,7 +629,7 @@ func _build_underground() -> void:
 		cm.height = rng.randf_range(1.0, 2.4)
 		cone.mesh = cm
 		cone.position = Vector3(x, UNDER_Y + cm.height / 2.0, z)
-		var cmat := StandardMaterial3D.new()
+		var cmat := _mat()
 		cmat.albedo_color = Color(0.4, 0.39, 0.44)
 		cone.material_override = cmat
 		add_child(cone)
@@ -635,7 +642,7 @@ func _build_underground() -> void:
 			cry.position = Vector3(p.x + rng.randf_range(-0.5, 0.5),
 				UNDER_Y + prism.size.y / 2.0, p.y + rng.randf_range(-0.5, 0.5))
 			cry.rotation.z = rng.randf_range(-0.35, 0.35)
-			var kmat := StandardMaterial3D.new()
+			var kmat := _mat()
 			kmat.albedo_color = Color(0.65, 0.45, 1.0)
 			kmat.emission_enabled = true
 			kmat.emission = Color(0.6, 0.4, 1.0)
@@ -673,7 +680,7 @@ func _build_underground() -> void:
 	lplane.size = Vector2(6.5, 5.0)
 	lake.mesh = lplane
 	lake.position = Vector3(2.2, UNDER_Y + 0.12, 20.0)
-	var lmat := StandardMaterial3D.new()
+	var lmat := _mat()
 	lmat.albedo_color = Color(0.08, 0.35, 0.75, 0.82)
 	lmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	lmat.roughness = 0.12
@@ -782,7 +789,7 @@ func _multimesh(mesh: Mesh, color: Color, transforms: Array) -> void:
 		mm.set_instance_transform(i, transforms[i])
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = mm
-	var mat := StandardMaterial3D.new()
+	var mat := _mat()
 	mat.albedo_color = color
 	mat.roughness = 1.0
 	mmi.material_override = mat
@@ -903,7 +910,7 @@ func _build_vegetation() -> void:
 			mm.set_instance_transform(i, puddle_ts[i])
 		var mmi := MultiMeshInstance3D.new()
 		mmi.multimesh = mm
-		var mat := StandardMaterial3D.new()
+		var mat := _mat()
 		mat.albedo_color = Color(0.35, 0.62, 0.9, 0.85)
 		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		mat.roughness = 0.05
@@ -1035,7 +1042,7 @@ func _part(parent: Node3D, mesh: Mesh, pos: Vector3, color: Color,
 	mi.mesh = mesh
 	mi.position = pos
 	mi.scale = scale_v
-	var mat := StandardMaterial3D.new()
+	var mat := _mat()
 	mat.albedo_color = color
 	mat.roughness = 0.95
 	mi.material_override = mat
@@ -1232,7 +1239,7 @@ func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3) -> void:
 	var prism := PrismMesh.new()
 	prism.size = size
 	mesh.mesh = prism
-	var mat := StandardMaterial3D.new()
+	var mat := _mat()
 	mat.albedo_color = color.darkened(rng.randf_range(0.0, 0.25))
 	mat.roughness = 0.95
 	mesh.material_override = mat
@@ -1440,7 +1447,7 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v2026-12-17d FPS %d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v2026-12-17e FPS %d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(), player.position.x,
 			player.position.y, player.position.z, ground_h,
 			"はい" if player.is_on_floor() else "いいえ", mobs.size(), fish.size(),
