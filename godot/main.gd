@@ -45,7 +45,7 @@ var ore_count := 0
 var chest_count := 0
 var jp_font: Font = null
 var _part_mats := {}  # shared materials for mob parts (web draw cost)
-# v2026-12-17q bisect: every 3D object is invisible in the web build
+# v2026-12-17r bisect: every 3D object is invisible in the web build
 # since the MultiMesh vegetation/sea-life landed, while the same build
 # renders fine locally. Turn all MultiMesh off to test that suspect;
 # re-enable (or replace) once the public build shows houses/sheep.
@@ -106,7 +106,7 @@ func _build_environment() -> void:
 	add_child(sun)
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
-	# v2026-12-17q bisect: in the web build only sky + HUD showed and the
+	# v2026-12-17r bisect: in the web build only sky + HUD showed and the
 	# flat green "ground" was the sky's ground colour, i.e. the
 	# ProceduralSky may be covering every 3D object on WebGL. Use a plain
 	# background colour (darkened underground in _update_darkness) and
@@ -125,6 +125,41 @@ func _build_environment() -> void:
 	world_env = env
 	we.environment = env
 	add_child(we)
+	_build_clouds()
+
+var cloud_root: Node3D
+
+func _build_clouds() -> void:
+	# Fluffy drifting clouds: clusters of flattened white puffs.
+	cloud_root = Node3D.new()
+	add_child(cloud_root)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(1, 1, 1, 0.95)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.roughness = 1.0  # shaded spheres read as volume, not flat discs
+	var puff := SphereMesh.new()
+	puff.radius = 1.0
+	puff.height = 2.0
+	puff.radial_segments = 10
+	puff.rings = 6
+	for i in 16:
+		var cloud := Node3D.new()
+		var cx := rng.randf_range(-110.0, 110.0)
+		var cz := rng.randf_range(-110.0, 110.0)
+		cloud.position = Vector3(cx, rng.randf_range(38.0, 55.0), cz)
+		var n := rng.randi_range(5, 8)
+		for j in n:
+			var m := MeshInstance3D.new()
+			m.mesh = puff
+			m.material_override = mat
+			m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			var sc := rng.randf_range(2.2, 4.6)
+			# centre puff tallest, edges lower: a cumulus silhouette
+			var lift := 1.6 if j == 0 else rng.randf_range(-0.4, 0.8)
+			m.scale = Vector3(sc * 1.35, sc * 0.8, sc)
+			m.position = Vector3(rng.randf_range(-5.0, 5.0), lift, rng.randf_range(-2.4, 2.4))
+			cloud.add_child(m)
+		cloud_root.add_child(cloud)
 
 # ---------- terrain ----------
 func _noise(x: float, z: float) -> float:
@@ -1218,14 +1253,46 @@ func _sheep() -> Dictionary:
 	_part(mob, core, Vector3(0, 0.66, 0), wool, Vector3(1.05, 0.95, 1.2))
 	var puff_rng := RandomNumberGenerator.new()
 	puff_rng.seed = 42
+	# wool puffs are static relative to the sheep, so batch them into
+	# one MultiMesh per colour: ~28 draw calls per sheep become 2,
+	# which is the biggest web draw-call saving available (v-r)
+	var wool_ts: Array = []
+	var shade_ts: Array = []
 	for i in 24:
 		var theta := puff_rng.randf_range(0, TAU)
 		var phi := acos(puff_rng.randf_range(-0.55, 1.0))
 		var dir := Vector3(sin(phi) * cos(theta), cos(phi), sin(phi) * sin(theta))
 		var pos := Vector3(0, 0.66, 0) + Vector3(dir.x * 0.44, dir.y * 0.4, dir.z * 0.52)
 		var sc := puff_rng.randf_range(0.75, 1.15)
-		_part(mob, puff, pos, wool if i % 3 else wool_shade,
-			Vector3(sc, sc * 0.9, sc))
+		var xf := Transform3D(Basis().scaled(Vector3(sc, sc * 0.9, sc)), pos)
+		if i % 3:
+			wool_ts.append(xf)
+		else:
+			shade_ts.append(xf)
+	# tail puff + wool topknot join the same batch
+	wool_ts.append(Transform3D(Basis().scaled(Vector3(0.8, 0.8, 0.8)),
+		Vector3(0, 0.78, -0.62)))
+	for off in [Vector3(0, 1.02, 0.66), Vector3(-0.18, 0.96, 0.7),
+			Vector3(0.18, 0.96, 0.7)]:
+		wool_ts.append(Transform3D(Basis().scaled(Vector3(0.62, 0.55, 0.62)), off))
+	for batch in [[wool_ts, wool], [shade_ts, wool_shade]]:
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = puff
+		mm.instance_count = batch[0].size()
+		for i in batch[0].size():
+			mm.set_instance_transform(i, batch[0][i])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.custom_aabb = AABB(Vector3(-1.3, -0.2, -1.3), Vector3(2.6, 1.9, 2.6))
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if not _part_mats.has(batch[1]):
+			var wmat := _mat()
+			wmat.albedo_color = batch[1]
+			wmat.roughness = 0.95
+			_part_mats[batch[1]] = wmat
+		mmi.material_override = _part_mats[batch[1]]
+		mob.add_child(mmi)
 	# soft blob shadow (parts cast no sun shadow: web FPS)
 	var blob := SphereMesh.new()
 	blob.radial_segments = 12
@@ -1234,8 +1301,6 @@ func _sheep() -> Dictionary:
 	blob.height = 0.1
 	_part(mob, blob, Vector3(0, 0.04, 0), Color(0.08, 0.18, 0.08),
 		Vector3(1.0, 0.35, 1.25))
-	# tail puff
-	_part(mob, puff, Vector3(0, 0.78, -0.62), wool, Vector3(0.8, 0.8, 0.8))
 	# big round head, low and front
 	var head_sph := SphereMesh.new()
 	head_sph.radial_segments = 14  # low-poly: web FPS fix
@@ -1243,10 +1308,6 @@ func _sheep() -> Dictionary:
 	head_sph.radius = 0.3
 	head_sph.height = 0.58
 	_part(mob, head_sph, Vector3(0, 0.72, 0.72), face_c, Vector3(0.95, 0.92, 0.9))
-	# wool topknot: three puffs
-	for off in [Vector3(0, 1.02, 0.66), Vector3(-0.18, 0.96, 0.7),
-			Vector3(0.18, 0.96, 0.7)]:
-		_part(mob, puff, off, wool, Vector3(0.62, 0.55, 0.62))
 	for side in [-1.0, 1.0]:
 		# floppy ears
 		var ear := SphereMesh.new()
@@ -1373,7 +1434,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v2026-12-17q 起動中…"
+	debug_label.text = "DEBUG v2026-12-17r 起動中…"
 	layer.add_child(debug_label)
 	var smash_btn := Button.new()
 	smash_btn.text = "壊す！"
@@ -1597,6 +1658,11 @@ func _upgrade() -> void:
 		_update_hud()
 
 func _physics_process(delta: float) -> void:
+	if cloud_root:
+		for c in cloud_root.get_children():
+			c.position.x += delta * 0.7
+			if c.position.x > 125.0:
+				c.position.x = -125.0
 	smash_cooldown = maxf(0.0, smash_cooldown - delta)
 	if Engine.get_physics_frames() % 30 == 0:
 		_update_fov()
@@ -1643,7 +1709,7 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v2026-12-17q FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v2026-12-17r FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -1749,6 +1815,12 @@ func _run_selftest() -> void:
 		if Vector2(n.position.x, n.position.z).distance_to(Vector2(0, 27)) < 16.0 and n.position.y > -2.0:
 			near_sheep += 1
 	check.call("sheep near spawn (%d)" % near_sheep, near_sheep >= 3)
+	var wool_batches := 0
+	for m in mobs:
+		for c in (m["node"] as Node3D).get_children():
+			if c is MultiMeshInstance3D:
+				wool_batches += 1
+	check.call("sheep wool batched (%d)" % wool_batches, wool_batches >= 80)
 	check.call("treasure chests placed (%d)" % chest_count, chest_count == 4)
 	check.call("pre-placed torches lit (%d)" % placed_torches.size(), placed_torches.size() >= 10)
 	check.call("darkness surface=0", darkness_at(4.0) == 0.0)
@@ -1814,7 +1886,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v2026-12-17q shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v2026-12-17r shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
