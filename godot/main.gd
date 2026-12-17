@@ -29,6 +29,7 @@ var money := 0
 var destroyed := 0
 var tool_level := 0
 var hud_label: Label
+var help_label: Label
 var debug_label: Label
 var debug_errors: Array = []
 var smash_cooldown := 0.0
@@ -1904,7 +1905,11 @@ func _build_hud() -> void:
 	if jp_font == null and ResourceLoader.exists("res://fonts/NotoSansJP.ttf"):
 		jp_font = load("res://fonts/NotoSansJP.ttf")
 	hud_label = Label.new()
-	hud_label.position = Vector2(16, 12)
+	hud_label.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	hud_label.offset_left = 16
+	hud_label.offset_right = -16
+	hud_label.offset_top = 12
+	hud_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hud_label.add_theme_font_size_override("font_size", 26)
 	hud_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.7))
 	hud_label.add_theme_constant_override("shadow_offset_x", 2)
@@ -1912,8 +1917,13 @@ func _build_hud() -> void:
 	if jp_font: hud_label.add_theme_font_override("font", jp_font)
 	layer.add_child(hud_label)
 	var help := Label.new()
+	help_label = help
+	help.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	help.offset_left = 16
+	help.offset_right = -16
+	help.offset_top = 132
+	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	help.text = "WASD移動 / マウス視点 / クリックで壊す / Eで装備アップグレード\nR:松明を置く T:松明10本¥100 H:ヘッドランプ¥15,000（中盤）\n地下世界は南東の竪穴から。西の川・滝・ダム（壊すと決壊）。スマホ: 左ドラッグ移動・右ドラッグ視点・右タップで真ん中を壊す"
-	help.position = Vector2(16, 132)
 	help.add_theme_font_size_override("font_size", 17)
 	help.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
 	help.add_theme_constant_override("shadow_offset_x", 1)
@@ -1921,8 +1931,14 @@ func _build_hud() -> void:
 	if jp_font: help.add_theme_font_override("font", jp_font)
 	layer.add_child(help)
 	debug_label = Label.new()
-	debug_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	debug_label.position = Vector2(12, -170)
+	debug_label.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	debug_label.offset_left = 12
+	debug_label.offset_right = -186
+	debug_label.offset_top = -12
+	debug_label.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	debug_label.offset_bottom = -12
+	debug_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+	debug_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	debug_label.add_theme_font_size_override("font_size", 15)
 	debug_label.add_theme_color_override("font_color", Color(1, 0.95, 0.6))
 	debug_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
@@ -1936,7 +1952,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.02 起動中…"
+	debug_label.text = "DEBUG v0.03 起動中…"
 	layer.add_child(debug_label)
 	# crosshair: attacks hit the centre of the screen
 	var cross := Label.new()
@@ -2352,7 +2368,7 @@ func _physics_process(delta: float) -> void:
 		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 		player.velocity = Vector3.ZERO
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.02 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.03 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -2529,6 +2545,11 @@ func _run_selftest() -> void:
 	check.call("foam travels downstream", foam_s[0] != foam_before)
 	var dry := river_info(Vector2(0, 27))
 	check.call("spawn is dry land away from river", dry["dist"] > 20.0)
+	check.call("hud/help/debug wrap inside portrait width",
+		hud_label.autowrap_mode != TextServer.AUTOWRAP_OFF
+		and help_label.autowrap_mode != TextServer.AUTOWRAP_OFF
+		and debug_label.autowrap_mode != TextServer.AUTOWRAP_OFF
+		and help_label.anchor_right == 1.0 and debug_label.anchor_right == 1.0)
 	check.call("spoon viewmodel compact with hollow bowl",
 		tool_view != null and tool_view.scale.x < 0.7
 		and tool_view.get_child_count() >= 3)
@@ -2588,7 +2609,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v0.02 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.03 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:

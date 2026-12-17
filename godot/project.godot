@@ -6,7 +6,7 @@ config/name="ぜんぶ壊せる！ スコップから惑星破壊ドリル"
 run/main_scene="res://main.tscn"
 
 [display]
-window/size/viewport_width=1280
+window/size/viewport_width=720
 window/size/viewport_height=720
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
