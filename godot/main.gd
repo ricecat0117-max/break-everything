@@ -69,6 +69,48 @@ var surge_s := 0.0            # arc position of the flood wave front
 var tree_count := 0
 var terrain_vertex_count := 0
 var chest_count := 0
+var diggable_rock_count := 0
+var dozer: Node3D                 # bulldozer (v0.040): first vehicle
+var dozer_owned := false          # bought for DOZER_COST, then F to ride
+var riding_dozer := false
+var dozer_yaw := 0.45
+var dozer_speed := 0.0
+var dozer_hit_cooldown := 0.0
+var dozer_blade: MeshInstance3D   # blade + edge + arms move together (v0.040)
+var dozer_edge: MeshInstance3D
+var dozer_arms: Array = []
+var blade_down := true            # down: breaks + scrapes. up: travel, faster
+var blade_lift := 0.0             # animated 0=down .. 1=raised
+var track_marks: Array = []       # dark tread prints left on the ground
+var track_mark_dist := 0.0
+var blade_btn: Button
+var fuel := 100.0                  # litres in the tank (v0.040)
+var fuel_cost_accum := 0.0         # fractional yen while refuelling
+var fuel_empty_warned := false
+var fuel_pumps: Array = []         # destructible pump bodies at the station
+var exhaust_puffs: Array = []      # {node, t} diesel smoke while driving
+var exhaust_timer := 0.0
+var carrying_can := false         # jerrycan 20L rescue (v0.040)
+var fires: Array = []             # {root, light, flames, t, life, spread} (v0.040)
+var fires_started := 0            # total ignitions, for selftest
+var burning: Array = []           # {body, t} wooden blocks on fire (v0.040)
+var wood_burned := 0              # wooden blocks burned through, selftest
+var raining := false               # weather (v0.041): rain douses fire, swells river
+var rain_level := 0.0              # 0..1 smoothed rain strength
+var weather_timer := 70.0          # first shower a bit into the session
+var rain_mm: MultiMesh
+var rain_mi: MultiMeshInstance3D
+var rain_drops: Array = []         # Vector3 offsets around the player
+var river_mi: MeshInstance3D       # raised by rain_level while it rains
+var can_btn: Button
+const CAN_COST := 500
+const CAN_LITRES := 20.0
+const FUEL_MAX := 100.0
+const FUEL_PRICE := 30             # yen per litre; full tank = ¥3,000
+const PUMP_POS := Vector2(16.5, 21.0)  # gas station east of the dozer spot
+var notice := ""                  # short HUD message (purchase hints etc.)
+var notice_timer := 0.0
+const DOZER_COST := 30000
 var jp_font: Font = null
 var _part_mats := {}  # shared materials for mob parts (web draw cost)
 # v0.01 bisect: every 3D object is invisible in the web build
@@ -114,6 +156,8 @@ func _ready() -> void:
 	_build_sea()
 	_build_river()
 	_build_village()
+	_build_bulldozer()
+	_build_gas_station()
 	_build_trees()
 	_build_vegetation()
 	_build_sea_life()
@@ -121,6 +165,7 @@ func _ready() -> void:
 	_build_player()
 	_build_mobs()
 	_build_hud()
+	_build_rain()
 	_update_daynight(0.0)
 	_update_hud()
 	# web builds culled every object mesh; disable frustum culling via AABB
@@ -326,7 +371,7 @@ func _clock_text() -> String:
 	if day_hour >= 5.0 and day_hour < 8.0: phase = "朝"
 	elif day_hour >= 8.0 and day_hour < 16.5: phase = "昼"
 	elif day_hour >= 16.5 and day_hour < 19.0: phase = "夕方"
-	return "%s %02d:%02d" % [phase, hh, mm]
+	return "%s %02d:%02d %s" % [phase, hh, mm, "雨" if raining else "晴れ"]
 
 func _update_daynight(delta: float) -> void:
 	day_hour = fmod(day_hour + delta * 24.0 / DAY_LENGTH_SEC, 24.0)
@@ -336,7 +381,7 @@ func _update_daynight(delta: float) -> void:
 	var ang := (day_hour - 6.0) / 12.0 * PI  # 0 at 6h, PI at 18h
 	sun.rotation_degrees = Vector3(-rad_to_deg(sin(ang)) * 0.9 - 4.0,
 		-35.0 - rad_to_deg(ang) * 0.55, 0)
-	sun.light_energy = lerpf(0.30, 0.95, f)
+	sun.light_energy = lerpf(0.30, 0.95, f) * (1.0 - 0.45 * rain_level)
 	sun.light_color = Color(0.55, 0.65, 0.95).lerp(Color(1.0, 0.97, 0.9), f)
 	if star_mat:
 		star_mat.albedo_color.a = (1.0 - f) * 0.95
@@ -347,7 +392,7 @@ func _update_daynight(delta: float) -> void:
 			maxf(sin(mang), -0.2) * 52.0 + 24.0, -110.0)
 	if cloud_mat:
 		var c := Color(0.34, 0.38, 0.52, 0.95).lerp(Color(1, 1, 1, 0.95), f)
-		cloud_mat.albedo_color = c
+		cloud_mat.albedo_color = c.lerp(Color(0.42, 0.46, 0.55, 0.97), rain_level)
 	if sea_mat:
 		sea_mat.albedo_color = Color(0.02, 0.08, 0.22, 0.85).lerp(
 			Color(0.08, 0.42, 0.82, 0.78), f)
@@ -610,6 +655,7 @@ func _build_river() -> void:
 	river_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	river_mat.roughness = 0.12
 	mi.material_override = river_mat
+	river_mi = mi
 	add_child(mi)
 	# foam streaks that actually travel downstream (one MultiMesh draw)
 	var foam_mesh := SphereMesh.new()
@@ -694,12 +740,14 @@ func _build_river() -> void:
 			var b := _block(bp, Vector3(0.8, 0.82, 0.55), wood.darkened(row * 0.08), 1.6)
 			b.rotation.y = atan2(dam_dir.x, dam_dir.y)
 			b.set_meta("dam", true)
+			b.set_meta("wood", true)  # dam timbers can catch fire (v0.040)
 			b.set_meta("hardness", 2)
 			dam_total += 1
 	for k in [-3.4, 3.4]:  # support posts on both banks
 		var post := _block(dam_pos + dam_side * k + Vector3(0, 0.9, 0),
 			Vector3(0.55, 3.4, 0.55), wood.darkened(0.25), 2.5)
 		post.set_meta("dam", true)
+		post.set_meta("wood", true)
 		dam_total += 1
 	_sign("地下世界への竪穴\n鉱脈・マグマ・大帝国", Vector3(SHAFT_POS.x - 4.5, height_at(SHAFT_POS.x - 4.5, SHAFT_POS.y) + 1.6, SHAFT_POS.y), -PI / 2)
 	_sign("ダム\n壊すと決壊して濁流！", dam_pos - dam_side * 4.6 + Vector3(0, 2.2, 0),
@@ -725,14 +773,14 @@ func _update_foam(delta: float) -> void:
 	if foam_mm == null:
 		return
 	var total := river_length()
-	var speed := 3.2 + (7.0 if surge_time > 0.0 else 0.0)
+	var speed := 3.2 + rain_level * 2.4 + (7.0 if surge_time > 0.0 else 0.0)
 	for i in foam_s.size():
 		foam_s[i] = fmod(float(foam_s[i]) + delta * speed, total)
 		var rp := river_point_at(float(foam_s[i]))
 		var pos: Vector3 = rp["pos"]
 		var dir: Vector2 = rp["dir"]
 		var side := Vector3(-dir.y, 0, dir.x)
-		var p := pos + side * float(foam_lat[i]) + Vector3(0, 0.06, 0)
+		var p := pos + side * float(foam_lat[i]) + Vector3(0, 0.06 + rain_level * 0.35, 0)
 		var basis := Basis(Vector3.UP, atan2(dir.x, dir.y)).scaled(
 			Vector3(0.42, 0.14, 0.85))
 		foam_mm.set_instance_transform(i, Transform3D(basis, p))
@@ -802,15 +850,21 @@ func _house(cx: float, cz: float, wall: Color, roof: Color) -> void:
 				var bf := _block(Vector3(x, y, cz - d / 2), Vector3(0.48, 0.5, 0.4),
 					glass if is_window else wall, 0.6)
 				bf.set_meta("hardness", 1)
+				if not is_window:
+					bf.set_meta("wood", true)  # wooden walls burn (v0.040)
 			var bb := _block(Vector3(x, y, cz + d / 2), Vector3(0.48, 0.5, 0.4),
 				glass if is_window else wall, 0.6)
 			bb.set_meta("hardness", 1)
+			if not is_window:
+				bb.set_meta("wood", true)
 		for i in 10:
 			var z := cz - d / 2 + 0.25 + i * 0.5
 			var bl := _block(Vector3(cx - w / 2, y, z), Vector3(0.4, 0.5, 0.48), wall, 0.6)
 			bl.set_meta("hardness", 1)
+			bl.set_meta("wood", true)
 			var br := _block(Vector3(cx + w / 2, y, z), Vector3(0.4, 0.5, 0.48), wall, 0.6)
 			br.set_meta("hardness", 1)
+			br.set_meta("wood", true)
 	# roof slabs
 	for i in 4:
 		var t := float(i) / 3.0
@@ -820,8 +874,10 @@ func _house(cx: float, cz: float, wall: Color, roof: Color) -> void:
 			var sx := cx - w / 2 + 0.5 + seg * 1.05
 			var r1 := _block(Vector3(sx, y, cz - d / 2 + inset), Vector3(1.0, 0.32, 1.6), roof, 0.7)
 			r1.set_meta("hardness", 1)
+			r1.set_meta("wood", true)  # roof timbers burn first (v0.040)
 			var r2 := _block(Vector3(sx, y, cz + d / 2 - inset), Vector3(1.0, 0.32, 1.6), roof, 0.7)
 			r2.set_meta("hardness", 1)
+			r2.set_meta("wood", true)
 
 func _build_village() -> void:
 	_house(-10, -8, Color(0.92, 0.85, 0.7), Color(0.75, 0.3, 0.22))
@@ -834,6 +890,637 @@ func _build_village() -> void:
 			Vector3(0.7, 1.1, 0.7), Color(0.85, 0.15, 0.12), 1.0)
 		b.set_meta("barrel", true)
 		b.set_meta("hardness", 1)
+
+
+# ---------- bulldozer (first vehicle) ----------
+func _build_bulldozer() -> void:
+	# parked in the village, in sight of spawn. Yellow tracked vehicle:
+	# tracks with road wheels, hood, cab with glass, exhaust, and a wide
+	# front blade. The blade is the weapon: driving into a house breaks
+	# the actual wall/foundation blocks (power 5), it does not fake it.
+	dozer = Node3D.new()
+	var start := Vector3(7.5, 0, 19.0)
+	start.y = height_at(start.x, start.z) + 0.05
+	dozer.position = start
+	dozer.rotation.y = dozer_yaw
+	add_child(dozer)
+	var yellow := Color(0.95, 0.72, 0.12)
+	var dark := Color(0.16, 0.16, 0.18)
+	var steel := Color(0.55, 0.58, 0.62)
+	var glass := Color(0.35, 0.6, 0.8, 0.16)
+	var unit_box := BoxMesh.new()
+	unit_box.size = Vector3.ONE
+	var wheel := CylinderMesh.new()
+	wheel.top_radius = 0.5
+	wheel.bottom_radius = 0.5
+	wheel.height = 1.0
+	wheel.radial_segments = 14
+	for side in [-1.0, 1.0]:
+		# track belt + road wheels + drive sprocket
+		_part(dozer, unit_box, Vector3(side * 0.95, 0.42, 0), dark,
+			Vector3(0.62, 0.84, 3.4))
+		for i in 4:
+			var w := _part(dozer, wheel, Vector3(side * 1.28, 0.42, -1.25 + i * 0.83),
+				Color(0.32, 0.33, 0.36), Vector3(0.55, 0.18, 0.55))
+			w.rotation.z = PI / 2.0
+		# fender over the track
+		_part(dozer, unit_box, Vector3(side * 0.95, 0.95, 0), yellow,
+			Vector3(0.78, 0.14, 3.5))
+		# blade push arm
+		var arm := _part(dozer, unit_box, Vector3(side * 1.05, 0.62, -2.0), yellow,
+			Vector3(0.18, 0.3, 1.7))
+		arm.rotation.x = 0.1
+		dozer_arms.append(arm)
+	# chassis + hood + grille + headlights
+	_part(dozer, unit_box, Vector3(0, 1.05, 0.15), yellow, Vector3(1.7, 0.55, 3.1))
+	_part(dozer, unit_box, Vector3(0, 1.55, -0.95), yellow, Vector3(1.45, 0.6, 1.5))
+	_part(dozer, unit_box, Vector3(0, 1.5, -1.72), dark, Vector3(1.2, 0.5, 0.1))
+	for side in [-1.0, 1.0]:
+		_part(dozer, unit_box, Vector3(side * 0.55, 1.78, -1.72),
+			Color(1.0, 0.95, 0.7), Vector3(0.3, 0.22, 0.1))
+	# exhaust stack with dark tip
+	var stack := _part(dozer, wheel, Vector3(0.5, 2.25, -0.55), steel,
+		Vector3(0.16, 0.85, 0.16))
+	_part(dozer, unit_box, Vector3(0.5, 2.72, -0.55), dark, Vector3(0.2, 0.12, 0.2))
+	# cab: corner posts, roof, glass all round, seat + levers inside
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			_part(dozer, unit_box, Vector3(sx * 0.78, 2.0, 0.85 + sz * 0.72), yellow,
+				Vector3(0.14, 1.5, 0.14))
+	_part(dozer, unit_box, Vector3(0, 2.82, 0.85), yellow, Vector3(1.85, 0.16, 1.75))
+	_part(dozer, unit_box, Vector3(0, 2.15, 0.16), glass, Vector3(1.45, 1.1, 0.06))
+	_part(dozer, unit_box, Vector3(0, 2.15, 1.54), glass, Vector3(1.45, 1.1, 0.06))
+	for side in [-1.0, 1.0]:
+		_part(dozer, unit_box, Vector3(side * 0.8, 2.15, 0.85), glass,
+			Vector3(0.06, 1.1, 1.35))
+	_part(dozer, unit_box, Vector3(0, 1.55, 1.1), dark, Vector3(0.85, 0.35, 0.8))
+	_part(dozer, unit_box, Vector3(0, 2.0, 1.42), dark, Vector3(0.85, 0.8, 0.18))
+	# wide front blade, slightly tilted, with a steel cutting edge
+	dozer_blade = _part(dozer, unit_box, Vector3(0, 0.72, -2.85), yellow,
+		Vector3(3.6, 1.25, 0.18))
+	dozer_blade.rotation.x = -0.28
+	dozer_edge = _part(dozer, unit_box, Vector3(0, 0.16, -3.02), steel,
+		Vector3(3.6, 0.22, 0.3))
+	dozer_edge.rotation.x = -0.28
+	# sign board facing spawn
+	var gy := height_at(11.2, 22.8)
+	_static_box(Vector3(11.2, gy + 0.5, 22.8), Vector3(0.14, 1.0, 0.14),
+		Color(0.4, 0.3, 0.2))
+	_static_box(Vector3(11.2, gy + 1.35, 22.8), Vector3(2.7, 0.85, 0.12),
+		Color(0.35, 0.25, 0.16))
+	# label sits proud of the board face (board half-depth 0.06)
+	_sign("ブルドーザー ¥30,000\nそばでF：買って乗る Q:ブレード", Vector3(11.2, gy + 1.35, 22.86), 0.0, 0.55)
+
+func _build_gas_station() -> void:
+	# small village gas station: concrete pad, canopy on four posts,
+	# two destructible pumps (break both and refuelling stops), price
+	# sign. Park the bulldozer beside a pump and stop to refuel.
+	var cx := PUMP_POS.x
+	var cz := PUMP_POS.y
+	var gy := height_at(cx, cz)
+	var white := Color(0.93, 0.93, 0.9)
+	var red := Color(0.8, 0.16, 0.14)
+	_static_box(Vector3(cx, gy - 0.22, cz), Vector3(8.0, 0.7, 6.5),
+		Color(0.62, 0.62, 0.6))  # thick pad: skirt stays buried on the slope
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			_static_box(Vector3(cx + sx * 3.4, gy + 1.9, cz + sz * 2.6),
+				Vector3(0.28, 3.8, 0.28), white)
+	_static_box(Vector3(cx, gy + 3.95, cz), Vector3(8.4, 0.3, 6.9), white)
+	_static_box(Vector3(cx, gy + 3.68, cz), Vector3(8.5, 0.28, 7.0), red)
+	for i in 2:
+		var px := cx - 1.6 + i * 3.2
+		var pump := _block(Vector3(px, gy + 0.85, cz),
+			Vector3(0.75, 1.5, 0.55), white, 1.2)
+		pump.set_meta("hardness", 2)
+		pump.set_meta("value", 200)
+		pump.set_meta("pump", true)  # breaking it starts a fire (v0.040)
+		fuel_pumps.append(pump)
+		_static_box(Vector3(px, gy + 1.72, cz), Vector3(0.85, 0.24, 0.62), red)
+		_static_box(Vector3(px, gy + 1.15, cz + 0.3), Vector3(0.5, 0.42, 0.06),
+			Color(0.12, 0.2, 0.3))
+		_static_box(Vector3(px + 0.45, gy + 0.8, cz), Vector3(0.12, 0.9, 0.12),
+			Color(0.15, 0.15, 0.16))
+	# red jerrycans for sale: buy with G, carry on foot, pour into the
+	# dozer with G beside it (fuel-empty rescue)
+	for i in 3:
+		var kx := cx - 3.5 + i * 0.78
+		var kz := cz + 3.1
+		var can := _block(Vector3(kx, gy + 0.52, kz), Vector3(0.64, 0.95, 0.3), red, 0.8)
+		can.set_meta("hardness", 2)
+		can.set_meta("value", 100)
+		can.set_meta("jerrycan", true)  # flammable: fire reaches it (v0.040)
+		for part in [[Vector3(0, 0.56, 0), Vector3(0.52, 0.14, 0.2), Color(0.55, 0.1, 0.09)],
+				[Vector3(0, 0.08, 0.17), Vector3(0.38, 0.38, 0.04), Color(0.95, 0.85, 0.3)]]:
+			var pm := MeshInstance3D.new()
+			var pb := BoxMesh.new()
+			pb.size = part[1]
+			pm.mesh = pb
+			pm.position = part[0]
+			var pmat2 := _mat()
+			pmat2.albedo_color = part[2]
+			pm.material_override = pmat2
+			can.add_child(pm)
+	_sign("携行缶20L ¥500\nGで買う", Vector3(cx - 2.7, gy + 1.6, cz + 3.25), 0.0, 0.42)
+	# price sign on a pole, facing spawn (south)
+	_static_box(Vector3(cx - 4.6, gy + 2.2, cz + 3.4), Vector3(0.18, 4.4, 0.18),
+		Color(0.4, 0.42, 0.45))
+	_static_box(Vector3(cx - 4.6, gy + 4.6, cz + 3.4), Vector3(3.4, 1.15, 0.14),
+		red)
+	_sign("給油所 ¥30/L\n止まると給油",
+		Vector3(cx - 4.6, gy + 4.6, cz + 3.5), 0.0, 0.5)
+
+func _pump_alive() -> bool:
+	for pump in fuel_pumps:
+		if is_instance_valid(pump):
+			return true
+	return false
+
+func _in_water(pos: Vector3) -> bool:
+	# only real water: the sea where the seabed is below sea level, or
+	# inside the river channel below its surface. Dry dug ground is not.
+	if pos.y < SEA_Y + 0.25 and height_at(pos.x, pos.z) < SEA_Y - 0.05 \
+			and Vector2(pos.x, pos.z).length() > 50.0:
+		return true
+	var ri := river_info(Vector2(pos.x, pos.z))
+	return ri["dist"] < 2.0 and pos.y < float(ri["water_y"]) + 0.25
+
+func _ignite(pos: Vector3, life := 9.0, big := true) -> void:
+	# real fire at a broken fuel source: emissive flame tongues, a real
+	# point light, a scorched patch on the ground, and spread (below).
+	# Water puts it out before it starts; concurrent fires are capped so
+	# a whole burning house cannot melt the frame rate with point lights.
+	if _in_water(pos) or fires.size() >= 14:
+		return
+	if raining and pos.y > -2.0:
+		life *= 0.35  # rain beats a surface fire down fast
+	fires_started += 1
+	var root := Node3D.new()
+	root.position = pos
+	add_child(root)
+	var flames: Array = []
+	var n := 7 if big else 4
+	for i in n:
+		var f := MeshInstance3D.new()
+		var cone := CylinderMesh.new()
+		cone.radial_segments = 10
+		var r := rng.randf_range(0.45, 0.75) if big else rng.randf_range(0.25, 0.4)
+		cone.top_radius = 0.03
+		cone.bottom_radius = r
+		cone.height = r * 3.6
+		f.mesh = cone
+		var a := rng.randf_range(0, TAU)
+		var d := rng.randf_range(0.0, 0.85 if big else 0.4)
+		f.position = Vector3(cos(a) * d, r * 1.7, sin(a) * d)
+		var fm := _mat()
+		var hot := rng.randf()
+		fm.albedo_color = Color(0.85, 0.16 + hot * 0.2, 0.02)
+		fm.emission_enabled = true
+		fm.emission = Color(0.9, 0.2 + hot * 0.2, 0.01)
+		fm.emission_energy_multiplier = 0.9
+		f.material_override = fm
+		f.rotation = Vector3(rng.randf_range(-0.22, 0.22), 0, rng.randf_range(-0.22, 0.22))
+		f.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(f)
+		flames.append(f)
+	var light := OmniLight3D.new()
+	light.position.y = 1.2
+	light.light_color = Color(1.0, 0.5, 0.18)
+	light.light_energy = 2.6 if big else 1.6
+	light.omni_range = 13.0 if big else 8.0
+	light.omni_attenuation = 1.0
+	root.add_child(light)
+	# scorched ground stays after the flames die
+	var scorch := MeshInstance3D.new()
+	var disc := CylinderMesh.new()
+	disc.radial_segments = 18
+	disc.top_radius = 1.5 if big else 0.9
+	disc.bottom_radius = disc.top_radius
+	disc.height = 0.06
+	scorch.mesh = disc
+	scorch.position = Vector3(pos.x, height_at(pos.x, pos.z) + 0.16, pos.z)
+	var smat2 := _mat()
+	smat2.albedo_color = Color(0.08, 0.07, 0.06)
+	scorch.material_override = smat2
+	scorch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(scorch)
+	fires.append({"root": root, "light": light, "flames": flames,
+		"t": 0.0, "life": life, "spread": 0.0, "pos": pos, "big": big})
+
+func _set_burning(body: RigidBody3D) -> void:
+	# a wooden block catches: it chars, glows, burns for a few seconds
+	# with its own small fire, then breaks into fragments like any
+	# smashed block. Falling into the river/sea puts it out instead.
+	if body.has_meta("burning") or _in_water(body.global_position):
+		return
+	if raining and body.global_position.y > -2.0:
+		return  # soaked wood does not catch
+	body.set_meta("burning", true)
+	for c in body.get_children():
+		if c is MeshInstance3D and c.material_override is StandardMaterial3D:
+			var m: StandardMaterial3D = c.material_override
+			m.albedo_color = Color(0.16, 0.1, 0.07)
+			m.emission_enabled = true
+			m.emission = Color(0.85, 0.25, 0.03)
+			m.emission_energy_multiplier = 0.7
+	burning.append({"body": body, "t": 0.0})
+	_ignite(body.global_position + Vector3(0, 0.25, 0), 5.0, false)
+	if wood_burned == 0 and burning.size() == 1:
+		_show_notice("木に火が燃え移った！燃え広がる前に水へ落とせば消える")
+
+func _update_burning(delta: float) -> void:
+	for i in range(burning.size() - 1, -1, -1):
+		var entry: Dictionary = burning[i]
+		var body = entry["body"]  # may already be freed by a neighbour
+		if not is_instance_valid(body):
+			burning.remove_at(i)
+			continue
+		if _in_water(body.global_position) or (raining and body.global_position.y > -2.0):
+			body.remove_meta("burning")  # doused: charred but standing
+			burning.remove_at(i)
+			continue
+		entry["t"] = float(entry["t"]) + delta
+		if float(entry["t"]) >= 3.6:
+			var bp: Vector3 = body.global_position
+			burning.remove_at(i)
+			wood_burned += 1
+			_explode_blocks(bp, 0.3, 99)  # burned through: it crumbles
+
+func _update_fires(delta: float) -> void:
+	_update_burning(delta)
+	var tsec := Time.get_ticks_msec() / 1000.0
+	for i in range(fires.size() - 1, -1, -1):
+		var fire: Dictionary = fires[i]
+		fire["t"] = float(fire["t"]) + delta * (3.0 if raining and (fire["pos"] as Vector3).y > -2.0 else 1.0)
+		var root = fire["root"]
+		if not is_instance_valid(root) or float(fire["t"]) > float(fire["life"]) \
+				or _in_water(fire["pos"]):
+			if is_instance_valid(root):
+				root.queue_free()
+			fires.remove_at(i)
+			continue
+		var fade := clampf((float(fire["life"]) - float(fire["t"])) / 2.0, 0.15, 1.0)
+		var flames: Array = fire["flames"]
+		for j in flames.size():
+			var fl: MeshInstance3D = flames[j]
+			var s := (1.0 + sin(tsec * 13.0 + j * 1.7) * 0.22) * fade
+			fl.scale = Vector3(s, (2.0 - s) * fade + 0.2, s)
+		var light: OmniLight3D = fire["light"]
+		light.light_energy = (2.6 if fire["big"] else 1.6) * fade \
+			* (1.0 + sin(tsec * 17.0 + i) * 0.18)
+		# spread: every second, flammables nearby catch and blow.
+		# The other pump and the jerrycans are within reach of a pump
+		# fire, so one broken pump can take the whole station.
+		fire["spread"] = float(fire["spread"]) + delta
+		if float(fire["spread"]) >= 1.0 and float(fire["t"]) > 1.5 and not raining:
+			fire["spread"] = 0.0
+			var pos: Vector3 = fire["pos"]
+			var space := get_world_3d().direct_space_state
+			var q := PhysicsShapeQueryParameters3D.new()
+			var sph := SphereShape3D.new()
+			sph.radius = 5.2 if fire["big"] else 3.0
+			q.shape = sph
+			q.transform = Transform3D(Basis.IDENTITY, pos)
+			var nearest_wood: RigidBody3D = null
+			var nearest_d := 1e9
+			for r in space.intersect_shape(q, 64):
+				var body: Object = r["collider"]
+				if body is RigidBody3D and (body.has_meta("pump") \
+						or body.has_meta("jerrycan") or body.has_meta("barrel")):
+					var bp: Vector3 = body.global_position
+					_explode(bp, 3.2, 99)  # catches fire / blows via _explode_blocks
+					nearest_wood = null
+					break
+				if body is RigidBody3D and body.has_meta("wood") \
+						and not body.has_meta("burning"):
+					var wd := pos.distance_to(body.global_position)
+					if wd < nearest_d:
+						nearest_d = wd
+						nearest_wood = body
+			if nearest_wood:
+				_set_burning(nearest_wood)
+
+func _build_rain() -> void:
+	# one MultiMesh of thin falling streaks around the player (v0.041)
+	var drop := BoxMesh.new()
+	drop.size = Vector3(0.04, 0.85, 0.04)
+	rain_mm = MultiMesh.new()
+	rain_mm.transform_format = MultiMesh.TRANSFORM_3D
+	rain_mm.mesh = drop
+	rain_mm.instance_count = 700
+	var rrng := RandomNumberGenerator.new()
+	rrng.seed = 20261219
+	for i in 700:
+		rain_drops.append(Vector3(rrng.randf_range(-19, 19),
+			rrng.randf_range(0, 22), rrng.randf_range(-19, 19)))
+	rain_mi = MultiMeshInstance3D.new()
+	rain_mi.multimesh = rain_mm
+	rain_mi.custom_aabb = AABB(Vector3(-110, -25, -110), Vector3(220, 70, 220))
+	rain_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var rmat := _mat()
+	rmat.albedo_color = Color(0.8, 0.88, 1.0, 0.7)
+	rmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	rmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	rain_mi.material_override = rmat
+	rain_mi.visible = false
+	add_child(rain_mi)
+
+func _set_rain(on: bool) -> void:
+	raining = on
+	_show_notice("雨が降ってきた。火は消え、川の水位が上がる" if on else "雨が上がった")
+	_update_hud()
+
+func _update_weather(delta: float) -> void:
+	weather_timer -= delta
+	if weather_timer <= 0.0:
+		_set_rain(not raining)
+		weather_timer = rng.randf_range(40.0, 65.0) if raining else rng.randf_range(80.0, 140.0)
+	rain_level = move_toward(rain_level, 1.0 if raining else 0.0, delta * 0.25)
+	if river_mi:
+		river_mi.position.y = rain_level * 0.35  # swollen river, same channel
+	if rain_mi:
+		rain_mi.visible = raining and player != null and player.position.y > -2.0
+		if rain_mi.visible:
+			var base := player.position
+			for i in rain_drops.size():
+				var d: Vector3 = rain_drops[i]
+				d.y -= delta * 19.0
+				d.x += delta * 2.5  # slight slant
+				if d.y < -1.0:
+					d.y = 21.0
+					d.x = rng.randf_range(-19, 19)
+					d.z = rng.randf_range(-19, 19)
+				if d.x > 19.0:
+					d.x = -19.0
+				rain_drops[i] = d
+				rain_mm.set_instance_transform(i, Transform3D(
+					Basis(Vector3(0, 0, 1), 0.13), base + d))
+
+func _use_jerrycan() -> void:
+	if riding_dozer:
+		_show_notice("携行缶は降りてから使う（G）")
+		return
+	if carrying_can:
+		if dozer and player.position.distance_to(dozer.position) < 5.5:
+			var added := minf(CAN_LITRES, FUEL_MAX - fuel)
+			fuel += added
+			carrying_can = false
+			fuel_empty_warned = false
+			_show_notice("携行缶から%dL注いだ（燃料%dL）" % [int(added), int(fuel)])
+		else:
+			_show_notice("携行缶20L所持中：ブルドーザーのそばでGを押すと注げる")
+		_update_hud()
+		return
+	if Vector2(player.position.x, player.position.z).distance_to(PUMP_POS) < 7.0:
+		if not _pump_alive():
+			_show_notice("ポンプが壊れていて携行缶も買えない…")
+		elif money < CAN_COST:
+			_show_notice("携行缶は¥%d（あと¥%d）" % [CAN_COST, CAN_COST - money])
+		else:
+			money -= CAN_COST
+			carrying_can = true
+			_show_notice("携行缶20Lを買った。ブルドーザーまで運んでそばでG")
+	else:
+		_show_notice("携行缶は給油所でGを押すと¥500で買える（20L）")
+	_update_hud()
+
+func _show_notice(text: String) -> void:
+	notice = text
+	notice_timer = 4.0
+	_update_hud()
+
+func _toggle_dozer() -> void:
+	if riding_dozer:
+		riding_dozer = false
+		dozer_speed = 0.0
+		var side := Vector3(cos(dozer_yaw), 0, -sin(dozer_yaw))
+		var exit_pos := dozer.position + side * 2.4
+		player.position = Vector3(exit_pos.x, height_at(exit_pos.x, exit_pos.z) + 0.4,
+			exit_pos.z)
+		player.velocity = Vector3.ZERO
+		if tool_view:
+			tool_view.visible = true
+		_show_notice("ブルドーザーから降りた")
+		return
+	if dozer == null or player.position.distance_to(dozer.position) > 5.5:
+		_show_notice("ブルドーザーのそばでFを押すと乗れる")
+		return
+	if not dozer_owned:
+		if money < DOZER_COST:
+			_show_notice("ブルドーザーは¥%d（あと¥%d）" % [DOZER_COST, DOZER_COST - money])
+			return
+		money -= DOZER_COST
+		dozer_owned = true
+	riding_dozer = true
+	yaw = dozer_yaw
+	pitch = -0.3
+	if tool_view:
+		tool_view.visible = false
+	_show_notice("ブルドーザー運転中：W/S前進・後退 A/D旋回 Q:ブレード上げ下げ Fで降りる。下ろすと家を薙ぎ倒し地面を削る、上げると速く走れる")
+	_update_hud()
+
+func _toggle_blade() -> void:
+	if not riding_dozer:
+		_show_notice("ブレードの上げ下げはブルドーザー運転中にQ")
+		return
+	blade_down = not blade_down
+	_show_notice("ブレードを下ろした：家を薙ぎ倒し、地面を削る" if blade_down
+		else "ブレードを上げた：壊さず速く走れる")
+
+func _apply_blade_lift() -> void:
+	# blade, cutting edge and push arms rise together on their pivots
+	var lift := blade_lift * 0.9
+	if dozer_blade:
+		dozer_blade.position.y = 0.72 + lift
+		dozer_edge.position.y = 0.16 + lift
+	for arm in dozer_arms:
+		arm.position.y = 0.62 + lift * 0.55
+		arm.rotation.x = 0.1 - blade_lift * 0.35
+
+func _leave_track_marks() -> void:
+	# two dark tread prints where the tracks actually rolled; they stay
+	# on the ground (capped, oldest fade out of existence) so a drive
+	# across the village leaves a visible trail
+	var side := Vector3(cos(dozer_yaw), 0, -sin(dozer_yaw))
+	var mark_mesh := BoxMesh.new()
+	mark_mesh.size = Vector3.ONE
+	var fwd := Vector3(-sin(dozer_yaw), 0, -cos(dozer_yaw))
+	for sgn in [-1.0, 1.0]:
+		for bar in [-0.32, 0.0, 0.32]:
+			var pos: Vector3 = dozer.position + side * (sgn * 0.95) \
+				+ fwd * bar
+			pos.y = height_at(pos.x, pos.z) + 0.025
+			var mark := _part(self, mark_mesh, pos,
+				Color(0.34, 0.27, 0.19), Vector3(0.52, 0.04, 0.2))
+			mark.rotation.y = dozer_yaw
+			track_marks.append(mark)
+	while track_marks.size() > 480:
+		var old: Node = track_marks.pop_front()
+		if is_instance_valid(old):
+			old.queue_free()
+
+func _dozer_blade_hit() -> void:
+	# the blade itself breaks what it touches: wall and foundation
+	# blocks fracture into fragments, barrels chain-explode, sheep fly
+	var fwd := Vector3(-sin(dozer_yaw), 0, -cos(dozer_yaw))
+	var center := dozer.position + fwd * 3.0 + Vector3(0, 0.8, 0)
+	_explode_blocks(center, 1.8, 5)
+	# lowered blade also scrapes the ground itself: a shallow pass that
+	# lowers the heightfield a little and throws the scraped soil aside
+	# as real chunks (only above the waterline, so the seabed stays wet)
+	if center.y > SEA_Y + 0.3:
+		_dozer_scrape(center)
+
+func _dozer_scrape(center: Vector3) -> void:
+	var dig_r := 1.5
+	var cell := WORLD / GRID
+	var changed := false
+	var min_ix := clampi(int((center.x - dig_r) / cell + GRID / 2.0), 0, GRID)
+	var max_ix := clampi(int((center.x + dig_r) / cell + GRID / 2.0), 0, GRID)
+	var min_iz := clampi(int((center.z - dig_r) / cell + GRID / 2.0), 0, GRID)
+	var max_iz := clampi(int((center.z + dig_r) / cell + GRID / 2.0), 0, GRID)
+	for iz in range(min_iz, max_iz + 1):
+		for ix in range(min_ix, max_ix + 1):
+			var x := (float(ix) / GRID - 0.5) * WORLD
+			var z := (float(iz) / GRID - 0.5) * WORLD
+			var d := Vector2(x - center.x, z - center.z).length()
+			if d < dig_r:
+				var idx := iz * (GRID + 1) + ix
+				var floor_y := center.y - 1.1  # blade cannot dig a pit trap
+				if heights[idx] > floor_y:
+					heights[idx] = maxf(heights[idx] - 0.16 * (1.0 - d / dig_r),
+						floor_y)
+					changed = true
+	if changed:
+		_build_terrain()
+		destroyed += 2
+		var soil := RigidBody3D.new()
+		soil.position = Vector3(center.x, center.y - 0.2, center.z)
+		var scol := CollisionShape3D.new()
+		var sshape := BoxShape3D.new()
+		sshape.size = Vector3(1.6, 0.35, 1.6)
+		scol.shape = sshape
+		soil.add_child(scol)
+		var smesh := MeshInstance3D.new()
+		var sbox := BoxMesh.new()
+		sbox.size = sshape.size
+		smesh.mesh = sbox
+		var smat := _mat()
+		smat.albedo_color = Color(0.45, 0.36, 0.26)
+		smesh.material_override = smat
+		soil.add_child(smesh)
+		add_child(soil)
+		_fracture_block(soil, center + Vector3(0, -0.4, 0))
+		soil.queue_free()
+
+func _update_dozer(delta: float, throttle: float, steer: float) -> void:
+	# tracked vehicle: can turn in place, slower in reverse, body
+	# pitches/rolls with the ground under its tracks
+	# fuel: driving burns diesel (blade work burns more); an empty
+	# tank means the engine is dead - no throttle, no steering
+	if fuel <= 0.0:
+		throttle = 0.0
+		steer = 0.0
+		if not fuel_empty_warned:
+			fuel_empty_warned = true
+			_show_notice("燃料切れ！エンジンが止まった。給油所で携行缶（G・¥500）を買って運ぼう")
+	elif absf(throttle) > 0.01 or absf(steer) > 0.01:
+		var burn := 0.08 + absf(dozer_speed) * 0.045
+		if blade_down and dozer_speed > 1.2:
+			burn += 0.12  # pushing soil and walls costs extra
+		fuel = maxf(0.0, fuel - burn * delta)
+	# refuel: stopped beside a living pump, fuel flows and money drains
+	if absf(dozer_speed) < 0.6 and fuel < FUEL_MAX and _pump_alive() \
+			and Vector2(dozer.position.x, dozer.position.z).distance_to(PUMP_POS) < 6.0:
+		if money > 0:
+			var litres := minf(12.0 * delta, FUEL_MAX - fuel)
+			fuel += litres
+			fuel_cost_accum += litres * FUEL_PRICE
+			var charge := int(fuel_cost_accum)
+			if charge > 0:
+				charge = mini(charge, money)
+				money -= charge
+				fuel_cost_accum -= charge
+			if fuel >= FUEL_MAX - 0.01:
+				fuel_empty_warned = false
+				_show_notice("満タン！燃料100L")
+		elif fuel_empty_warned:
+			_show_notice("給油したいがお金がない…壊して稼ごう")
+	dozer_yaw += steer * delta * 0.85
+	blade_lift = move_toward(blade_lift, 0.0 if blade_down else 1.0,
+		delta * 1.6)
+	_apply_blade_lift()
+	var top := 6.0 if blade_down else 8.0  # raised blade = travel gear
+	var target := throttle * (top if throttle > 0.0 else 3.0)
+	dozer_speed = move_toward(dozer_speed, target, delta * 7.0)
+	var fwd := Vector3(-sin(dozer_yaw), 0, -cos(dozer_yaw))
+	dozer.position += fwd * dozer_speed * delta
+	dozer.position.x = clampf(dozer.position.x, -92.0, 92.0)
+	dozer.position.z = clampf(dozer.position.z, -92.0, 92.0)
+	var p := dozer.position
+	var h_front := height_at(p.x + fwd.x * 1.6, p.z + fwd.z * 1.6)
+	var h_back := height_at(p.x - fwd.x * 1.6, p.z - fwd.z * 1.6)
+	var side := Vector3(cos(dozer_yaw), 0, -sin(dozer_yaw))
+	var h_left := height_at(p.x - side.x * 1.0, p.z - side.z * 1.0)
+	var h_right := height_at(p.x + side.x * 1.0, p.z + side.z * 1.0)
+	dozer.position.y = maxf(height_at(p.x, p.z),
+		(h_front + h_back + h_left + h_right) / 4.0) + 0.05
+	dozer.rotation = Vector3(
+		clampf(atan2(h_back - h_front, 3.2), -0.45, 0.45), dozer_yaw,
+		clampf(atan2(h_left - h_right, 2.0), -0.4, 0.4))
+	# driver sits in the cab; camera just over the roof line
+	var seat := dozer.position - fwd * 5.2 + Vector3(0, 2.7, 0)  # chase view: whole vehicle and blade in frame
+	player.position = seat
+	player.velocity = Vector3.ZERO
+	track_mark_dist += absf(dozer_speed) * delta
+	if track_mark_dist > 0.95 and absf(dozer_speed) > 0.5:
+		track_mark_dist = 0.0
+		_leave_track_marks()
+	dozer_hit_cooldown = maxf(0.0, dozer_hit_cooldown - delta)
+	if blade_down and blade_lift < 0.3 and dozer_speed > 1.2 \
+			and dozer_hit_cooldown <= 0.0:
+		dozer_hit_cooldown = 0.3
+		_dozer_blade_hit()
+	# diesel exhaust: grey puffs from the stack while the engine works,
+	# rising, swelling and fading (capped, oldest removed)
+	exhaust_timer -= delta
+	if fuel > 0.0 and (absf(throttle) > 0.01 or absf(steer) > 0.01) \
+			and exhaust_timer <= 0.0:
+		exhaust_timer = 0.13
+		var puff := MeshInstance3D.new()
+		var sm := SphereMesh.new()
+		sm.radius = 0.16
+		sm.height = 0.32
+		sm.radial_segments = 8
+		sm.rings = 6
+		puff.mesh = sm
+		var pmat := _mat()
+		pmat.albedo_color = Color(0.35, 0.35, 0.37, 0.55)
+		pmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		puff.material_override = pmat
+		puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		puff.position = dozer.position + Vector3(0.5, 2.85, -0.55).rotated(
+			Vector3.UP, dozer_yaw)
+		add_child(puff)
+		exhaust_puffs.append({"node": puff, "t": 0.0})
+		while exhaust_puffs.size() > 40:
+			var old: Dictionary = exhaust_puffs.pop_front()
+			if is_instance_valid(old["node"]):
+				(old["node"] as Node).queue_free()
+	for i in range(exhaust_puffs.size() - 1, -1, -1):
+		var e: Dictionary = exhaust_puffs[i]
+		e["t"] = float(e["t"]) + delta
+		var node: MeshInstance3D = e["node"]
+		if not is_instance_valid(node) or float(e["t"]) > 1.4:
+			if is_instance_valid(node):
+				node.queue_free()
+			exhaust_puffs.remove_at(i)
+			continue
+		node.position.y += delta * 1.1
+		var grow := 1.0 + float(e["t"]) * 1.6
+		node.scale = Vector3.ONE * grow
+		var m := node.material_override as StandardMaterial3D
+		m.albedo_color.a = 0.55 * (1.0 - float(e["t"]) / 1.4)
 
 func _build_trees() -> void:
 	# Trees as MultiMesh batches: trunks in one draw, canopies as clusters
@@ -853,6 +1540,8 @@ func _build_trees() -> void:
 			continue
 		if Vector2(x, z).distance_to(SHAFT_POS) < 10.0:
 			continue
+		if Vector2(x, z).distance_to(PUMP_POS) < 8.0:
+			continue  # no trees growing through the gas station canopy
 		if river_info(Vector2(x, z))["dist"] < 3.4:
 			continue  # no trees standing in the river
 		var gy := height_at(x, z)
@@ -940,7 +1629,7 @@ func _static_box(pos: Vector3, size: Vector3, color: Color, emission := 0.0) -> 
 	add_child(body)
 	return body
 
-func _sign(text: String, pos: Vector3, rot_y: float) -> void:
+func _sign(text: String, pos: Vector3, rot_y: float, scale_f := 1.0) -> void:
 	# two labels back to back so the text reads correctly from both sides
 	for flip in [0.0, PI]:
 		var label := Label3D.new()
@@ -949,7 +1638,7 @@ func _sign(text: String, pos: Vector3, rot_y: float) -> void:
 		label.position = pos + facing * 0.04
 		label.rotation.y = rot_y + flip
 		label.font_size = 128
-		label.pixel_size = 0.0045
+		label.pixel_size = 0.0045 * scale_f
 		label.modulate = Color(1.0, 0.92, 0.75)
 		label.outline_size = 12
 		label.outline_modulate = Color(0.15, 0.1, 0.05)
@@ -1178,8 +1867,82 @@ func _build_underground() -> void:
 	_room(-8, 26, 28, 20, -7.0, dark_floor)          # x -22..6, z 16..36
 	_wall_x(6, 16, 36, -7.0, 23.5, 28.5)
 	_wall_x(-22, 16, 36, -7.0, 23.5, 28.5)
-	_wall_z(16, -22, 6, -7.0)
+	# north wall: a 6 m section is real diggable rock (not static wall).
+	# Spoon / child shovel cannot break it; an iron shovel (power 3) can,
+	# fracturing the rock blocks themselves and opening a hidden pocket.
+	_wall_z(16, -22, 6, -7.0, -14.0, -8.0)
 	_wall_z(36, -22, 6, -7.0)
+	for ix in 6:
+		for iy in 3:
+			var shade := 0.30 + 0.035 * float((ix + iy * 2) % 3)
+			var rock_block := _block(
+				Vector3(-13.5 + float(ix), UNDER_Y + 0.5 + float(iy), 16.0),
+				Vector3(0.98, 0.98, 1.0), Color(shade, shade * 0.96, shade * 1.08), 3.0)
+			rock_block.set_meta("hardness", 3)
+			rock_block.set_meta("value", 80)
+			rock_block.set_meta("frag_color", Color(0.42, 0.4, 0.44))
+			rock_block.set_meta("diggable_rock", true)
+			diggable_rock_count += 1
+	_sign("ひび割れた岩壁\n鉄のシャベルで掘れる",
+		Vector3(-11, UNDER_Y + 4.0, 16.8), 0.0, 0.42)
+	# hidden pocket behind the rock face: only reachable by digging through
+	_room(-11, 11.5, 10, 7, -11.0, dark_floor)       # x -16..-6, z 8..15
+	# second, harder face in the pocket's north wall: an iron shovel
+	# (power 3) cannot break it, a hammer (power 4) can
+	_wall_z(8, -16, -6, -11.0, -13.0, -9.0)
+	for ix in 4:
+		for iy in 3:
+			var shade2 := 0.24 + 0.03 * float((ix + iy) % 3)
+			var hard_block := _block(
+				Vector3(-12.5 + float(ix), UNDER_Y + 0.5 + float(iy), 8.0),
+				Vector3(0.98, 0.98, 1.0), Color(shade2, shade2, shade2 * 1.25), 3.5)
+			hard_block.set_meta("hardness", 4)
+			hard_block.set_meta("value", 150)
+			hard_block.set_meta("frag_color", Color(0.36, 0.36, 0.46))
+			hard_block.set_meta("diggable_rock", true)
+			diggable_rock_count += 1
+	_sign("硬い岩壁\nハンマーで掘れる",
+		Vector3(-11, UNDER_Y + 4.2, 8.8), 0.0, 0.42)
+	# underground waterway behind the hard face: water only in its
+	# channel, stepping stones across, richer ore on the far wall
+	_room(-11, 3.5, 10, 7, -11.0, dark_floor)        # x -16..-6, z 0..7
+	_wall_z(0, -16, -6, -11.0)
+	_wall_x(-16, 0, 8, -11.0)
+	_wall_x(-6, 0, 8, -11.0)
+	var channel := MeshInstance3D.new()
+	var cplane := PlaneMesh.new()
+	cplane.size = Vector2(3.2, 6.4)
+	channel.mesh = cplane
+	channel.position = Vector3(-11, UNDER_Y + 0.12, 3.6)
+	var cmat2 := _mat()
+	cmat2.albedo_color = Color(0.08, 0.35, 0.75, 0.82)
+	cmat2.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	cmat2.roughness = 0.12
+	cmat2.metallic = 0.3
+	cmat2.emission_enabled = true
+	cmat2.emission = Color(0.05, 0.2, 0.45)
+	cmat2.emission_energy_multiplier = 0.55
+	channel.material_override = cmat2
+	add_child(channel)
+	for i in 4:
+		var stone := _block(Vector3(-11.0 + (0.7 if i % 2 == 0 else -0.7),
+			UNDER_Y + 0.28, 5.6 - float(i) * 1.5),
+			Vector3(1.1, 0.5, 1.1), Color(0.62, 0.61, 0.64), 1.5)
+		stone.set_meta("value", 20)
+	_ore(Vector3(-14.5, UNDER_Y + 0.9, 1.0), "diamond")
+	_ore(Vector3(-11, UNDER_Y + 0.9, 0.9), "gold")
+	_ore(Vector3(-7.5, UNDER_Y + 0.9, 1.0), "diamond")
+	_torch_at(Vector3(-14.5, UNDER_Y, 3.0))
+	_torch_at(Vector3(-7.5, UNDER_Y, 5.5))
+	_torch_at(Vector3(-7, UNDER_Y, 1.5))
+	_sign("地下水路\n水は水路の中だけ", Vector3(-11, UNDER_Y + 3.8, 1.2), 0.0, 0.42)
+	_wall_x(-16, 8, 16, -11.0)
+	_wall_x(-6, 8, 16, -11.0)
+	_ore(Vector3(-14.5, UNDER_Y + 0.9, 9.2), "gold")
+	_ore(Vector3(-11, UNDER_Y + 0.9, 9.0), "diamond")
+	_ore(Vector3(-7.5, UNDER_Y + 0.9, 9.2), "gold")
+	_torch_at(Vector3(-15, UNDER_Y, 10))
+	_sign("掘り当てた隠し洞窟", Vector3(-11, UNDER_Y + 3.6, 9.4), 0.0, 0.42)
 	# stalactites / stalagmites / crystals
 	for i in 26:
 		var x := rng.randf_range(-21, 5)
@@ -1279,7 +2042,46 @@ func _build_underground() -> void:
 	# --- hall of the underground empire ---
 	_room(-39, 26, 26, 22, -4.0, Color(0.34, 0.3, 0.36))  # x -52..-26, z 15..37
 	_wall_x(-26, 15, 37, -4.0, 23.5, 28.5)
-	_wall_x(-52, 15, 37, -4.0)
+	# west wall behind the throne: a 5 m section is bedrock-hard rock
+	# (hardness 6). A hammer cannot break it; dynamite (power 6) can,
+	# fracturing the rock itself and opening the imperial treasury.
+	_wall_x(-52, 15, 37, -4.0, 23.5, 28.5)
+	for iz in 5:
+		for iy in 3:
+			var shade3 := 0.2 + 0.025 * float((iz + iy * 2) % 3)
+			var vault_block := _block(
+				Vector3(-52.0, UNDER_Y + 0.5 + float(iy), 24.0 + float(iz)),
+				Vector3(1.0, 0.98, 0.98), Color(shade3, shade3 * 0.92, shade3 * 1.3), 4.0)
+			vault_block.set_meta("hardness", 6)
+			vault_block.set_meta("value", 300)
+			vault_block.set_meta("frag_color", Color(0.34, 0.32, 0.48))
+			vault_block.set_meta("diggable_rock", true)
+			diggable_rock_count += 1
+	_sign("玉座の裏の岩盤\nダイナマイトで掘れる",
+		Vector3(-49.8, UNDER_Y + 4.6, 21.8), PI / 2.0, 0.42)
+	# imperial treasury behind the bedrock face
+	_room(-57, 26, 8, 10, -11.0, Color(0.36, 0.32, 0.3))  # x -61..-53, z 21..31
+	_wall_x(-61, 21, 31, -11.0)
+	_wall_z(21, -61, -52, -11.0)
+	_wall_z(31, -61, -52, -11.0)
+	for p in [Vector2(-59.5, 23), Vector2(-59.5, 29)]:
+		var vchest := _block(Vector3(p.x, UNDER_Y + 0.45, p.y), Vector3(1.5, 0.9, 1.0),
+			Color(0.5, 0.32, 0.16), 2.0)
+		vchest.set_meta("value", 12000)
+		vchest.set_meta("frag_color", Color(0.98, 0.82, 0.3))
+		var vlid := _block(Vector3(p.x, UNDER_Y + 1.1, p.y), Vector3(1.55, 0.4, 1.05),
+			Color(0.95, 0.78, 0.25), 1.2)
+		vlid.set_meta("value", 4000)
+		chest_count += 1
+	_ore(Vector3(-58.5, UNDER_Y + 0.9, 26), "diamond")
+	_ore(Vector3(-57.5, UNDER_Y + 0.9, 24.5), "gold")
+	_ore(Vector3(-57.5, UNDER_Y + 0.9, 27.5), "gold")
+	_ore(Vector3(-59.8, UNDER_Y + 0.9, 26), "diamond")
+	_torch_at(Vector3(-59, UNDER_Y, 22.2))
+	_torch_at(Vector3(-59, UNDER_Y, 29.8))
+	_torch_at(Vector3(-55.5, UNDER_Y, 22.5))
+	_torch_at(Vector3(-55.5, UNDER_Y, 29.5))
+	_sign("帝国の宝物庫", Vector3(-60.4, UNDER_Y + 3.6, 26), PI / 2.0, 0.32)
 	_wall_z(15, -52, -26, -4.0)
 	_wall_z(37, -52, -26, -4.0)
 	_sign("地下の大帝国", Vector3(-26.8, UNDER_Y + 5.2, 26), -PI / 2.0)
@@ -1342,6 +2144,7 @@ func _update_darkness(delta: float) -> void:
 	world_env.ambient_light_color = Color(0.35, 0.45, 0.7).lerp(
 		Color(0.75, 0.85, 0.95), f)
 	world_env.background_color = _sky_color(day_hour).lerp(
+		Color(0.45, 0.5, 0.58), rain_level * 0.6).lerp(
 		Color(0.02, 0.02, 0.04), darkness)
 	world_env.fog_light_color = Color(0.75, 0.85, 0.95).lerp(Color(0.05, 0.05, 0.08), darkness)
 	world_env.fog_density = lerpf(0.0035, 0.012, darkness)
@@ -1727,6 +2530,8 @@ func _part(parent: Node3D, mesh: Mesh, pos: Vector3, color: Color,
 		var mat := _mat()
 		mat.albedo_color = color
 		mat.roughness = 0.95
+		if color.a < 1.0:
+			mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		_part_mats[color] = mat
 	mi.material_override = _part_mats[color]
 	parent.add_child(mi)
@@ -1921,9 +2726,9 @@ func _build_hud() -> void:
 	help.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	help.offset_left = 16
 	help.offset_right = -16
-	help.offset_top = 132
+	help.offset_top = 172
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	help.text = "WASD移動 / マウス視点 / クリックで壊す / Eで装備アップグレード\nR:松明を置く T:松明10本¥100 H:ヘッドランプ¥15,000（中盤）\n地下世界は南東の竪穴から。西の川・滝・ダム（壊すと決壊）。スマホ: 左ドラッグ移動・右ドラッグ視点・右タップで真ん中を壊す"
+	help.text = "WASD移動 / マウス視点 / クリックで壊す / Eで装備アップグレード\nR:松明を置く T:松明10本¥100 H:ヘッドランプ¥15,000（中盤） F:ブルドーザー¥30,000（村に駐車） Q:ブレード上げ下げ\n地下世界は南東の竪穴から。大洞窟北の岩壁は鉄シャベル、その奥の硬い岩壁はハンマー、玉座裏の岩盤はダイナマイトで掘れる。西の川・滝・ダム（壊すと決壊）。時々雨が降り、火が消えて川が増水する。スマホ: 左ドラッグ移動・右ドラッグ視点・右タップで真ん中を壊す"
 	help.add_theme_font_size_override("font_size", 17)
 	help.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
 	help.add_theme_constant_override("shadow_offset_x", 1)
@@ -1952,7 +2757,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.03 起動中…"
+	debug_label.text = "DEBUG v0.041 起動中…"
 	layer.add_child(debug_label)
 	# crosshair: attacks hit the centre of the screen
 	var cross := Label.new()
@@ -1983,6 +2788,32 @@ func _build_hud() -> void:
 	torch_btn.pressed.connect(func() -> void: place_torch())
 	if jp_font: torch_btn.add_theme_font_override("font", jp_font)
 	layer.add_child(torch_btn)
+	var ride_btn := Button.new()
+	ride_btn.text = "乗る/降りる"
+	ride_btn.custom_minimum_size = Vector2(130, 64)
+	ride_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	ride_btn.position = Vector2(-170, -370)
+	ride_btn.pressed.connect(func() -> void: _toggle_dozer())
+	if jp_font: ride_btn.add_theme_font_override("font", jp_font)
+	layer.add_child(ride_btn)
+	blade_btn = Button.new()
+	blade_btn.text = "ブレード↑↓"
+	blade_btn.custom_minimum_size = Vector2(130, 64)
+	blade_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	blade_btn.position = Vector2(-170, -450)
+	blade_btn.pressed.connect(func() -> void: _toggle_blade())
+	if jp_font: blade_btn.add_theme_font_override("font", jp_font)
+	blade_btn.visible = false
+	layer.add_child(blade_btn)
+	can_btn = Button.new()
+	can_btn.text = "携行缶"
+	can_btn.custom_minimum_size = Vector2(130, 64)
+	can_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	can_btn.position = Vector2(-170, -530)
+	can_btn.pressed.connect(func() -> void: _use_jerrycan())
+	if jp_font: can_btn.add_theme_font_override("font", jp_font)
+	can_btn.visible = false
+	layer.add_child(can_btn)
 
 func _update_hud() -> void:
 	var tool: Dictionary = TOOLS[tool_level]
@@ -1996,6 +2827,27 @@ func _update_hud() -> void:
 	hud_label.text = "¥%d　壊した数 %d　HP %d　%s\n%s%s\n松明 %d本　%s　%s" % [
 		money, destroyed, int(hp), _clock_text(), tool["name"], next_text,
 		torches, place, lamp]
+	if blade_btn:
+		blade_btn.visible = riding_dozer
+	if can_btn and player:
+		can_btn.visible = carrying_can or (not riding_dozer and \
+			(Vector2(player.position.x, player.position.z).distance_to(PUMP_POS) < 7.0 \
+			or (dozer != null and player.position.distance_to(dozer.position) < 5.5)))
+	if carrying_can:
+		hud_label.text += "\n携行缶20L所持：ブルドーザーのそばでGで注ぐ" 
+	if riding_dozer:
+		var fuel_warn := ""
+		if fuel <= 0.0:
+			fuel_warn = " 燃料切れ！"
+		elif fuel < 20.0:
+			fuel_warn = " 燃料わずか！給油所へ"
+		hud_label.text += "\nブルドーザー運転中 %.1fm/s ブレード%s（Q） 燃料%dL%s" % [dozer_speed, "下" if blade_down else "上", int(fuel), fuel_warn]
+	if notice_timer > 0.0 and notice != "":
+		hud_label.text += "\n" + notice
+	if help_label:
+		# help sits below however many HUD lines are showing (driving and
+		# notice lines used to overlap it)
+		help_label.offset_top = 24.0 + (hud_label.text.count("\n") + 1) * 37.0
 
 # ---------- destruction ----------
 func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3) -> void:
@@ -2096,6 +2948,8 @@ func _fracture_block(body: RigidBody3D, center: Vector3) -> void:
 
 
 func smash() -> void:
+	if riding_dozer:
+		return
 	if smash_cooldown > 0.0:
 		return
 	smash_cooldown = 0.28
@@ -2178,6 +3032,7 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
 	shape_query.transform = Transform3D(Basis.IDENTITY, center)
 	var results := space.intersect_shape(shape_query, 64)
 	var barrels: Array = []
+	var ignitions: Array = []  # [pos, big] fuel sources broken (v0.040)
 	for r in results:
 		var body: Object = r["collider"]
 		if body is RigidBody3D and body.has_meta("destructible") and power >= int(body.get_meta("hardness", 2)):
@@ -2187,6 +3042,10 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
 					_trigger_surge()
 			if body.has_meta("barrel"):
 				barrels.append(body.global_position)
+			if body.has_meta("pump"):
+				ignitions.append([body.global_position, true])
+			elif body.has_meta("jerrycan"):
+				ignitions.append([body.global_position, false])
 			money += int(body.get_meta("value", 45))
 			destroyed += 1
 			_fracture_block(body, center)
@@ -2212,9 +3071,14 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
 			m["vel"] = (node.position - center).normalized() * 9.0 + Vector3.UP * 8.0
 			money += 120
 	_update_hud()
+	for ig in ignitions:
+		_ignite(ig[0], 9.0 if ig[1] else 5.0, ig[1])
+		if ig[1]:
+			_show_notice("ポンプが燃えた！近くの缶やポンプに延焼する、離れろ！")
 	for bp in barrels:
 		await get_tree().create_timer(0.18).timeout
 		_explode(bp, 5.0)
+		_ignite(bp, 7.0, true)  # burning fuel remains (v0.040)
 
 # ---------- input & movement ----------
 func _unhandled_input(event: InputEvent) -> void:
@@ -2236,6 +3100,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			money -= 100
 			torches += 10
 			_update_hud()
+	if event is InputEventKey and event.pressed and event.keycode == KEY_F:
+		_toggle_dozer()
+	if event is InputEventKey and event.pressed and event.keycode == KEY_G:
+		_use_jerrycan()
+	if event is InputEventKey and event.pressed and event.keycode == KEY_Q:
+		_toggle_blade()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_H:
 		_toggle_headlamp()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
@@ -2275,6 +3145,70 @@ func _upgrade() -> void:
 		tool_level += 1
 		_update_hud()
 
+
+func _walk(delta: float, input_dir: Vector2) -> void:
+	var basis_yaw := Basis(Vector3.UP, yaw)
+	var wish := (basis_yaw * Vector3(input_dir.x, 0, input_dir.y))
+	var speed := 11.0 if Input.is_key_pressed(KEY_SHIFT) else 7.0
+	player.velocity.x = wish.x * speed
+	player.velocity.z = wish.z * speed
+	# river current: inside the channel the water carries you downstream
+	# and buoys you up; a dam-break flood carries you much harder
+	var pri := river_info(Vector2(player.position.x, player.position.z))
+	if pri["dist"] < 2.1 and player.position.y < pri["water_y"] + 0.35 \
+			and player.position.y > pri["water_y"] - 2.2:
+		var cdir: Vector2 = pri["dir"]
+		var strength := 2.6 + (6.5 if surge_time > 0.0 else 0.0)
+		player.velocity.x += cdir.x * strength
+		player.velocity.z += cdir.y * strength
+		var float_y: float = pri["water_y"] - 0.55
+		if player.position.y < float_y:
+			player.velocity.y = maxf(player.velocity.y,
+				(float_y - player.position.y) * 3.5)
+	if not player.is_on_floor():
+		player.velocity.y -= 24.0 * delta
+	elif Input.is_key_pressed(KEY_SPACE):
+		player.velocity.y = 8.5
+	player.rotation.y = yaw
+	camera.rotation.x = pitch
+	player.move_and_slide()
+	# safety net: never fall through the world (slow devices can tunnel
+	# through the heightmap between physics frames)
+	var ground_h := height_at(player.position.x, player.position.z)
+	if player.position.y > -2.0 and player.position.y < ground_h - 2.5:
+		debug_errors.append("地面すり抜けを復帰 y=%.1f ground=%.1f" %
+			[player.position.y, ground_h])
+		player.position.y = ground_h + 1.2
+		player.velocity.y = 0.0
+	if player.position.y < UNDER_Y - 6.0:
+		debug_errors.append("地下落下を復帰 y=%.1f" % player.position.y)
+		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
+		player.velocity = Vector3.ZERO
+
+
+func _update_river_world(delta: float) -> void:
+	_update_foam(delta)
+	if surge_time > 0.0:
+		surge_time -= delta
+		surge_s += delta * 11.0
+		var wrp := river_point_at(minf(surge_s, river_length()))
+		var wpos: Vector3 = wrp["pos"]
+		var wdir: Vector2 = wrp["dir"]
+		surge_wave.position = wpos + Vector3(0, 0.55, 0)
+		surge_wave.rotation.y = atan2(wdir.x, wdir.y)
+		if surge_time <= 0.0:
+			surge_wave.visible = false
+	# fragments in the river get carried downstream by the same current
+	for fb in fragments:
+		if not is_instance_valid(fb):
+			continue
+		var fri := river_info(Vector2(fb.position.x, fb.position.z))
+		if fri["dist"] < 2.1 and fb.position.y < fri["water_y"] + 0.2 \
+				and fb.position.y > fri["water_y"] - 1.6:
+			var fdir: Vector2 = fri["dir"]
+			var fstr := 14.0 + (40.0 if surge_time > 0.0 else 0.0)
+			fb.apply_central_force(Vector3(fdir.x, 2.2, fdir.y) * fstr * fb.mass)
+
 func _physics_process(delta: float) -> void:
 	if cloud_root:
 		for c in cloud_root.get_children():
@@ -2302,6 +3236,8 @@ func _physics_process(delta: float) -> void:
 			sin(ph + 0.1 * signf(float(f["speed"]))) * r)
 		node.look_at(Vector3(ahead.x, node.position.y, ahead.z), Vector3.UP)
 		node.rotate_object_local(Vector3.UP, PI)
+	if notice_timer > 0.0:
+		notice_timer -= delta
 	var input_dir := Vector2.ZERO
 	if Input.is_key_pressed(KEY_W): input_dir.y -= 1
 	if Input.is_key_pressed(KEY_S): input_dir.y += 1
@@ -2309,71 +3245,22 @@ func _physics_process(delta: float) -> void:
 	if Input.is_key_pressed(KEY_D): input_dir.x += 1
 	input_dir += touch_move
 	input_dir = input_dir.limit_length(1.0)
-	var basis_yaw := Basis(Vector3.UP, yaw)
-	var wish := (basis_yaw * Vector3(input_dir.x, 0, input_dir.y))
-	var speed := 11.0 if Input.is_key_pressed(KEY_SHIFT) else 7.0
-	player.velocity.x = wish.x * speed
-	player.velocity.z = wish.z * speed
-	# river current: inside the channel the water carries you downstream
-	# and buoys you up; a dam-break flood carries you much harder
-	var pri := river_info(Vector2(player.position.x, player.position.z))
-	if pri["dist"] < 2.1 and player.position.y < pri["water_y"] + 0.35 \
-			and player.position.y > pri["water_y"] - 2.2:
-		var cdir: Vector2 = pri["dir"]
-		var strength := 2.6 + (6.5 if surge_time > 0.0 else 0.0)
-		player.velocity.x += cdir.x * strength
-		player.velocity.z += cdir.y * strength
-		var float_y: float = pri["water_y"] - 0.55
-		if player.position.y < float_y:
-			player.velocity.y = maxf(player.velocity.y,
-				(float_y - player.position.y) * 3.5)
-	_update_foam(delta)
-	if surge_time > 0.0:
-		surge_time -= delta
-		surge_s += delta * 11.0
-		var wrp := river_point_at(minf(surge_s, river_length()))
-		var wpos: Vector3 = wrp["pos"]
-		var wdir: Vector2 = wrp["dir"]
-		surge_wave.position = wpos + Vector3(0, 0.55, 0)
-		surge_wave.rotation.y = atan2(wdir.x, wdir.y)
-		if surge_time <= 0.0:
-			surge_wave.visible = false
-	# fragments in the river get carried downstream by the same current
-	for fb in fragments:
-		if not is_instance_valid(fb):
-			continue
-		var fri := river_info(Vector2(fb.position.x, fb.position.z))
-		if fri["dist"] < 2.1 and fb.position.y < fri["water_y"] + 0.2 \
-				and fb.position.y > fri["water_y"] - 1.6:
-			var fdir: Vector2 = fri["dir"]
-			var fstr := 14.0 + (40.0 if surge_time > 0.0 else 0.0)
-			fb.apply_central_force(Vector3(fdir.x, 2.2, fdir.y) * fstr * fb.mass)
-	if not player.is_on_floor():
-		player.velocity.y -= 24.0 * delta
-	elif Input.is_key_pressed(KEY_SPACE):
-		player.velocity.y = 8.5
-	player.rotation.y = yaw
-	camera.rotation.x = pitch
-	player.move_and_slide()
-	# safety net: never fall through the world (slow devices can tunnel
-	# through the heightmap between physics frames)
-	var ground_h := height_at(player.position.x, player.position.z)
-	if player.position.y > -2.0 and player.position.y < ground_h - 2.5:
-		debug_errors.append("地面すり抜けを復帰 y=%.1f ground=%.1f" %
-			[player.position.y, ground_h])
-		player.position.y = ground_h + 1.2
-		player.velocity.y = 0.0
-	if player.position.y < UNDER_Y - 6.0:
-		debug_errors.append("地下落下を復帰 y=%.1f" % player.position.y)
-		player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
-		player.velocity = Vector3.ZERO
+	_update_weather(delta)
+	_update_river_world(delta)
+	_update_fires(delta)
+	if riding_dozer:
+		_update_dozer(delta, -input_dir.y, -input_dir.x)
+		player.rotation.y = yaw
+		camera.rotation.x = pitch
+	else:
+		_walk(delta, input_dir)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.03 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.041 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
 			player.position.x,
-			player.position.y, player.position.z, ground_h,
+			player.position.y, player.position.z, height_at(player.position.x, player.position.z),
 			"はい" if player.is_on_floor() else "いいえ", mobs.size(), fish.size(),
 			yaw, pitch, camera.global_position.x, camera.global_position.y,
 			camera.global_position.z, -camera.global_transform.basis.z.x,
@@ -2481,7 +3368,7 @@ func _run_selftest() -> void:
 			if c is MultiMeshInstance3D:
 				wool_batches += 1
 	check.call("sheep wool batched (%d)" % wool_batches, wool_batches >= 80)
-	check.call("treasure chests placed (%d)" % chest_count, chest_count == 4)
+	check.call("treasure chests placed (%d)" % chest_count, chest_count == 6)
 	check.call("trees planted (%d)" % tree_count, tree_count >= 40)
 	check.call("terrain indexed smooth (%d verts)" % terrain_vertex_count, terrain_vertex_count == (GRID + 1) * (GRID + 1))
 	check.call("pre-placed torches lit (%d)" % placed_torches.size(), placed_torches.size() >= 10)
@@ -2553,6 +3440,166 @@ func _run_selftest() -> void:
 	check.call("spoon viewmodel compact with hollow bowl",
 		tool_view != null and tool_view.scale.x < 0.7
 		and tool_view.get_child_count() >= 3)
+	check.call("diggable rock face placed (%d)" % diggable_rock_count,
+		diggable_rock_count == 45)
+	var rock_destroyed_before := destroyed
+	_explode(Vector3(-11, UNDER_Y + 1.5, 16.0), 0.55, 1)  # spoon
+	await get_tree().physics_frame
+	check.call("spoon cannot break underground rock",
+		destroyed == rock_destroyed_before)
+	var rock_money_before := money
+	_explode(Vector3(-11, UNDER_Y + 1.5, 16.0), 1.6, 3)  # iron shovel
+	await get_tree().physics_frame
+	check.call("iron shovel digs through rock face",
+		destroyed > rock_destroyed_before and money > rock_money_before)
+	var hard_before := destroyed
+	_explode(Vector3(-12.5, UNDER_Y + 1.5, 8.0), 1.0, 3)  # iron shovel
+	await get_tree().physics_frame
+	check.call("iron shovel cannot break hard rock face",
+		destroyed == hard_before)
+	var hard_money_before := money
+	_explode(Vector3(-12.5, UNDER_Y + 1.5, 8.0), 1.0, 4)  # hammer
+	await get_tree().physics_frame
+	check.call("hammer digs through hard rock face",
+		destroyed > hard_before and money > hard_money_before)
+	var vault_before := destroyed
+	_explode(Vector3(-52.3, UNDER_Y + 1.5, 24.0), 0.7, 4)  # hammer
+	await get_tree().physics_frame
+	check.call("hammer cannot break treasury bedrock (%d->%d)" % [vault_before, destroyed],
+		destroyed == vault_before)
+	var vault_money_before := money
+	_explode(Vector3(-52.3, UNDER_Y + 1.5, 24.0), 0.7, 6)  # dynamite
+	await get_tree().physics_frame
+	check.call("dynamite digs through treasury bedrock",
+		destroyed > vault_before and money > vault_money_before)
+	# bulldozer: too expensive at first, then bought and ridden with F logic
+	player.position = dozer.position + Vector3(2.0, 0.5, 2.0)
+	money = DOZER_COST - 1
+	_toggle_dozer()
+	check.call("bulldozer not bought when short of money",
+		not dozer_owned and not riding_dozer and money == DOZER_COST - 1)
+	money = DOZER_COST + 10000
+	_toggle_dozer()
+	check.call("bulldozer bought and ridden",
+		dozer_owned and riding_dozer and money == 10000)
+	var dozer_before := dozer.position
+	_update_dozer(0.5, 1.0, 0.0)
+	_update_dozer(0.5, 1.0, 0.0)
+	check.call("bulldozer drives forward (%.1fm)" %
+		dozer.position.distance_to(dozer_before),
+		dozer.position.distance_to(dozer_before) > 1.0)
+	# blade against a house wall breaks the actual wall blocks
+	dozer_yaw = 0.0
+	dozer.position = Vector3(-8.0, height_at(-8.0, -2.6) + 0.05, -2.6)
+	var blade_before := destroyed
+	_dozer_blade_hit()
+	await get_tree().physics_frame
+	check.call("bulldozer blade breaks house wall", destroyed > blade_before)
+	# blade raise: no breaking while up, faster travel, tread prints left
+	_toggle_blade()
+	for i in 10:
+		_update_dozer(0.1, 0.0, 0.0)
+	check.call("blade raises (lift %.2f)" % blade_lift,
+		not blade_down and blade_lift > 0.9 and dozer_blade.position.y > 1.4)
+	var raised_before := destroyed
+	dozer_speed = 5.0
+	_update_dozer(0.05, 1.0, 0.0)
+	check.call("raised blade breaks nothing", destroyed == raised_before)
+	check.call("track marks left (%d)" % track_marks.size(),
+		track_marks.size() >= 2)
+	_toggle_blade()
+	for i in 10:
+		_update_dozer(0.1, 0.0, 0.0)
+	check.call("blade lowers again", blade_down and blade_lift < 0.1)
+	# fuel: driving burns it and puffs exhaust, empty tank kills engine
+	fuel = 50.0
+	_update_dozer(0.5, 1.0, 0.0)
+	check.call("driving burns fuel (%.2fL)" % fuel, fuel < 50.0)
+	check.call("exhaust puffs while driving (%d)" % exhaust_puffs.size(),
+		exhaust_puffs.size() >= 1)
+	fuel = 0.0
+	dozer_speed = 0.0
+	var dead_before := dozer.position
+	for i in 4:
+		_update_dozer(0.5, 1.0, 0.0)
+	check.call("empty tank: engine dead, no drive",
+		dozer.position.distance_to(dead_before) < 0.2)
+	# refuel beside the pump: fuel up, money down; no money, no fuel
+	dozer.position = Vector3(PUMP_POS.x - 3.0,
+		height_at(PUMP_POS.x - 3.0, PUMP_POS.y) + 0.05, PUMP_POS.y)
+	dozer_speed = 0.0
+	fuel = 10.0
+	money = 10000
+	_update_dozer(1.0, 0.0, 0.0)
+	check.call("refuel at pump fills and charges (%.0fL ¥%d)" % [fuel, money],
+		fuel > 20.0 and money < 10000)
+	fuel = 10.0
+	money = 0
+	_update_dozer(1.0, 0.0, 0.0)
+	check.call("no money, no refuel", fuel == 10.0)
+	_toggle_dozer()
+	check.call("bulldozer dismounts", not riding_dozer)
+	# jerrycan: buy at the station, carry, pour into an empty tank
+	player.position = Vector3(PUMP_POS.x + 3.0,
+		height_at(PUMP_POS.x + 3.0, PUMP_POS.y + 2.0) + 0.4, PUMP_POS.y + 2.0)
+	money = 1000
+	_use_jerrycan()
+	check.call("jerrycan bought at station", carrying_can and money == 500)
+	fuel = 0.0
+	player.position = dozer.position + Vector3(2.0, 0.5, 0.0)
+	_use_jerrycan()
+	check.call("jerrycan pours 20L into dozer", not carrying_can and fuel == 20.0)
+	money = 100
+	player.position = Vector3(PUMP_POS.x, height_at(PUMP_POS.x, PUMP_POS.y) + 0.4, PUMP_POS.y)
+	_use_jerrycan()
+	check.call("jerrycan not bought when short of money",
+		not carrying_can and money == 100)
+	# pump fire: breaking a pump ignites it, and the fire spreads to
+	# the jerrycans / other pump, which blow in turn
+	var fires_before := fires_started
+	var pump0: RigidBody3D = fuel_pumps[0]
+	_explode(pump0.global_position, 1.2, 2)
+	await get_tree().physics_frame
+	check.call("broken pump catches fire", fires_started > fires_before and fires.size() >= 1)
+	for i in 6:
+		_update_fires(0.6)
+		await get_tree().physics_frame
+	check.call("fire spreads to cans or other pump (%d ignitions)" % fires_started,
+		fires_started >= fires_before + 2)
+	# fire spreads to wooden house walls and burns them through (v0.040)
+	var wood_before := wood_burned
+	_ignite(Vector3(-4.0, height_at(-4.0, 7.5) + 1.2, 7.5), 9.0, true)
+	for i in 14:
+		_update_fires(0.6)
+		await get_tree().physics_frame
+	check.call("fire spreads to wooden walls (%d burning)" % burning.size(),
+		burning.size() > 0 or wood_burned > wood_before)
+	for i in 10:
+		_update_fires(0.6)
+		await get_tree().physics_frame
+	check.call("burning wood crumbles (%d burned)" % wood_burned,
+		wood_burned > wood_before)
+	# water puts fire out: no ignition in the sea
+	var fires_before_sea := fires_started
+	_ignite(Vector3(0.0, 0.4, 88.0), 9.0, true)
+	check.call("no fire starts in the sea", fires_started == fires_before_sea)
+	# rain (v0.041): soaked wood won't catch, surface fire dies fast,
+	# river swells in its channel; underground fire is unaffected
+	_set_rain(true)
+	rain_level = 1.0
+	_update_weather(0.01)
+	check.call("rain swells river in channel", river_mi.position.y > 0.3)
+	var rain_fires_before := fires_started
+	_ignite(Vector3(-4.0, height_at(-4.0, 7.5) + 1.2, 7.5), 9.0, true)
+	for i in 8:
+		_update_fires(0.6)
+		await get_tree().physics_frame
+	check.call("rain kills surface fire fast (%d left)" % fires.size(),
+		fires.size() == 0)
+	_set_rain(false)
+	rain_level = 0.0
+	_update_weather(0.01)
+	check.call("river back to normal after rain", river_mi.position.y < 0.05)
 	_trigger_surge()
 	check.call("dam break triggers flood", surge_time > 0.0 and surge_wave.visible)
 	surge_time = 0.0
@@ -2580,6 +3627,14 @@ func _take_shot(place: String) -> void:
 			player.position = Vector3(SHAFT_POS.x + 11.0, 6.5, SHAFT_POS.y)
 			yaw = PI / 2.0
 			pitch = -0.28
+		"waterway":
+			player.position = Vector3(-11.0, UNDER_Y + 0.2, 6.6)
+			yaw = 0.0
+			pitch = -0.08
+		"rockface":
+			player.position = Vector3(-11.0, UNDER_Y + 0.2, 22.5)
+			yaw = 0.0
+			pitch = -0.04
 		"cavern":
 			player.position = Vector3(4.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
@@ -2600,6 +3655,77 @@ func _take_shot(place: String) -> void:
 			player.position = Vector3(-28.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
 			pitch = 0.02
+		"dozer":
+			player.position = Vector3(1.5, height_at(1.5, 25.0) + 0.2, 25.0)
+			yaw = atan2(-(7.5 - player.position.x), -(19.0 - player.position.z))
+			pitch = -0.1
+		"dozerride":
+			dozer_owned = true
+			riding_dozer = true
+			if tool_view:
+				tool_view.visible = false
+			dozer_yaw = 0.45
+			dozer.rotation.y = dozer_yaw
+			_update_dozer(0.0, 0.0, 0.0)
+			yaw = dozer_yaw
+			pitch = -0.3
+		"dozertrail":
+			# drive a short stretch with the blade down, then look back at
+			# the tread prints and the scraped trench from the side
+			dozer_owned = true
+			riding_dozer = true
+			if tool_view:
+				tool_view.visible = false
+			dozer_yaw = PI / 2.0
+			dozer.position = Vector3(13.0, height_at(13.0, 30.0) + 0.05, 30.0)
+			for i in 34:
+				_update_dozer(0.1, 1.0, 0.0)
+			riding_dozer = false
+			player.position = Vector3(10.0, height_at(10.0, 38.0) + 1.8, 38.0)
+			yaw = atan2(-(2.0 - player.position.x), -(30.0 - player.position.z))
+			pitch = -0.2
+		"gas":
+			dozer_owned = true
+			dozer_yaw = PI / 2.0
+			dozer.position = Vector3(PUMP_POS.x - 0.5,
+				height_at(PUMP_POS.x, PUMP_POS.y + 4.6) + 0.2, PUMP_POS.y + 4.6)
+			dozer.rotation.y = dozer_yaw
+			fuel = 62.0
+			player.position = Vector3(PUMP_POS.x - 12.0,
+				height_at(PUMP_POS.x - 12.0, PUMP_POS.y + 12.0) + 2.4,
+				PUMP_POS.y + 12.0)
+			yaw = atan2(-(PUMP_POS.x - player.position.x),
+				-(PUMP_POS.y - player.position.z))
+			pitch = -0.08
+		"gasfire":
+			# break one pump: it must be burning in the shot, cans nearby
+			var pp0: RigidBody3D = fuel_pumps[0]
+			_explode(pp0.global_position, 1.2, 2)
+			player.position = Vector3(PUMP_POS.x - 6.0,
+				height_at(PUMP_POS.x - 6.0, PUMP_POS.y + 10.0) + 3.2,
+				PUMP_POS.y + 10.0)
+			yaw = atan2(-(PUMP_POS.x - player.position.x),
+				-(PUMP_POS.y - player.position.z))
+			pitch = -0.1
+		"housefire":
+			# barrel by the house blown: fire must be eating the wall
+			_ignite(Vector3(-4.0, height_at(-4.0, 7.5) + 1.2, 7.5), 30.0, true)
+			for i in 16:
+				_update_fires(0.6)
+			player.position = Vector3(-12.0, height_at(-12.0, -1.0) + 2.6, -1.0)
+			yaw = atan2(-(-4.0 - player.position.x), -(10.0 - player.position.z))
+			pitch = -0.08
+		"rain":
+			_set_rain(true)
+			rain_level = 1.0
+			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+			yaw = 0.0
+			pitch = -0.12
+			_update_weather(0.05)
+		"vault":
+			player.position = Vector3(-54.0, UNDER_Y + 0.2, 26)
+			yaw = PI / 2.0
+			pitch = -0.06
 	player.velocity = Vector3.ZERO
 	set_physics_process(false)  # hold the camera still for the shot
 	player.rotation.y = yaw
@@ -2609,7 +3735,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v0.03 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.041 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
