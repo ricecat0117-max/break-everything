@@ -95,6 +95,15 @@ var fires: Array = []             # {root, light, flames, t, life, spread} (v0.0
 var fires_started := 0            # total ignitions, for selftest
 var burning: Array = []           # {body, t} wooden blocks on fire (v0.040)
 var wood_burned := 0              # wooden blocks burned through, selftest
+var tree_records: Array = []      # {pos, r, parts, state} per tree (v0.042)
+var tree_mms: Array = []          # trunk/canopy/conifer MultiMeshes
+var burning_trees: Array = []     # {rec, t} trees on fire (v0.042)
+var trees_burned := 0             # trees burned to stumps, selftest
+var regrowing_trees: Array = []   # {rec, t} stumps sprouting back (v0.044)
+var villagers: Array = []         # village builders who rebuild houses (v0.045)
+var rebuild_queue: Array = []     # {pos,size,color,hardness,wood,wait} broken house parts
+var blocks_rebuilt := 0           # house parts villagers put back, selftest
+var trees_regrown := 0            # trees fully regrown, selftest
 var raining := false               # weather (v0.041): rain douses fire, swells river
 var rain_level := 0.0              # 0..1 smoothed rain strength
 var weather_timer := 70.0          # first shower a bit into the session
@@ -102,7 +111,47 @@ var rain_mm: MultiMesh
 var rain_mi: MultiMeshInstance3D
 var rain_drops: Array = []         # Vector3 offsets around the player
 var river_mi: MeshInstance3D       # raised by rain_level while it rains
+var river_mis: Array = []          # upstream + downstream ribbons (v0.050)
+var dam_lake: Dictionary = {}      # bounded pool behind the dam (v0.050)
+var dam_lake_mi: MeshInstance3D    # its ribbon, lowered as volume drops
+var dam_bed_fish: Array = []       # fish stranded when the lake drains (v0.051)
+var dam_chest: RigidBody3D         # sunken chest on the lake bed (v0.051)
+var dam_bed_exposed := false       # bed treasure reachable right now
+var flop_time := 0.0               # stranded-fish flop animation clock
+var dam_lake_s0 := 0.0             # arc range of the lake reach
+var dam_lake_s1 := 0.0
+const DAM_LAKE_LEN := 12.0         # metres of channel held by the dam
+const DAM_LAKE_DEPTH := 0.45       # full depth over the channel bed
+const DAM_LAKE_INFLOW := 60.0      # litres/s the river refills it
+var lightning_timer := 9.0         # thunderstorm (v0.043)
+var lightning_t := 99.0            # age of the current bolt flash
+var lightning_root: Node3D
+var lightning_count := 0           # strikes so far, selftest
+var rainbow_root: Node3D           # arc shown after rain (v0.043)
+var rainbow_mats: Array = []
+var rainbow_timer := 0.0
+var rainbow_alpha := 0.0
 var can_btn: Button
+var pools: Array = []              # bounded water bodies (v0.046): {center,radius,bottom_y,volume,mi,name}
+var bucket_litres := 0.0           # water carried in the bucket (v0.046)
+var bucket_btn: Button
+var bucket_water_view: MeshInstance3D
+const BUCKET_MAX := 50.0           # one big bucket = 50 litres
+var pump_owned := false            # portable pump, bucket's big brother (v0.047)
+var pump_state := 0                # 0 idle, 1 intake set, 2 running
+var pump_source: Dictionary = {}   # bounded pool being drained ({} = sea/river)
+var pump_dest: Dictionary = {}     # bounded pool being filled ({} = sea/river)
+var pump_intake := Vector3.ZERO
+var pump_outlet := Vector3.ZERO
+var pump_moved := 0.0              # litres moved in the current run
+var pump_total_moved := 0.0        # litres moved ever, selftest
+var pump_root: Node3D              # unit + hoses, shown while set up
+var pump_btn: Button
+var fires_doused := 0              # fires put out with bucket/pump water (v0.049)
+var steam_puffs: Array = []        # {mi, t} white steam where water hits fire
+const PUMP_COST := 8000
+const PUMP_RATE := 400.0           # litres per second = 8 buckets a second
+const POND_POS := Vector2(-7.0, 20.0)  # village pond, in sight of spawn
 const CAN_COST := 500
 const CAN_LITRES := 20.0
 const FUEL_MAX := 100.0
@@ -156,6 +205,9 @@ func _ready() -> void:
 	_build_sea()
 	_build_river()
 	_build_village()
+	_build_pond()
+	_build_dam_lake()
+	_build_pump_sale()
 	_build_bulldozer()
 	_build_gas_station()
 	_build_trees()
@@ -164,8 +216,10 @@ func _ready() -> void:
 	_build_underground()
 	_build_player()
 	_build_mobs()
+	_build_villagers()
 	_build_hud()
 	_build_rain()
+	_build_rainbow()
 	_update_daynight(0.0)
 	_update_hud()
 	# web builds culled every object mesh; disable frustum culling via AABB
@@ -270,6 +324,62 @@ func _build_tool_view() -> void:
 	tool_view.add_child(hollow)
 
 
+func _build_bucket_view() -> void:
+	# the bucket hangs at lower-left of the view; blue water shows inside
+	# only while carrying, so full/empty reads at a glance
+	var root := Node3D.new()
+	root.position = Vector3(-0.4, -0.42, -1.0)
+	root.rotation_degrees = Vector3(14, 10, 0)
+	root.scale = Vector3.ONE * 0.5
+	camera.add_child(root)
+	var steel := StandardMaterial3D.new()
+	steel.albedo_color = Color(0.55, 0.62, 0.7)
+	steel.metallic = 0.4
+	steel.roughness = 0.4
+	steel.emission_enabled = true
+	steel.emission = Color(0.3, 0.34, 0.4)
+	steel.emission_energy_multiplier = 0.15
+	steel.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var body := MeshInstance3D.new()
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.17
+	cyl.bottom_radius = 0.13
+	cyl.height = 0.26
+	cyl.radial_segments = 18
+	cyl.cap_top = false
+	body.mesh = cyl
+	body.material_override = steel
+	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(body)
+	var rim := MeshInstance3D.new()
+	var tor := TorusMesh.new()
+	tor.inner_radius = 0.155
+	tor.outer_radius = 0.18
+	tor.rings = 24
+	tor.ring_segments = 6
+	rim.mesh = tor
+	rim.rotation.x = PI / 2.0
+	rim.position.y = 0.13
+	rim.material_override = steel
+	rim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(rim)
+	bucket_water_view = MeshInstance3D.new()
+	var disc := CylinderMesh.new()
+	disc.top_radius = 0.15
+	disc.bottom_radius = 0.15
+	disc.height = 0.02
+	disc.radial_segments = 18
+	bucket_water_view.mesh = disc
+	var wmat := _mat()
+	wmat.albedo_color = Color(0.15, 0.55, 0.95, 0.9)
+	wmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	wmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bucket_water_view.material_override = wmat
+	bucket_water_view.position.y = 0.1
+	bucket_water_view.visible = false
+	bucket_water_view.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(bucket_water_view)
+
 func _build_clouds() -> void:
 	# Fluffy drifting clouds: clusters of flattened white puffs.
 	cloud_root = Node3D.new()
@@ -371,7 +481,8 @@ func _clock_text() -> String:
 	if day_hour >= 5.0 and day_hour < 8.0: phase = "朝"
 	elif day_hour >= 8.0 and day_hour < 16.5: phase = "昼"
 	elif day_hour >= 16.5 and day_hour < 19.0: phase = "夕方"
-	return "%s %02d:%02d %s" % [phase, hh, mm, "雨" if raining else "晴れ"]
+	var wx := "雷雨" if raining else ("虹" if rainbow_timer > 0.0 else "晴れ")
+	return "%s %02d:%02d %s" % [phase, hh, mm, wx]
 
 func _update_daynight(delta: float) -> void:
 	day_hour = fmod(day_hour + delta * 24.0 / DAY_LENGTH_SEC, 24.0)
@@ -418,6 +529,11 @@ func _generate_heights() -> void:
 			h = lerpf(h, -4.5 + _noise(x * 0.5, z * 0.5) * 0.4, sea_t)
 			if d < 26.0:
 				h = lerpf(4.0, h, d / 26.0)  # flat village plateau
+			# village pond basin (v0.046): a real bounded hollow, so the
+			# pond water inside it can drop when scooped and rise when poured
+			var pd := Vector2(x, z).distance_to(POND_POS)
+			if pd < 2.4:
+				h = lerpf(3.3, h, smoothstep(1.15, 2.4, pd))
 			# mine shaft: funnel carved down to the underground floor
 			# river channel: bed below the water profile, banks blended out
 			var ri := river_info(Vector2(x, z))
@@ -618,16 +734,14 @@ func river_point_at(s_pos: float) -> Dictionary:
 		arc += seg_len
 	return {"pos": Vector3.ZERO, "dir": Vector2(0, 1)}
 
-func _build_river() -> void:
-	# water ribbon following the carved channel, descending to the sea;
-	# the steep drop below (-40,-42) is the waterfall reach
+func _river_ribbon(s0: float, s1: float) -> MeshInstance3D:
+	# one stretch of the water ribbon between two arc positions
 	var verts := PackedVector3Array()
 	var normals := PackedVector3Array()
 	var indices := PackedInt32Array()
-	var steps := 140
-	var total := river_length()
+	var steps := maxi(2, int((s1 - s0) / river_length() * 140.0))
 	for i in steps + 1:
-		var rp := river_point_at(total * float(i) / steps)
+		var rp := river_point_at(lerpf(s0, s1, float(i) / steps))
 		var pos: Vector3 = rp["pos"]
 		var dir: Vector2 = rp["dir"]
 		var side := Vector3(-dir.y, 0, dir.x)
@@ -649,14 +763,27 @@ func _build_river() -> void:
 	mi.mesh = mesh
 	mi.custom_aabb = AABB(Vector3(-80, -5, -70), Vector3(80, 25, 140))
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.material_override = river_mat
+	add_child(mi)
+	return mi
+
+func _build_river() -> void:
+	# water ribbon following the carved channel, descending to the sea;
+	# the steep drop below (-40,-42) is the waterfall reach. The reach
+	# behind the dam is its own ribbon (v0.050): that water is a bounded
+	# volume, so its surface drops as the bucket/pump take litres out.
 	river_mat = _mat()
 	river_mat.albedo_color = Color(0.12, 0.5, 0.85, 0.82)
 	river_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	river_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	river_mat.roughness = 0.12
-	mi.material_override = river_mat
-	river_mi = mi
-	add_child(mi)
+	var total := river_length()
+	dam_lake_s1 = river_info(Vector2(-42, 13))["s"]
+	dam_lake_s0 = dam_lake_s1 - DAM_LAKE_LEN
+	river_mis.append(_river_ribbon(0.0, dam_lake_s0))
+	dam_lake_mi = _river_ribbon(dam_lake_s0, dam_lake_s1)
+	river_mi = _river_ribbon(dam_lake_s1, total)
+	river_mis.append(river_mi)
 	# foam streaks that actually travel downstream (one MultiMesh draw)
 	var foam_mesh := SphereMesh.new()
 	foam_mesh.radius = 0.32
@@ -752,6 +879,15 @@ func _build_river() -> void:
 	_sign("地下世界への竪穴\n鉱脈・マグマ・大帝国", Vector3(SHAFT_POS.x - 4.5, height_at(SHAFT_POS.x - 4.5, SHAFT_POS.y) + 1.6, SHAFT_POS.y), -PI / 2)
 	_sign("ダム\n壊すと決壊して濁流！", dam_pos - dam_side * 4.6 + Vector3(0, 2.2, 0),
 		atan2(dam_side.x, dam_side.z))
+	# dam-lake sign on the upstream bank: this water can be taken out
+	var lake_rp := river_point_at(dam_lake_s1 - 3.0)
+	var lake_pos: Vector3 = lake_rp["pos"]
+	var lake_dir: Vector2 = lake_rp["dir"]
+	var lake_side := Vector3(-lake_dir.y, 0, lake_dir.x)
+	var sign_pos := lake_pos + lake_side * 4.4
+	_sign("ダム湖 約20,000L\nB／ポンプで抜くと決壊が弱まる",
+		Vector3(sign_pos.x, height_at(sign_pos.x, sign_pos.z) + 1.7, sign_pos.z),
+		atan2(-lake_side.x, -lake_side.z), 0.5)
 	# flood wave front, hidden until the dam breaks
 	surge_wave = MeshInstance3D.new()
 	var wave_mesh := SphereMesh.new()
@@ -781,18 +917,43 @@ func _update_foam(delta: float) -> void:
 		var dir: Vector2 = rp["dir"]
 		var side := Vector3(-dir.y, 0, dir.x)
 		var p := pos + side * float(foam_lat[i]) + Vector3(0, 0.06 + rain_level * 0.35, 0)
-		var basis := Basis(Vector3.UP, atan2(dir.x, dir.y)).scaled(
-			Vector3(0.42, 0.14, 0.85))
+		var foam_scale := Vector3(0.42, 0.14, 0.85)
+		if float(foam_s[i]) >= dam_lake_s0 and float(foam_s[i]) <= dam_lake_s1:
+			# foam rides the dam lake's real surface; a drained lake
+			# bed has no foam floating over it (v0.050)
+			if dam_lake.is_empty() or float(dam_lake["volume"]) < 200.0:
+				foam_scale = Vector3.ZERO
+			elif dam_lake_mi:
+				p.y = pos.y + dam_lake_mi.position.y + 0.06
+		var basis := Basis(Vector3.UP, atan2(dir.x, dir.y)).scaled(foam_scale)
 		foam_mm.set_instance_transform(i, Transform3D(basis, p))
+
+func _dam_lake_full() -> float:
+	# channel area held by the dam x full depth, in litres
+	return DAM_LAKE_LEN * 3.7 * DAM_LAKE_DEPTH * 1000.0
 
 func _trigger_surge() -> void:
 	if surge_time > 0.0:
 		return
-	surge_time = 7.0
+	# the flood is the dam lake itself letting go (v0.050): how much
+	# water is actually behind the dam decides how hard it hits.
+	# Pump the lake dry first and breaking the dam does almost
+	# nothing; fill it past full and the surge runs longer.
+	var frac := 1.0
+	if not dam_lake.is_empty():
+		frac = float(dam_lake["volume"]) / _dam_lake_full()
+	destroyed += 10
+	if frac < 0.15:
+		_show_notice("ダム湖が空っぽで、壊しても濁流にならない…")
+		_update_hud()
+		return
+	surge_time = 7.0 * clampf(frac, 0.0, 1.6)
 	surge_s = river_info(Vector2(-42, 13))["s"]
 	surge_wave.visible = true
 	money += 3000
-	destroyed += 10
+	if not dam_lake.is_empty():
+		_pool_take(dam_lake, float(dam_lake["volume"]) * 0.85)
+	_show_notice("決壊！ダム湖の水が濁流になって下流へ！")
 	_update_hud()
 
 # ---------- destructible houses (stacked rigid blocks) ----------
@@ -822,6 +983,13 @@ func _block(pos: Vector3, size: Vector3, color: Color, mass := 2.0) -> RigidBody
 	add_child(body)
 	return body
 
+func _register_rebuild(body: RigidBody3D, pos: Vector3, size: Vector3, color: Color) -> void:
+	# remember a house part's exact place so a villager can put it back
+	# after it is smashed or burned through (v0.045)
+	body.set_meta("rebuild", {"pos": pos, "size": size, "color": color,
+		"hardness": int(body.get_meta("hardness", 2)),
+		"wood": body.has_meta("wood")})
+
 func _house(cx: float, cz: float, wall: Color, roof: Color) -> void:
 	var gy := height_at(cx, cz)
 	var w := 6.0
@@ -832,12 +1000,16 @@ func _house(cx: float, cz: float, wall: Color, roof: Color) -> void:
 	var stone := Color(0.45, 0.44, 0.42)
 	for i in 7:
 		var fx := cx - w / 2 - 0.25 + i * 1.08
-		_block(Vector3(fx, gy + 0.12, cz - d / 2 - 0.15), Vector3(1.05, 0.75, 0.7), stone, 3.0)
-		_block(Vector3(fx, gy + 0.12, cz + d / 2 + 0.15), Vector3(1.05, 0.75, 0.7), stone, 3.0)
+		var f1 := _block(Vector3(fx, gy + 0.12, cz - d / 2 - 0.15), Vector3(1.05, 0.75, 0.7), stone, 3.0)
+		_register_rebuild(f1, f1.position, Vector3(1.05, 0.75, 0.7), stone)
+		var f2 := _block(Vector3(fx, gy + 0.12, cz + d / 2 + 0.15), Vector3(1.05, 0.75, 0.7), stone, 3.0)
+		_register_rebuild(f2, f2.position, Vector3(1.05, 0.75, 0.7), stone)
 	for i in 5:
 		var fz := cz - d / 2 + 0.55 + i * 1.0
-		_block(Vector3(cx - w / 2 - 0.15, gy + 0.12, fz), Vector3(0.7, 0.75, 1.05), stone, 3.0)
-		_block(Vector3(cx + w / 2 + 0.15, gy + 0.12, fz), Vector3(0.7, 0.75, 1.05), stone, 3.0)
+		var f3 := _block(Vector3(cx - w / 2 - 0.15, gy + 0.12, fz), Vector3(0.7, 0.75, 1.05), stone, 3.0)
+		_register_rebuild(f3, f3.position, Vector3(0.7, 0.75, 1.05), stone)
+		var f4 := _block(Vector3(cx + w / 2 + 0.15, gy + 0.12, fz), Vector3(0.7, 0.75, 1.05), stone, 3.0)
+		_register_rebuild(f4, f4.position, Vector3(0.7, 0.75, 1.05), stone)
 	# walls as stacked block rows; window blocks (dark glass) on both
 	# long faces so the house reads as a house from the spawn side too
 	var glass := Color(0.16, 0.3, 0.45)
@@ -852,19 +1024,25 @@ func _house(cx: float, cz: float, wall: Color, roof: Color) -> void:
 				bf.set_meta("hardness", 1)
 				if not is_window:
 					bf.set_meta("wood", true)  # wooden walls burn (v0.040)
+				_register_rebuild(bf, bf.position, Vector3(0.48, 0.5, 0.4),
+					glass if is_window else wall)
 			var bb := _block(Vector3(x, y, cz + d / 2), Vector3(0.48, 0.5, 0.4),
 				glass if is_window else wall, 0.6)
 			bb.set_meta("hardness", 1)
 			if not is_window:
 				bb.set_meta("wood", true)
+			_register_rebuild(bb, bb.position, Vector3(0.48, 0.5, 0.4),
+				glass if is_window else wall)
 		for i in 10:
 			var z := cz - d / 2 + 0.25 + i * 0.5
 			var bl := _block(Vector3(cx - w / 2, y, z), Vector3(0.4, 0.5, 0.48), wall, 0.6)
 			bl.set_meta("hardness", 1)
 			bl.set_meta("wood", true)
+			_register_rebuild(bl, bl.position, Vector3(0.4, 0.5, 0.48), wall)
 			var br := _block(Vector3(cx + w / 2, y, z), Vector3(0.4, 0.5, 0.48), wall, 0.6)
 			br.set_meta("hardness", 1)
 			br.set_meta("wood", true)
+			_register_rebuild(br, br.position, Vector3(0.4, 0.5, 0.48), wall)
 	# roof slabs
 	for i in 4:
 		var t := float(i) / 3.0
@@ -875,9 +1053,11 @@ func _house(cx: float, cz: float, wall: Color, roof: Color) -> void:
 			var r1 := _block(Vector3(sx, y, cz - d / 2 + inset), Vector3(1.0, 0.32, 1.6), roof, 0.7)
 			r1.set_meta("hardness", 1)
 			r1.set_meta("wood", true)  # roof timbers burn first (v0.040)
+			_register_rebuild(r1, r1.position, Vector3(1.0, 0.32, 1.6), roof)
 			var r2 := _block(Vector3(sx, y, cz + d / 2 - inset), Vector3(1.0, 0.32, 1.6), roof, 0.7)
 			r2.set_meta("hardness", 1)
 			r2.set_meta("wood", true)
+			_register_rebuild(r2, r2.position, Vector3(1.0, 0.32, 1.6), roof)
 
 func _build_village() -> void:
 	_house(-10, -8, Color(0.92, 0.85, 0.7), Color(0.75, 0.3, 0.22))
@@ -1036,6 +1216,465 @@ func _pump_alive() -> bool:
 			return true
 	return false
 
+
+# ---------- bounded water & bucket (v0.046) ----------
+# A pool is a bounded body of water with a real volume in litres.
+# Surface height = bottom + volume / (area * 1000). Scooping removes
+# exactly the litres carried; pouring adds exactly those litres, so a
+# pond drops, a dug hole fills, and only that body changes. The sea
+# and the flowing river are unbounded: scooping there fills the bucket
+# without lowering them, pouring there just returns the water.
+func _pool_depth(pool: Dictionary) -> float:
+	var area := PI * float(pool["radius"]) * float(pool["radius"])
+	return float(pool["volume"]) / (area * 1000.0)
+
+func _pool_surface_y(pool: Dictionary) -> float:
+	return float(pool["bottom_y"]) + _pool_depth(pool)
+
+func _refresh_pool(pool: Dictionary) -> void:
+	var mi: MeshInstance3D = pool["mi"]
+	if pool.has("ribbon"):
+		# dam lake (v0.050): the surface is the channel ribbon itself,
+		# sunk below its full profile by exactly the missing depth
+		mi.visible = float(pool["volume"]) > 0.5
+		# visual surface sinks the full channel depth (bed is 0.95
+		# under the full profile) as the volume fraction falls, so a
+		# nearly drained lake shows its bed instead of a floating sheet
+		var frac := clampf(float(pool["volume"]) / _dam_lake_full(), 0.0, 1.0)
+		mi.position.y = -(1.0 - frac) * 0.9
+		# under 20% full the bed treasure stands dry and the fish are
+		# stranded flopping on it (v0.051); refilling hides them again
+		var exposed := float(pool["volume"]) < _dam_lake_full() * 0.2
+		if exposed != dam_bed_exposed:
+			dam_bed_exposed = exposed
+			for f in dam_bed_fish:
+				(f["root"] as Node3D).visible = exposed
+			if exposed and not dam_bed_fish.is_empty():
+				_show_notice("ダム湖の底が見えた！沈んだ宝箱と取り残された魚がいる")
+		return
+	var depth := _pool_depth(pool)
+	mi.visible = float(pool["volume"]) > 0.5
+	mi.scale = Vector3(float(pool["radius"]), maxf(depth, 0.01), float(pool["radius"]))
+	var c: Vector2 = pool["center"]
+	mi.position = Vector3(c.x, float(pool["bottom_y"]) + depth * 0.5, c.y)
+
+func _make_pool(center: Vector2, radius: float, bottom_y: float,
+		volume: float, pool_name: String) -> Dictionary:
+	var mi := MeshInstance3D.new()
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 1.0
+	cyl.bottom_radius = 1.0
+	cyl.height = 1.0
+	cyl.radial_segments = 28
+	mi.mesh = cyl
+	var mat := _mat()
+	mat.albedo_color = Color(0.1, 0.48, 0.88, 0.8)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	mat.roughness = 0.12
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
+	var pool := {"center": center, "radius": radius, "bottom_y": bottom_y,
+		"volume": volume, "mi": mi, "name": pool_name}
+	pools.append(pool)
+	_refresh_pool(pool)
+	return pool
+
+func _build_pond() -> void:
+	var bottom := height_at(POND_POS.x, POND_POS.y) + 0.03
+	var radius := 1.35
+	var volume := PI * radius * radius * 0.5 * 1000.0  # 0.5 m deep
+	_make_pool(POND_POS, radius, bottom, volume, "村の池")
+	# rim stones + a gauge pole, so a falling waterline is readable
+	var stone := Color(0.42, 0.42, 0.45)
+	for i in 14:
+		var ang := TAU * float(i) / 14.0
+		var sx := POND_POS.x + cos(ang) * 1.62
+		var sz := POND_POS.y + sin(ang) * 1.62
+		_static_box(Vector3(sx, height_at(sx, sz) + 0.16, sz),
+			Vector3(0.55, 0.34, 0.45), stone.darkened(0.05 * (i % 3)))
+	var gx := POND_POS.x + 1.15
+	var gz := POND_POS.y + 0.95
+	_static_box(Vector3(gx, bottom + 0.45, gz), Vector3(0.09, 1.1, 0.09),
+		Color(0.9, 0.88, 0.82))
+	for k in 5:
+		_static_box(Vector3(gx, bottom + 0.1 + k * 0.2, gz + 0.06),
+			Vector3(0.16, 0.035, 0.03), Color(0.15, 0.15, 0.18))
+	_sign("村の池\nB：バケツで汲む／注ぐ", Vector3(POND_POS.x - 0.4,
+		height_at(POND_POS.x - 0.4, POND_POS.y - 2.3) + 1.4, POND_POS.y - 2.3), 0.0, 0.5)
+
+func _build_dam_lake() -> void:
+	# the water held behind the dam is a bounded body like the pond
+	# (v0.050), only bigger: ~20,000L over a 12m channel reach.
+	# Bucket/pump take real litres out and the ribbon surface sinks;
+	# the river refills it slowly (DAM_LAKE_INFLOW), so the pump
+	# (400L/s) wins but a bucket alone barely dents it.
+	var mid := river_point_at((dam_lake_s0 + dam_lake_s1) * 0.5)
+	var mid_pos: Vector3 = mid["pos"]
+	var area := DAM_LAKE_LEN * 3.7
+	dam_lake = {"center": Vector2(mid_pos.x, mid_pos.z),
+		"radius": sqrt(area / PI),
+		"bottom_y": mid_pos.y - DAM_LAKE_DEPTH,
+		"volume": _dam_lake_full(), "mi": dam_lake_mi,
+		"name": "ダム湖", "ribbon": true}
+	pools.append(dam_lake)
+	_refresh_pool(dam_lake)
+	# sunken treasure on the channel bed (v0.051): bed is water_y-0.95,
+	# so the chest lid sits just under the full surface. Drain the lake
+	# with bucket/pump (or break the dam) and it stands dry and reachable;
+	# three fish are left flopping on the exposed bed.
+	var chest_rp := river_point_at(dam_lake_s1 - 4.0)
+	var chest_pos: Vector3 = chest_rp["pos"]
+	var chest_dir: Vector2 = chest_rp["dir"]
+	var bed_y := chest_pos.y - 0.95
+	dam_chest = _block(Vector3(chest_pos.x, bed_y + 0.3, chest_pos.z),
+		Vector3(1.5, 0.6, 1.0), Color(0.5, 0.32, 0.16), 2.0)
+	dam_chest.rotation.y = atan2(chest_dir.x, chest_dir.y)
+	dam_chest.set_meta("value", 15000)
+	dam_chest.set_meta("frag_color", Color(0.98, 0.82, 0.3))
+	var dam_lid := _block(Vector3(chest_pos.x, bed_y + 0.72, chest_pos.z),
+		Vector3(1.55, 0.28, 1.05), Color(0.95, 0.78, 0.25), 1.2)
+	dam_lid.rotation.y = atan2(chest_dir.x, chest_dir.y)
+	dam_lid.set_meta("value", 4000)
+	chest_count += 1
+	var ore_rp := river_point_at(dam_lake_s1 - 7.5)
+	var ore_pos: Vector3 = ore_rp["pos"]
+	_ore(Vector3(ore_pos.x + 0.8, ore_pos.y - 0.95 + 0.45, ore_pos.z), "gold")
+	_ore(Vector3(ore_pos.x - 0.9, ore_pos.y - 0.95 + 0.45, ore_pos.z + 1.4), "diamond")
+	for i in 3:
+		var frp := river_point_at(dam_lake_s1 - 2.5 - float(i) * 2.2)
+		var fpos: Vector3 = frp["pos"]
+		var fdir: Vector2 = frp["dir"]
+		var fside := Vector3(-fdir.y, 0, fdir.x)
+		var fish_root := Node3D.new()
+		fish_root.position = fpos + fside * (0.7 if i % 2 == 0 else -0.8) \
+			+ Vector3(0, -0.95 + 0.16, 0)
+		fish_root.rotation.y = atan2(fdir.x, fdir.y) + 0.6 * float(i)
+		var body := MeshInstance3D.new()
+		var bm := SphereMesh.new()
+		bm.radius = 0.32
+		bm.height = 0.64
+		bm.radial_segments = 10
+		bm.rings = 6
+		body.mesh = bm
+		body.scale = Vector3(0.7, 0.85, 1.9)
+		var fmat := _mat()
+		fmat.albedo_color = Color(0.98, 0.55, 0.15)  # orange: readable on the bed
+		body.material_override = fmat
+		body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		fish_root.add_child(body)
+		var tail := MeshInstance3D.new()
+		var tm := SphereMesh.new()
+		tm.radius = 0.26
+		tm.height = 0.52
+		tm.radial_segments = 8
+		tm.rings = 5
+		tail.mesh = tm
+		tail.scale = Vector3(0.18, 1.0, 0.8)
+		tail.position = Vector3(0, 0.05, -0.55)
+		tail.material_override = fmat
+		tail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		fish_root.add_child(tail)
+		fish_root.visible = false  # swimming under the surface for now
+		add_child(fish_root)
+		dam_bed_fish.append({"root": fish_root, "base_y": fish_root.position.y,
+			"phase": float(i) * 2.1})
+
+func _pool_at(p: Vector2, slack := 0.0, y := 1e9,
+		include_empty := false) -> Dictionary:
+	for pool in pools:
+		if not (include_empty or float(pool["volume"]) > 0.5):
+			continue
+		if absf(y - _pool_surface_y(pool)) >= 4.0:
+			continue
+		if pool.has("ribbon"):
+			# dam lake is a channel reach, not a disc (v0.050)
+			var ri := river_info(p)
+			if ri["dist"] < 2.2 + slack and float(ri["s"]) >= dam_lake_s0 - 0.5 \
+					and float(ri["s"]) <= dam_lake_s1 + 0.5:
+				return pool
+		elif p.distance_to(pool["center"]) <= float(pool["radius"]) + slack:
+			return pool
+	return {}
+
+func _pool_add(pool: Dictionary, litres: float) -> void:
+	pool["volume"] = float(pool["volume"]) + litres
+	if pool.has("ribbon"):
+		# dam lake banks hold 1.6x full; past that it spills downstream
+		pool["volume"] = minf(float(pool["volume"]), _dam_lake_full() * 1.6)
+		_refresh_pool(pool)
+		return
+	# deeper than the rim allows: the water spreads wider instead of
+	# standing in a tower (area grows, depth stays at the rim)
+	if _pool_depth(pool) > 0.55 and float(pool["radius"]) < 6.0:
+		pool["radius"] = minf(6.0, sqrt(float(pool["volume"]) / (PI * 0.55 * 1000.0)))
+	_refresh_pool(pool)
+
+func _pool_take(pool: Dictionary, litres: float) -> float:
+	var taken := minf(litres, float(pool["volume"]))
+	pool["volume"] = float(pool["volume"]) - taken
+	_refresh_pool(pool)
+	if float(pool["volume"]) <= 0.5:
+		pool["volume"] = 0.0
+		(pool["mi"] as MeshInstance3D).visible = false
+	return taken
+
+func _is_unbounded_water(p: Vector3) -> bool:
+	# sea or flowing river: scooping/pouring there moves no waterline
+	if p.y < SEA_Y + 0.6 and height_at(p.x, p.z) < SEA_Y - 0.05 \
+			and Vector2(p.x, p.z).length() > 50.0:
+		return true
+	var ri := river_info(Vector2(p.x, p.z))
+	return ri["dist"] < 2.0 and p.y < float(ri["water_y"]) + 0.6
+
+func _use_bucket() -> void:
+	if riding_dozer:
+		return
+	var from := camera.global_position
+	var dir := -camera.global_transform.basis.z
+	var space := get_world_3d().direct_space_state
+	var query := PhysicsRayQueryParameters3D.create(from, from + dir * 9.0)
+	query.exclude = [player.get_rid()]
+	var hit := space.intersect_ray(query)
+	var target: Vector3 = hit["position"] if hit else from + dir * 4.5
+	_use_bucket_at(target)
+
+func _use_bucket_at(target: Vector3) -> void:
+	swing_t = 0.0
+	if bucket_litres < BUCKET_MAX - 0.01:
+		# scoop: bounded pool first (its level really drops), then sea/river
+		var pool := _pool_at(Vector2(target.x, target.z), 0.7, target.y)
+		if pool.is_empty() and player:
+			pool = _pool_at(Vector2(player.position.x, player.position.z), 2.2, player.position.y)
+		if not pool.is_empty():
+			var got := _pool_take(pool, BUCKET_MAX - bucket_litres)
+			bucket_litres += got
+			_show_notice("%sから%dL汲んだ（残り約%dL・水位%.2fm）" % [
+				pool["name"], int(got), int(pool["volume"]), _pool_depth(pool)])
+		elif _is_unbounded_water(target) or (player and _in_water(player.position)):
+			bucket_litres = BUCKET_MAX
+			_show_notice("バケツ満タン%dL（海・川は汲んでも減らない）" % int(BUCKET_MAX))
+		else:
+			_show_notice("水のそばでB：池・川・海からバケツで汲める")
+	else:
+		# pour: into a pool it rises by exactly the bucket volume; onto
+		# dry ground / into a dug hole it stays there as a new pool
+		var litres := bucket_litres
+		var pool := _pool_at(Vector2(target.x, target.z), 0.9, target.y, true)
+		if _douse_at(target, 3.5) > 0:
+			# a bucket of water on the flames beats filling a pool
+			bucket_litres = 0.0
+			_show_notice("バケツの水で火を消した！（湯気が上がる）")
+		elif not pool.is_empty():
+			_pool_add(pool, litres)
+			bucket_litres = 0.0
+			_show_notice("%sに%dL注いだ（約%dL・水位%.2fm）" % [
+				pool["name"], int(litres), int(pool["volume"]), _pool_depth(pool)])
+		elif _is_unbounded_water(target):
+			bucket_litres = 0.0
+			_show_notice("海・川へ%dL戻した" % int(litres))
+		else:
+			var bottom := height_at(target.x, target.z) + 0.02
+			if target.y < bottom:
+				bottom = target.y + 0.02
+			var made := _make_pool(Vector2(target.x, target.z), 1.1,
+				bottom, 0.0, "ため水")
+			_pool_add(made, litres)
+			bucket_litres = 0.0
+			_show_notice("穴に%dL注いだ。水がたまった（水位%.2fm）" % [
+				int(litres), _pool_depth(made)])
+	if bucket_water_view:
+		bucket_water_view.visible = bucket_litres > 0.5
+	_update_hud()
+
+# ---------- portable pump (v0.047): the bucket's big brother ----------
+# Buy it beside the pond, then P at the water you want to drain sets
+# the intake, P at where it should go sets the outlet and starts it.
+# It moves PUMP_RATE litres a second, volume conserved exactly like
+# the bucket: a bounded source drops by what the destination gains,
+# sea/river ends are unbounded, and a dry outlet becomes a new pool
+# that fills up. P again stops it. Empty source stops it by itself.
+func _build_pump_sale() -> void:
+	var px := POND_POS.x + 2.6
+	var pz := POND_POS.y - 1.6
+	var gy := height_at(px, pz)
+	_static_box(Vector3(px, gy + 0.32, pz), Vector3(0.95, 0.64, 0.7),
+		Color(0.85, 0.3, 0.12))
+	_static_box(Vector3(px, gy + 0.78, pz), Vector3(0.6, 0.3, 0.5),
+		Color(0.2, 0.2, 0.24))
+	_static_box(Vector3(px - 0.75, gy + 0.16, pz + 0.3), Vector3(0.9, 0.3, 0.3),
+		Color(0.12, 0.35, 0.75))
+	_sign("ポンプ ¥8,000\nP：買う／吸水口→放水口", Vector3(px,
+		gy + 1.55, pz - 0.6), 0.0, 0.42)
+
+func _aim_target() -> Vector3:
+	var from := camera.global_position
+	var dir := -camera.global_transform.basis.z
+	var space := get_world_3d().direct_space_state
+	var query := PhysicsRayQueryParameters3D.create(from, from + dir * 9.0)
+	query.exclude = [player.get_rid()]
+	var hit := space.intersect_ray(query)
+	return hit["position"] if hit else from + dir * 4.5
+
+func _use_pump() -> void:
+	if riding_dozer:
+		return
+	_use_pump_at(_aim_target())
+
+func _use_pump_at(target: Vector3) -> void:
+	if not pump_owned:
+		var near_sale := player and Vector2(player.position.x,
+			player.position.z).distance_to(POND_POS + Vector2(2.6, -1.6)) < 5.0
+		if not near_sale:
+			_show_notice("ポンプは村の池のそばで¥%d（Pで買う）" % PUMP_COST)
+		elif money < PUMP_COST:
+			_show_notice("ポンプは¥%d（あと¥%d）壊して稼ごう" % [PUMP_COST, PUMP_COST - money])
+		else:
+			money -= PUMP_COST
+			pump_owned = true
+			_show_notice("ポンプを買った！水を見てPで吸水口、行き先を見てPで放水開始（%dL/秒）" % int(PUMP_RATE))
+		_update_hud()
+		return
+	if pump_state == 2:
+		_stop_pump("ポンプ停止")
+		return
+	if pump_state == 0:
+		var pool := _pool_at(Vector2(target.x, target.z), 0.9, target.y)
+		if pool.is_empty() and not _is_unbounded_water(target):
+			_show_notice("吸水口は水の中に：池・川・海を見てP")
+			return
+		pump_source = pool
+		pump_intake = target
+		pump_state = 1
+		_show_notice("吸水口セット（%s）。行き先を見てPで放水開始" % (
+			pool["name"] if not pool.is_empty() else "海・川"))
+	else:
+		var pool := _pool_at(Vector2(target.x, target.z), 0.9, target.y, true)
+		if not pool.is_empty() and pool == pump_source:
+			_show_notice("吸水口と同じ水域には放水できない")
+			return
+		pump_outlet = target
+		if not pool.is_empty():
+			pump_dest = pool
+		elif _is_unbounded_water(target):
+			pump_dest = {}
+		else:
+			var bottom := height_at(target.x, target.z) + 0.02
+			if target.y < bottom:
+				bottom = target.y + 0.02
+			pump_dest = _make_pool(Vector2(target.x, target.z), 1.15,
+				bottom, 0.0, "ため水")
+		pump_moved = 0.0
+		pump_state = 2
+		_build_pump_visual()
+		_show_notice("ポンプ稼働！%dL/秒で移送中（Pで停止）" % int(PUMP_RATE))
+	_update_hud()
+
+func _stop_pump(why: String) -> void:
+	pump_state = 0
+	pump_source = {}
+	pump_dest = {}
+	if pump_root:
+		pump_root.queue_free()
+		pump_root = null
+	_show_notice("%s（今回%dL移した）" % [why, int(pump_moved)])
+	_update_hud()
+
+func _update_pump(delta: float) -> void:
+	if pump_state != 2:
+		return
+	var want := PUMP_RATE * delta
+	var moved := want
+	if not pump_source.is_empty():
+		moved = _pool_take(pump_source, want)
+	if moved <= 0.01:
+		_stop_pump("吸水口の水が空になった")
+		return
+	if not pump_dest.is_empty():
+		_pool_add(pump_dest, moved)
+	if _douse_at(pump_outlet, 3.5) > 0:
+		_show_notice("ポンプの放水で火を消した！")
+	pump_moved += moved
+	pump_total_moved += moved
+	if pump_root and Engine.get_physics_frames() % 20 == 0:
+		_update_hud()
+
+func _hose_between(a: Vector3, b: Vector3, color: Color) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.09
+	cyl.bottom_radius = 0.09
+	cyl.height = 1.0
+	cyl.radial_segments = 10
+	mi.mesh = cyl
+	var mat := _mat()
+	mat.albedo_color = color
+	mat.roughness = 0.6
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mid := (a + b) * 0.5
+	mi.position = mid
+	var d := b - a
+	mi.scale = Vector3(1, d.length(), 1)
+	if d.length() > 0.01:
+		mi.transform.basis = Basis.looking_at(d.normalized(), Vector3.UP) \
+			* Basis(Vector3.RIGHT, PI / 2.0)
+		mi.scale = Vector3(1, d.length(), 1)
+	return mi
+
+func _build_pump_visual() -> void:
+	if pump_root:
+		pump_root.queue_free()
+	pump_root = Node3D.new()
+	add_child(pump_root)
+	var mid := (pump_intake + pump_outlet) * 0.5
+	mid.y = height_at(mid.x, mid.z) + 0.35
+	var unit := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = Vector3(0.95, 0.64, 0.7)
+	unit.mesh = box
+	var umat := _mat()
+	umat.albedo_color = Color(0.85, 0.3, 0.12)
+	unit.material_override = umat
+	unit.position = mid
+	unit.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	pump_root.add_child(unit)
+	# dark contact patch so the unit reads as sitting on the ground
+	var patch := MeshInstance3D.new()
+	var disc := CylinderMesh.new()
+	disc.top_radius = 0.75
+	disc.bottom_radius = 0.75
+	disc.height = 0.04
+	disc.radial_segments = 16
+	patch.mesh = disc
+	var pmat := _mat()
+	pmat.albedo_color = Color(0.1, 0.12, 0.08, 0.45)
+	pmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	pmat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	patch.material_override = pmat
+	patch.position = Vector3(mid.x, height_at(mid.x, mid.z) + 0.06, mid.z)
+	patch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	pump_root.add_child(patch)
+	pump_root.add_child(_hose_between(pump_intake, mid, Color(0.12, 0.35, 0.75)))
+	pump_root.add_child(_hose_between(mid, pump_outlet, Color(0.2, 0.6, 0.95)))
+	# outlet splash: a pale cone where the water lands
+	var splash := MeshInstance3D.new()
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.05
+	cone.bottom_radius = 0.42
+	cone.height = 0.8
+	cone.radial_segments = 12
+	splash.mesh = cone
+	var smat := _mat()
+	smat.albedo_color = Color(0.75, 0.9, 1.0, 0.75)
+	smat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	smat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	splash.material_override = smat
+	splash.position = pump_outlet + Vector3(0, 0.35, 0)
+	splash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	pump_root.add_child(splash)
+
 func _in_water(pos: Vector3) -> bool:
 	# only real water: the sea where the seabed is below sea level, or
 	# inside the river channel below its surface. Dry dug ground is not.
@@ -1043,7 +1682,73 @@ func _in_water(pos: Vector3) -> bool:
 			and Vector2(pos.x, pos.z).length() > 50.0:
 		return true
 	var ri := river_info(Vector2(pos.x, pos.z))
-	return ri["dist"] < 2.0 and pos.y < float(ri["water_y"]) + 0.25
+	if ri["dist"] < 2.0 and float(ri["s"]) >= dam_lake_s0 \
+			and float(ri["s"]) <= dam_lake_s1 and not dam_lake.is_empty():
+		# drained dam-lake bed is dry ground, not water (v0.050)
+		return float(dam_lake["volume"]) > 0.5 \
+			and pos.y < _pool_surface_y(dam_lake) + 0.25
+	if ri["dist"] < 2.0 and pos.y < float(ri["water_y"]) + 0.25:
+		return true
+	var pool := _pool_at(Vector2(pos.x, pos.z), 0.0, pos.y)
+	return not pool.is_empty() and pos.y < _pool_surface_y(pool) + 0.25
+
+func _spawn_steam(pos: Vector3) -> void:
+	# white steam where bucket/pump water hits fire: puffs rise, swell
+	# and fade over ~1.6 s (updated in _update_fires)
+	for i in 6:
+		var mi := MeshInstance3D.new()
+		var sph := SphereMesh.new()
+		sph.radius = 0.32
+		sph.height = 0.64
+		sph.radial_segments = 10
+		sph.rings = 6
+		mi.mesh = sph
+		var mat := _mat()
+		mat.albedo_color = Color(0.95, 0.97, 1.0, 0.55)
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		mi.material_override = mat
+		mi.position = pos + Vector3(rng.randf_range(-0.7, 0.7),
+			rng.randf_range(0.2, 1.0), rng.randf_range(-0.7, 0.7))
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
+		steam_puffs.append({"mi": mi, "t": rng.randf_range(0.0, 0.3)})
+
+func _douse_at(pos: Vector3, radius: float) -> int:
+	# bucket/pump water on a fire (v0.049): flames die, burning wood
+	# stops charring (stays blackened, can burn again), a burning tree
+	# is saved standing. Returns how many fires went out.
+	var doused := 0
+	for i in range(fires.size() - 1, -1, -1):
+		if (fires[i]["pos"] as Vector3).distance_to(pos) <= radius:
+			var root = fires[i]["root"]
+			if is_instance_valid(root):
+				root.queue_free()
+			fires.remove_at(i)
+			doused += 1
+	for i in range(burning.size() - 1, -1, -1):
+		var body = burning[i]["body"]
+		if is_instance_valid(body) and body.global_position.distance_to(pos) <= radius:
+			body.remove_meta("burning")
+			for c in body.get_children():
+				if c is MeshInstance3D and c.material_override is StandardMaterial3D:
+					(c.material_override as StandardMaterial3D).emission_enabled = false
+			burning.remove_at(i)
+			doused += 1
+	for i in range(burning_trees.size() - 1, -1, -1):
+		var rec: Dictionary = burning_trees[i]["rec"]
+		if (rec["pos"] as Vector3).distance_to(pos) <= radius + 2.0:
+			rec["state"] = 0
+			for part in rec["parts"]:
+				var mm: MultiMesh = tree_mms[int(part["batch"])]
+				if mm != null:
+					mm.set_instance_transform(int(part["idx"]), part["xf"])
+			burning_trees.remove_at(i)
+			doused += 1
+	if doused > 0:
+		fires_doused += doused
+		_spawn_steam(pos)
+	return doused
 
 func _ignite(pos: Vector3, life := 9.0, big := true) -> void:
 	# real fire at a broken fuel source: emissive flame tongues, a real
@@ -1146,8 +1851,117 @@ func _update_burning(delta: float) -> void:
 			wood_burned += 1
 			_explode_blocks(bp, 0.3, 99)  # burned through: it crumbles
 
+func _ignite_tree(rec: Dictionary, force := false) -> void:
+	# a tree catches from a nearby fire (v0.042): flames in the canopy,
+	# foliage burns away over ~6 s, the trunk is left as a charred stump.
+	# Rain-soaked trees do not catch, same as wooden blocks.
+	if int(rec["state"]) != 0 or (raining and not force):
+		return
+	rec["state"] = 1
+	# a lightning-struck tree keeps burning through the rain (v0.043)
+	burning_trees.append({"rec": rec, "t": 0.0, "struck": force})
+	var pos: Vector3 = rec["pos"]
+	_ignite(pos + Vector3(0, 2.6 * float(rec["trunk_h"]), 0), 8.0, true)
+	if trees_burned == 0 and burning_trees.size() == 1:
+		_show_notice("木に火が燃え移った！雨が降れば消える")
+
+func _update_burning_trees(delta: float) -> void:
+	for i in range(burning_trees.size() - 1, -1, -1):
+		var entry: Dictionary = burning_trees[i]
+		var rec: Dictionary = entry["rec"]
+		if raining and not bool(entry.get("struck", false)):
+			rec["state"] = 0  # doused, still standing (partly scorched)
+			burning_trees.remove_at(i)
+			continue
+		entry["t"] = float(entry["t"]) + delta
+		var k := clampf(float(entry["t"]) / 6.0, 0.0, 1.0)
+		for part in rec["parts"]:
+			var mm: MultiMesh = tree_mms[int(part["batch"])]
+			if mm == null:
+				continue
+			var xf: Transform3D = part["xf"]
+			if part["trunk"]:
+				# trunk burns down to a stump, base stays on the ground
+				var sy := lerpf(1.0, 0.22, k)
+				var origin: Vector3 = xf.origin
+				origin.y = (rec["pos"] as Vector3).y + 1.2 * float(rec["trunk_h"]) * sy
+				mm.set_instance_transform(int(part["idx"]),
+					Transform3D(xf.basis.scaled(Vector3(1, sy, 1)), origin))
+			else:
+				# foliage is consumed: puffs shrink toward nothing
+				var s := maxf(1.0 - k * 0.97, 0.001)
+				mm.set_instance_transform(int(part["idx"]),
+					Transform3D(xf.basis.scaled(Vector3(s, s, s)), xf.origin))
+		if k >= 1.0:
+			rec["state"] = 2
+			trees_burned += 1
+			destroyed += 1
+			burning_trees.remove_at(i)
+			# the stump is not the end: it sprouts again (v0.044)
+			regrowing_trees.append({"rec": rec, "t": 0.0, "sprouted": false})
+
+func _update_regrowing(delta: float) -> void:
+	# forest regeneration (v0.044): a charred stump rests ~20 s, then a
+	# sprout rises from it and grows back into the same tree over ~40 s.
+	# Rain feeds it (2.5x). The real trunk/canopy parts scale back up
+	# from the stump, so the regrown tree can burn (and regrow) again.
+	for i in range(regrowing_trees.size() - 1, -1, -1):
+		var entry: Dictionary = regrowing_trees[i]
+		var rec: Dictionary = entry["rec"]
+		entry["t"] = float(entry["t"]) + delta * (2.5 if raining else 1.0)
+		var t := float(entry["t"])
+		if t < 20.0:
+			continue
+		if not bool(entry["sprouted"]):
+			entry["sprouted"] = true
+			if trees_regrown == 0:
+				_show_notice("焼け跡の切り株から芽が出た。雨が降ると早く育つ")
+		var k := clampf((t - 20.0) / 40.0, 0.0, 1.0)
+		var e := k * k * (3.0 - 2.0 * k)  # smoothstep growth
+		var base_y := (rec["pos"] as Vector3).y
+		for part in rec["parts"]:
+			var mm: MultiMesh = tree_mms[int(part["batch"])]
+			if mm == null:
+				continue
+			var xf: Transform3D = part["xf"]
+			if part["trunk"]:
+				var sy := lerpf(0.22, 1.0, e)
+				var origin: Vector3 = xf.origin
+				origin.y = base_y + 1.2 * float(rec["trunk_h"]) * sy
+				mm.set_instance_transform(int(part["idx"]),
+					Transform3D(xf.basis.scaled(Vector3(1, sy, 1)), origin))
+			else:
+				# canopy puffs start as a small sprout at stump height
+				# and rise / swell back to their original places
+				var sc := maxf(lerpf(0.04, 1.0, e), 0.001)
+				var origin2: Vector3 = xf.origin
+				origin2.y = lerpf(base_y + 0.55, xf.origin.y, e)
+				mm.set_instance_transform(int(part["idx"]),
+					Transform3D(xf.basis.scaled(Vector3(sc, sc, sc)), origin2))
+		if k >= 1.0:
+			rec["state"] = 0
+			trees_regrown += 1
+			regrowing_trees.remove_at(i)
+			_show_notice("森が戻った。焼けた木がまた育った")
+
 func _update_fires(delta: float) -> void:
+	for i in range(steam_puffs.size() - 1, -1, -1):
+		var puff: Dictionary = steam_puffs[i]
+		puff["t"] = float(puff["t"]) + delta
+		var mi: MeshInstance3D = puff["mi"]
+		if float(puff["t"]) > 1.6 or not is_instance_valid(mi):
+			if is_instance_valid(mi):
+				mi.queue_free()
+			steam_puffs.remove_at(i)
+			continue
+		var k := float(puff["t"]) / 1.6
+		mi.position.y += delta * 1.1
+		var sc := 1.0 + k * 1.8
+		mi.scale = Vector3(sc, sc, sc)
+		(mi.material_override as StandardMaterial3D).albedo_color.a = 0.55 * (1.0 - k)
 	_update_burning(delta)
+	_update_burning_trees(delta)
+	_update_regrowing(delta)
 	var tsec := Time.get_ticks_msec() / 1000.0
 	for i in range(fires.size() - 1, -1, -1):
 		var fire: Dictionary = fires[i]
@@ -1199,6 +2013,21 @@ func _update_fires(delta: float) -> void:
 						nearest_wood = body
 			if nearest_wood:
 				_set_burning(nearest_wood)
+			# trees catch too, and a burning tree's own fire can take
+			# its neighbours: forest fire, one tree per spread tick
+			var reach := 6.5 if fire["big"] else 4.0
+			var nearest_tree: Dictionary = {}
+			var nearest_td := reach
+			for rec in tree_records:
+				if int(rec["state"]) != 0:
+					continue
+				var tp: Vector3 = rec["pos"]
+				var td := Vector2(tp.x - pos.x, tp.z - pos.z).length()
+				if td < nearest_td:
+					nearest_td = td
+					nearest_tree = rec
+			if not nearest_tree.is_empty():
+				_ignite_tree(nearest_tree)
 
 func _build_rain() -> void:
 	# one MultiMesh of thin falling streaks around the player (v0.041)
@@ -1227,8 +2056,105 @@ func _build_rain() -> void:
 
 func _set_rain(on: bool) -> void:
 	raining = on
-	_show_notice("雨が降ってきた。火は消え、川の水位が上がる" if on else "雨が上がった")
+	if on:
+		lightning_timer = rng.randf_range(6.0, 12.0)
+		_show_notice("雷雨が来た。火は消え川は増水、稲妻が木や給油所に落ちる")
+	else:
+		if day_factor(day_hour) > 0.4:
+			rainbow_timer = 45.0  # rainbow after the storm (v0.043)
+			_show_notice("雨が上がって虹が出た")
+		else:
+			_show_notice("雨が上がった")
 	_update_hud()
+
+func _build_rainbow() -> void:
+	# six translucent bands standing in the northern sky after rain
+	rainbow_root = Node3D.new()
+	var cols := [Color(0.95,0.25,0.2), Color(0.98,0.55,0.15), Color(0.98,0.85,0.2),
+		Color(0.3,0.85,0.35), Color(0.25,0.55,0.95), Color(0.55,0.35,0.9)]
+	for i in cols.size():
+		var mi := MeshInstance3D.new()
+		var tor := TorusMesh.new()
+		tor.inner_radius = 58.0 - i * 1.6
+		tor.outer_radius = 59.6 - i * 1.6
+		tor.rings = 48
+		tor.ring_segments = 6
+		mi.mesh = tor
+		mi.rotation.x = PI / 2.0  # stand the ring up, facing the village
+		var m := _mat()
+		var c: Color = cols[i]
+		c.a = 0.0
+		m.albedo_color = c
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mi.material_override = m
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		rainbow_mats.append(m)
+		rainbow_root.add_child(mi)
+	rainbow_root.visible = false
+	add_child(rainbow_root)
+
+func _strike_lightning(target := Vector3(9999, 0, 9999)) -> void:
+	# a bolt from the storm cloud to the ground (v0.043). Whatever it
+	# hits matters: a tree catches despite the rain, a pump blows.
+	if target.x > 9000.0:
+		var a := rng.randf_range(0.0, TAU)
+		var d := rng.randf_range(16.0, 42.0)
+		target = player.position + Vector3(cos(a) * d, 0, sin(a) * d)
+		target.y = height_at(target.x, target.z)
+	lightning_count += 1
+	if is_instance_valid(lightning_root):
+		lightning_root.queue_free()
+	lightning_root = Node3D.new()
+	add_child(lightning_root)
+	lightning_t = 0.0
+	var top := target + Vector3(rng.randf_range(-4, 4), 42.0, rng.randf_range(-4, 4))
+	var prev := top
+	var bmat := _mat()
+	bmat.albedo_color = Color(0.9, 0.95, 1.0)
+	bmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bmat.emission_enabled = true
+	bmat.emission = Color(0.85, 0.9, 1.0)
+	bmat.emission_energy_multiplier = 2.5
+	for i in range(1, 10):
+		var k := float(i) / 9.0
+		var pt := top.lerp(target, k)
+		if i < 9:
+			pt += Vector3(rng.randf_range(-1.6, 1.6), 0, rng.randf_range(-1.6, 1.6)) * (1.0 - k)
+		var seg := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.32, 0.32, prev.distance_to(pt))
+		seg.mesh = bm
+		seg.material_override = bmat
+		seg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		lightning_root.add_child(seg)
+		seg.look_at_from_position((prev + pt) * 0.5, pt, Vector3.UP)
+		prev = pt
+	var flash := OmniLight3D.new()
+	flash.position = target + Vector3(0, 9, 0)
+	flash.light_color = Color(0.85, 0.9, 1.0)
+	flash.light_energy = 9.0
+	flash.omni_range = 65.0
+	lightning_root.add_child(flash)
+	_show_notice("稲妻が落ちた！")
+	# consequences at the strike point
+	for pump in fuel_pumps:
+		if is_instance_valid(pump) and Vector2(pump.global_position.x - target.x,
+				pump.global_position.z - target.z).length() < 4.0:
+			_explode(pump.global_position, 1.2, 2)  # station blows / burns
+			return
+	var best: Dictionary = {}
+	var best_d := 4.5
+	for rec in tree_records:
+		if int(rec["state"]) != 0:
+			continue
+		var tp: Vector3 = rec["pos"]
+		var td := Vector2(tp.x - target.x, tp.z - target.z).length()
+		if td < best_d:
+			best_d = td
+			best = rec
+	if not best.is_empty():
+		_ignite_tree(best, true)
 
 func _update_weather(delta: float) -> void:
 	weather_timer -= delta
@@ -1236,8 +2162,38 @@ func _update_weather(delta: float) -> void:
 		_set_rain(not raining)
 		weather_timer = rng.randf_range(40.0, 65.0) if raining else rng.randf_range(80.0, 140.0)
 	rain_level = move_toward(rain_level, 1.0 if raining else 0.0, delta * 0.25)
-	if river_mi:
-		river_mi.position.y = rain_level * 0.35  # swollen river, same channel
+	if rain_level > 0.05:
+		# rain is real volume too: each bounded pool gains by its area
+		for pool in pools:
+			if float(pool["volume"]) > 0.5 and float(pool["bottom_y"]) > -5.0:
+				var area := PI * float(pool["radius"]) * float(pool["radius"])
+				_pool_add(pool, area * 0.00015 * rain_level * delta * 1000.0)
+	if raining and player != null and player.position.y > -2.0:
+		lightning_timer -= delta
+		if lightning_timer <= 0.0:
+			_strike_lightning()
+			lightning_timer = rng.randf_range(7.0, 14.0)
+	lightning_t += delta
+	if lightning_t > 0.35 and is_instance_valid(lightning_root):
+		lightning_root.queue_free()
+		lightning_root = null
+	if rainbow_timer > 0.0:
+		rainbow_timer -= delta
+	rainbow_alpha = move_toward(rainbow_alpha,
+		0.55 if rainbow_timer > 3.0 else 0.0, delta * 0.25)
+	if rainbow_root:
+		rainbow_root.visible = rainbow_alpha > 0.01
+		if rainbow_root.visible and player != null:
+			rainbow_root.position = Vector3(player.position.x, 0.0,
+				player.position.z - 95.0)
+			for m in rainbow_mats:
+				var c: Color = m.albedo_color
+				c.a = rainbow_alpha
+				m.albedo_color = c
+	for rmi in river_mis:
+		# swollen river, same channel; the dam lake rises by volume
+		# instead (rain adds litres to it like any bounded pool)
+		rmi.position.y = rain_level * 0.35
 	if rain_mi:
 		rain_mi.visible = raining and player != null and player.position.y > -2.0
 		if rain_mi.visible:
@@ -1550,37 +2506,54 @@ func _build_trees() -> void:
 		var r := rng.randf_range(1.4, 2.1)
 		tree_count += 1
 		var trunk_h := tree_rng.randf_range(0.85, 1.3)
-		trunk_ts.append(Transform3D(
+		var parts: Array = []
+		var trunk_xf := Transform3D(
 			Basis(Vector3.UP, tree_rng.randf_range(0, TAU)).scaled(
 				Vector3(1, trunk_h, 1)),
-			Vector3(x, gy + 1.2 * trunk_h, z)))
+			Vector3(x, gy + 1.2 * trunk_h, z))
+		parts.append({"batch": 0, "idx": trunk_ts.size(), "xf": trunk_xf,
+			"trunk": true})
+		trunk_ts.append(trunk_xf)
 		if tree_rng.randf() < 0.28:
 			# conifer: three stacked cones, dark green
 			for layer in 3:
 				var cr := r * (1.05 - layer * 0.28)
-				conifer_ts.append(Transform3D(
+				var cone_xf := Transform3D(
 					Basis(Vector3.UP, tree_rng.randf_range(0, TAU)).scaled(
 						Vector3(cr, r * 0.95, cr)),
-					Vector3(x, gy + (2.1 + layer * 1.05) * trunk_h, z)))
+					Vector3(x, gy + (2.1 + layer * 1.05) * trunk_h, z))
+				parts.append({"batch": 4, "idx": conifer_ts.size(),
+					"xf": cone_xf, "trunk": false})
+				conifer_ts.append(cone_xf)
 		else:
 			# broadleaf: main puff plus satellite puffs around it
 			var cy := gy + 3.4 * trunk_h
-			canopy_ts[tree_rng.randi_range(0, 2)].append(Transform3D(
-				Basis().scaled(Vector3(r, r * 0.95, r)), Vector3(x, cy, z)))
+			var gi0 := tree_rng.randi_range(0, 2)
+			var main_xf := Transform3D(
+				Basis().scaled(Vector3(r, r * 0.95, r)), Vector3(x, cy, z))
+			parts.append({"batch": 1 + gi0, "idx": canopy_ts[gi0].size(),
+				"xf": main_xf, "trunk": false})
+			canopy_ts[gi0].append(main_xf)
 			for k in 3:
 				var ang := tree_rng.randf_range(0, TAU)
 				var pr := r * tree_rng.randf_range(0.5, 0.72)
-				canopy_ts[tree_rng.randi_range(0, 2)].append(Transform3D(
+				var gi := tree_rng.randi_range(0, 2)
+				var puff_xf := Transform3D(
 					Basis().scaled(Vector3(pr, pr * 0.92, pr)),
 					Vector3(x + cos(ang) * r * 0.72,
 						cy + tree_rng.randf_range(-0.35, 0.55),
-						z + sin(ang) * r * 0.72)))
+						z + sin(ang) * r * 0.72))
+				parts.append({"batch": 1 + gi, "idx": canopy_ts[gi].size(),
+					"xf": puff_xf, "trunk": false})
+				canopy_ts[gi].append(puff_xf)
+		tree_records.append({"pos": Vector3(x, gy, z), "r": r,
+			"trunk_h": trunk_h, "parts": parts, "state": 0})
 	var trunk_mesh := CylinderMesh.new()
 	trunk_mesh.radial_segments = 8
 	trunk_mesh.top_radius = 0.18
 	trunk_mesh.bottom_radius = 0.28
 	trunk_mesh.height = 2.4
-	_multimesh(trunk_mesh, Color(0.42, 0.3, 0.2), trunk_ts, true)
+	tree_mms = [_multimesh(trunk_mesh, Color(0.42, 0.3, 0.2), trunk_ts, true)]
 	var puff_mesh := SphereMesh.new()
 	puff_mesh.radial_segments = 12
 	puff_mesh.rings = 8
@@ -1589,13 +2562,13 @@ func _build_trees() -> void:
 	var greens := [Color(0.18, 0.46, 0.2), Color(0.24, 0.55, 0.23),
 		Color(0.33, 0.6, 0.24)]
 	for gi in 3:
-		_multimesh(puff_mesh, greens[gi], canopy_ts[gi], true)
+		tree_mms.append(_multimesh(puff_mesh, greens[gi], canopy_ts[gi], true))
 	var cone_mesh := CylinderMesh.new()
 	cone_mesh.radial_segments = 9
 	cone_mesh.top_radius = 0.04
 	cone_mesh.bottom_radius = 1.0
 	cone_mesh.height = 2.0
-	_multimesh(cone_mesh, Color(0.13, 0.38, 0.22), conifer_ts, true)
+	tree_mms.append(_multimesh(cone_mesh, Color(0.13, 0.38, 0.22), conifer_ts, true))
 
 # ---------- underground world (v2) ----------
 ## Mine shaft -> corridor -> cavern (ore veins, magma pool, underground lake)
@@ -2015,19 +2988,25 @@ func _build_underground() -> void:
 		var plank := _block(Vector3(-10, UNDER_Y + 0.55, 29.6 + i * 1.7),
 			Vector3(1.6, 0.22, 1.7), Color(0.55, 0.4, 0.24), 0.8)
 		plank.set_meta("value", 10)
-	# underground lake: the only water down here, fed by the cavern itself
-	var lake := MeshInstance3D.new()
-	var lplane := PlaneMesh.new()
-	lplane.size = Vector2(6.5, 5.0)
-	lake.mesh = lplane
-	lake.position = Vector3(2.2, UNDER_Y + 0.12, 20.0)
-	var lmat := _mat()
-	lmat.albedo_color = Color(0.08, 0.35, 0.75, 0.82)
-	lmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	lmat.roughness = 0.12
-	lmat.metallic = 0.3
-	lake.material_override = lmat
-	add_child(lake)
+	# underground lake (v0.049): a bounded body like the village pond,
+	# volume in litres. Bucket/pump really lower it; drain it and the
+	# chest and ore on its bed stand dry and reachable. Pouring back
+	# into the empty basin refills the same lake.
+	var lake_r := 2.6
+	_make_pool(Vector2(2.2, 20.0), lake_r, UNDER_Y + 0.02,
+		PI * lake_r * lake_r * 0.42 * 1000.0, "地下湖")
+	var lchest := _block(Vector3(2.2, UNDER_Y + 0.3, 20.0),
+		Vector3(1.5, 0.6, 1.0), Color(0.5, 0.32, 0.16), 2.0)
+	lchest.set_meta("value", 10000)
+	lchest.set_meta("frag_color", Color(0.98, 0.82, 0.3))
+	var llid := _block(Vector3(2.2, UNDER_Y + 0.75, 20.0),
+		Vector3(1.55, 0.3, 1.05), Color(0.95, 0.78, 0.25), 1.2)
+	llid.set_meta("value", 3000)
+	chest_count += 1
+	_ore(Vector3(0.6, UNDER_Y + 0.45, 18.8), "diamond")
+	_ore(Vector3(3.9, UNDER_Y + 0.45, 21.2), "gold")
+	_sign("地下湖\nポンプで干上がらせると底の宝", Vector3(2.2,
+		UNDER_Y + 2.6, 16.9), 0.0, 0.42)
 	_torch_at(Vector3(4.8, UNDER_Y, 17.6))
 	_torch_at(Vector3(-20.8, UNDER_Y, 26))
 	_torch_at(Vector3(-8, UNDER_Y, 17.6))
@@ -2164,9 +3143,9 @@ func _toggle_headlamp() -> void:
 
 
 # ---------- vegetation & ground detail ----------
-func _multimesh(mesh: Mesh, color: Color, transforms: Array, shadow := false) -> void:
+func _multimesh(mesh: Mesh, color: Color, transforms: Array, shadow := false) -> MultiMesh:
 	if not USE_MULTIMESH or transforms.is_empty():
-		return
+		return null
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.mesh = mesh
@@ -2182,6 +3161,7 @@ func _multimesh(mesh: Mesh, color: Color, transforms: Array, shadow := false) ->
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadow \
 		else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mmi)
+	return mm
 
 func _scatter(count: int, min_h := SEA_Y + 0.7) -> Array:
 	var out: Array = []
@@ -2508,6 +3488,7 @@ func _build_player() -> void:
 	camera.current = true
 	player.add_child(camera)
 	_build_tool_view()
+	_build_bucket_view()
 	headlamp = SpotLight3D.new()  # bought mid-game with H (¥15,000)
 	headlamp.position = Vector3(0, 0.12, 0)
 	headlamp.light_color = Color(1.0, 0.95, 0.85)
@@ -2702,6 +3683,235 @@ func _build_mobs() -> void:
 			"dir": rng.randf_range(0, TAU), "timer": rng.randf_range(1, 4),
 			"vel": Vector3.ZERO, "phase": rng.randf_range(0, TAU)})
 
+
+# ---------- villagers & rebuilding (v0.045) ----------
+func _villager(shirt: Color, hat: Color) -> Dictionary:
+	# a small builder: straw hat, shirt, swinging arms and legs,
+	# hammer in the right hand, plank in the left while working
+	var node := Node3D.new()
+	var skin := Color(0.96, 0.76, 0.58)
+	var legs: Array = []
+	for sx in [-0.14, 0.14]:
+		var hip := Node3D.new()
+		hip.position = Vector3(sx, 0.78, 0)
+		node.add_child(hip)
+		var leg_mesh := BoxMesh.new()
+		leg_mesh.size = Vector3(0.2, 0.72, 0.24)
+		_part(hip, leg_mesh, Vector3(0, -0.36, 0), Color(0.32, 0.36, 0.55))
+		var shoe := BoxMesh.new()
+		shoe.size = Vector3(0.22, 0.12, 0.34)
+		_part(hip, shoe, Vector3(0, -0.72, 0.05), Color(0.3, 0.2, 0.12))
+		legs.append(hip)
+	var torso := CapsuleMesh.new()
+	torso.radius = 0.3
+	torso.height = 0.95
+	_part(node, torso, Vector3(0, 1.18, 0), shirt)
+	var arms: Array = []
+	for sx in [-0.4, 0.4]:
+		var shoulder := Node3D.new()
+		shoulder.position = Vector3(sx, 1.48, 0)
+		node.add_child(shoulder)
+		var arm_mesh := CapsuleMesh.new()
+		arm_mesh.radius = 0.11
+		arm_mesh.height = 0.62
+		_part(shoulder, arm_mesh, Vector3(0, -0.28, 0), shirt.darkened(0.12))
+		var hand := SphereMesh.new()
+		hand.radius = 0.11
+		hand.height = 0.22
+		_part(shoulder, hand, Vector3(0, -0.58, 0), skin)
+		arms.append(shoulder)
+	# hammer in the right hand (arms[1])
+	var handle := CylinderMesh.new()
+	handle.top_radius = 0.035
+	handle.bottom_radius = 0.035
+	handle.height = 0.42
+	var handle_mi := _part(arms[1], handle, Vector3(0, -0.72, 0.1), Color(0.55, 0.38, 0.2))
+	handle_mi.rotation_degrees.x = 70.0
+	var hammer_head := BoxMesh.new()
+	hammer_head.size = Vector3(0.24, 0.13, 0.13)
+	_part(arms[1], hammer_head, Vector3(0, -0.86, 0.24), Color(0.45, 0.47, 0.5))
+	# plank carried in the left hand while rebuilding
+	var plank := BoxMesh.new()
+	plank.size = Vector3(0.14, 0.9, 0.3)
+	var plank_mi := _part(arms[0], plank, Vector3(-0.08, -0.55, 0.12), Color(0.72, 0.52, 0.3))
+	plank_mi.visible = false
+	var head := SphereMesh.new()
+	head.radius = 0.27
+	head.height = 0.54
+	_part(node, head, Vector3(0, 1.88, 0), skin)
+	for sx in [-0.1, 0.1]:
+		var eye := SphereMesh.new()
+		eye.radius = 0.04
+		eye.height = 0.08
+		_part(node, eye, Vector3(sx, 1.92, 0.24), Color(0.08, 0.07, 0.07))
+	var brim := CylinderMesh.new()
+	brim.top_radius = 0.46
+	brim.bottom_radius = 0.48
+	brim.height = 0.06
+	_part(node, brim, Vector3(0, 2.12, 0), hat)
+	var crown := CylinderMesh.new()
+	crown.top_radius = 0.24
+	crown.bottom_radius = 0.3
+	crown.height = 0.26
+	_part(node, crown, Vector3(0, 2.27, 0), hat.darkened(0.08))
+	# scaffold the builder stands on for high work (roof rows)
+	var scaffold := Node3D.new()
+	var deck := BoxMesh.new()
+	deck.size = Vector3(1.5, 0.12, 0.8)
+	_part(scaffold, deck, Vector3(0, -0.06, 0), Color(0.66, 0.48, 0.28))
+	for sx in [-0.65, 0.65]:
+		for sz in [-0.3, 0.3]:
+			var pole := CylinderMesh.new()
+			pole.top_radius = 0.05
+			pole.bottom_radius = 0.05
+			pole.height = 3.4
+			_part(scaffold, pole, Vector3(sx, -1.76, sz), Color(0.5, 0.36, 0.2))
+	scaffold.visible = false
+	add_child(scaffold)
+	return {"node": node, "legs": legs, "arms": arms, "plank": plank_mi,
+		"scaffold": scaffold}
+
+func _build_villagers() -> void:
+	var spots := [Vector2(-7.0, 14.0), Vector2(5.0, 2.0), Vector2(11.0, 13.0)]
+	var shirts := [Color(0.25, 0.5, 0.8), Color(0.8, 0.35, 0.25), Color(0.3, 0.65, 0.35)]
+	for i in spots.size():
+		var built := _villager(shirts[i], Color(0.92, 0.78, 0.42))
+		var node: Node3D = built["node"]
+		node.position = Vector3(spots[i].x, height_at(spots[i].x, spots[i].y), spots[i].y)
+		add_child(node)
+		villagers.append({"node": node, "legs": built["legs"], "arms": built["arms"],
+			"plank": built["plank"], "scaffold": built["scaffold"],
+			"home": spots[i], "target": {}, "work_t": 0.0, "phase": rng.randf_range(0, TAU),
+			"dir": rng.randf_range(0, TAU), "timer": rng.randf_range(1.0, 3.0),
+			"flee": 0.0, "flee_dir": 0.0, "stand": Vector3.ZERO})
+
+func _update_villagers(delta: float) -> void:
+	# broken house parts queue up; builders take the lowest ready part
+	# first (foundation, walls, then roof), walk to it, hammer a few
+	# seconds on the ground or on a scaffold, and the real block is
+	# back in its exact place - breakable and burnable again.
+	for entry in rebuild_queue:
+		entry["wait"] = maxf(0.0, float(entry["wait"]) - delta)
+	for v in villagers:
+		var node: Node3D = v["node"]
+		var scaffold: Node3D = v["scaffold"]
+		var moving := false
+		var working := false
+		if float(v["flee"]) > 0.0:
+			v["flee"] = float(v["flee"]) - delta
+			var fd: float = v["flee_dir"]
+			node.position.x += sin(fd) * delta * 4.2
+			node.position.z += cos(fd) * delta * 4.2
+			node.rotation.y = fd
+			moving = true
+			scaffold.visible = false
+			(v["plank"] as MeshInstance3D).visible = false
+		else:
+			if (v["target"] as Dictionary).is_empty() and not rebuild_queue.is_empty():
+				var best_i := -1
+				var best_y := 1e9
+				for qi in rebuild_queue.size():
+					var e: Dictionary = rebuild_queue[qi]
+					if float(e["wait"]) <= 0.0 and (e["pos"] as Vector3).y < best_y:
+						best_y = (e["pos"] as Vector3).y
+						best_i = qi
+				if best_i >= 0:
+					v["target"] = rebuild_queue[best_i]
+					rebuild_queue.remove_at(best_i)
+					v["work_t"] = 0.0
+					var tp: Vector3 = v["target"]["pos"]
+					var out := Vector2(node.position.x - tp.x, node.position.z - tp.z)
+					if out.length() < 0.2:
+						out = Vector2(0, 1)
+					out = out.normalized() * 1.15
+					v["stand"] = Vector3(tp.x + out.x, 0, tp.z + out.y)
+			var target: Dictionary = v["target"]
+			if not target.is_empty():
+				var stand: Vector3 = v["stand"]
+				var to := Vector2(stand.x - node.position.x, stand.z - node.position.z)
+				if to.length() > 0.3:
+					var step := to.normalized() * minf(delta * 2.3, to.length())
+					node.position.x += step.x
+					node.position.z += step.y
+					node.rotation.y = atan2(step.x, step.y)
+					moving = true
+					scaffold.visible = false
+					(v["plank"] as MeshInstance3D).visible = true
+				else:
+					working = true
+					var tp2: Vector3 = target["pos"]
+					node.rotation.y = atan2(tp2.x - node.position.x, tp2.z - node.position.z)
+					(v["plank"] as MeshInstance3D).visible = true
+					v["work_t"] = float(v["work_t"]) + delta
+					if float(v["work_t"]) >= 2.2:
+						var size: Vector3 = target["size"]
+						var color: Color = target["color"]
+						var nb := _block(tp2, size, color, 1.0)
+						nb.set_meta("hardness", int(target["hardness"]))
+						if bool(target["wood"]):
+							nb.set_meta("wood", true)
+						_register_rebuild(nb, tp2, size, color)
+						blocks_rebuilt += 1
+						if blocks_rebuilt == 1:
+							_show_notice("村人が壊れた家を建て直し始めた。壊し続けると追いつかない")
+						v["target"] = {}
+						v["work_t"] = 0.0
+						scaffold.visible = false
+						(v["plank"] as MeshInstance3D).visible = false
+			else:
+				# idle: stroll around home, pause, stroll again
+				scaffold.visible = false
+				(v["plank"] as MeshInstance3D).visible = false
+				v["timer"] = float(v["timer"]) - delta
+				if float(v["timer"]) <= 0.0:
+					v["timer"] = rng.randf_range(2.0, 5.0)
+					var home: Vector2 = v["home"]
+					var back := home - Vector2(node.position.x, node.position.z)
+					v["dir"] = atan2(back.x, back.y) + rng.randf_range(-1.2, 1.2) \
+						if back.length() > 7.0 else rng.randf_range(0, TAU)
+				if float(v["timer"]) > 1.2:
+					var d: float = v["dir"]
+					node.position.x += sin(d) * delta * 1.1
+					node.position.z += cos(d) * delta * 1.1
+					node.rotation.y = d
+					moving = true
+		# height: ground, or the scaffold deck for high parts
+		var gy := height_at(node.position.x, node.position.z)
+		if working and not (v["target"] as Dictionary).is_empty():
+			var tp3: Vector3 = v["target"]["pos"]
+			if tp3.y > gy + 2.3:
+				var deck_y := tp3.y - 1.55
+				scaffold.visible = true
+				scaffold.position = Vector3(node.position.x, deck_y, node.position.z)
+				scaffold.rotation.y = node.rotation.y
+				node.position.y = deck_y
+			else:
+				scaffold.visible = false
+				node.position.y = gy
+		else:
+			node.position.y = gy
+		# limbs: walk swing, hammer swing while working
+		v["phase"] = float(v["phase"]) + delta * (9.0 if working else 7.0)
+		var ph: float = v["phase"]
+		var legs: Array = v["legs"]
+		var arms: Array = v["arms"]
+		if working:
+			(arms[1] as Node3D).rotation.x = -1.5 + sin(ph) * 0.85
+			(arms[0] as Node3D).rotation.x = -0.7
+			(legs[0] as Node3D).rotation.x = 0.08
+			(legs[1] as Node3D).rotation.x = -0.08
+		elif moving:
+			var sw := sin(ph) * 0.55
+			(legs[0] as Node3D).rotation.x = sw
+			(legs[1] as Node3D).rotation.x = -sw
+			(arms[0] as Node3D).rotation.x = -sw * 0.7
+			(arms[1] as Node3D).rotation.x = sw * 0.7
+		else:
+			(legs[0] as Node3D).rotation.x = 0.0
+			(legs[1] as Node3D).rotation.x = 0.0
+			(arms[0] as Node3D).rotation.x = sin(ph * 0.4) * 0.08
+			(arms[1] as Node3D).rotation.x = -sin(ph * 0.4) * 0.08
+
 # ---------- HUD ----------
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
@@ -2728,7 +3938,7 @@ func _build_hud() -> void:
 	help.offset_right = -16
 	help.offset_top = 172
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	help.text = "WASD移動 / マウス視点 / クリックで壊す / Eで装備アップグレード\nR:松明を置く T:松明10本¥100 H:ヘッドランプ¥15,000（中盤） F:ブルドーザー¥30,000（村に駐車） Q:ブレード上げ下げ\n地下世界は南東の竪穴から。大洞窟北の岩壁は鉄シャベル、その奥の硬い岩壁はハンマー、玉座裏の岩盤はダイナマイトで掘れる。西の川・滝・ダム（壊すと決壊）。時々雨が降り、火が消えて川が増水する。スマホ: 左ドラッグ移動・右ドラッグ視点・右タップで真ん中を壊す"
+	help.text = "WASD移動 / マウス視点 / クリックで壊す / Eで装備アップグレード\nB:バケツ（池で汲むと池が減り、穴に注ぐとたまる） P:ポンプ¥8,000（池のそばで購入、吸水口→放水口で400L/秒移送、放水で消火もできる） R:松明を置く T:松明10本¥100 H:ヘッドランプ¥15,000（中盤） F:ブルドーザー¥30,000（村に駐車） Q:ブレード上げ下げ\n地下世界は南東の竪穴から。大洞窟北の岩壁は鉄シャベル、その奥の硬い岩壁はハンマー、玉座裏の岩盤はダイナマイトで掘れる。西の川・滝・ダム（壊すと決壊。ダム湖をポンプで抜くと決壊が弱まり、注ぎ足すと強くなる）。大洞窟の地下湖もバケツ／ポンプで干上がらせると底の宝が取れる。ダム湖を抜き切ると底の沈んだ宝箱と取り残された魚が出てくる。時々雷雨が来て火が消え川が増水し、稲妻が木や給油所に落ちる。雨上がりには虹。スマホ: 左ドラッグ移動・右ドラッグ視点・右タップで真ん中を壊す"
 	help.add_theme_font_size_override("font_size", 17)
 	help.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
 	help.add_theme_constant_override("shadow_offset_x", 1)
@@ -2757,7 +3967,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.041 起動中…"
+	debug_label.text = "DEBUG v0.051 起動中…"
 	layer.add_child(debug_label)
 	# crosshair: attacks hit the centre of the screen
 	var cross := Label.new()
@@ -2814,6 +4024,22 @@ func _build_hud() -> void:
 	if jp_font: can_btn.add_theme_font_override("font", jp_font)
 	can_btn.visible = false
 	layer.add_child(can_btn)
+	bucket_btn = Button.new()
+	bucket_btn.text = "バケツ"
+	bucket_btn.custom_minimum_size = Vector2(130, 64)
+	bucket_btn.set_anchors_preset(Control.PRESET_CENTER_LEFT)
+	bucket_btn.position = Vector2(12, -32)
+	bucket_btn.pressed.connect(func() -> void: _use_bucket())
+	if jp_font: bucket_btn.add_theme_font_override("font", jp_font)
+	layer.add_child(bucket_btn)
+	pump_btn = Button.new()
+	pump_btn.text = "ポンプ"
+	pump_btn.custom_minimum_size = Vector2(130, 64)
+	pump_btn.set_anchors_preset(Control.PRESET_CENTER_LEFT)
+	pump_btn.position = Vector2(12, -112)
+	pump_btn.pressed.connect(func() -> void: _use_pump())
+	if jp_font: pump_btn.add_theme_font_override("font", jp_font)
+	layer.add_child(pump_btn)
 
 func _update_hud() -> void:
 	var tool: Dictionary = TOOLS[tool_level]
@@ -2833,6 +4059,12 @@ func _update_hud() -> void:
 		can_btn.visible = carrying_can or (not riding_dozer and \
 			(Vector2(player.position.x, player.position.z).distance_to(PUMP_POS) < 7.0 \
 			or (dozer != null and player.position.distance_to(dozer.position) < 5.5)))
+	hud_label.text += "\nバケツ %d/%dL（Bで汲む／注ぐ）" % [int(bucket_litres), int(BUCKET_MAX)]
+	if pump_owned:
+		var pstate := "P：吸水口をセット" if pump_state == 0 else (
+			"P：放水口をセット" if pump_state == 1 else
+			"稼働中 %dL移送（Pで停止）" % int(pump_moved))
+		hud_label.text += "\nポンプ %s" % pstate
 	if carrying_can:
 		hud_label.text += "\n携行缶20L所持：ブルドーザーのそばでGで注ぐ" 
 	if riding_dozer:
@@ -2847,7 +4079,7 @@ func _update_hud() -> void:
 	if help_label:
 		# help sits below however many HUD lines are showing (driving and
 		# notice lines used to overlap it)
-		help_label.offset_top = 24.0 + (hud_label.text.count("\n") + 1) * 37.0
+		help_label.offset_top = 24.0 + (hud_label.text.count("\n") + 1) * 40.0
 
 # ---------- destruction ----------
 func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3) -> void:
@@ -3048,6 +4280,12 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
 				ignitions.append([body.global_position, false])
 			money += int(body.get_meta("value", 45))
 			destroyed += 1
+			if body.has_meta("rebuild"):
+				# villagers will put this house part back later (v0.045);
+				# the wait keeps a fresh hole yours for a while
+				var spec: Dictionary = (body.get_meta("rebuild") as Dictionary).duplicate()
+				spec["wait"] = 14.0
+				rebuild_queue.append(spec)
 			_fracture_block(body, center)
 			body.queue_free()
 	# unfreeze nearby blocks so unsupported parts collapse,
@@ -3064,6 +4302,13 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
 		var body: Object = r["collider"]
 		if body is RigidBody3D and body.has_meta("destructible"):
 			body.freeze = false
+	# villagers run from a blast, then come back to rebuild (v0.045)
+	for v in villagers:
+		var vnode: Node3D = v["node"]
+		if vnode.position.distance_to(center) < radius + 4.0:
+			v["flee"] = 2.5
+			var away := vnode.position - center
+			v["flee_dir"] = atan2(away.x, away.z)
 	# launch mobs
 	for m in mobs:
 		var node: Node3D = m["node"]
@@ -3102,6 +4347,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			_update_hud()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_F:
 		_toggle_dozer()
+	if event is InputEventKey and event.pressed and event.keycode == KEY_B:
+		_use_bucket()
+	if event is InputEventKey and event.pressed and event.keycode == KEY_P:
+		_use_pump()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_G:
 		_use_jerrycan()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_Q:
@@ -3155,13 +4404,19 @@ func _walk(delta: float, input_dir: Vector2) -> void:
 	# river current: inside the channel the water carries you downstream
 	# and buoys you up; a dam-break flood carries you much harder
 	var pri := river_info(Vector2(player.position.x, player.position.z))
-	if pri["dist"] < 2.1 and player.position.y < pri["water_y"] + 0.35 \
-			and player.position.y > pri["water_y"] - 2.2:
+	var water_y_eff: float = pri["water_y"]
+	if float(pri["s"]) >= dam_lake_s0 and float(pri["s"]) <= dam_lake_s1 \
+			and not dam_lake.is_empty():
+		# float on the dam lake's real surface, walk its dry bed
+		water_y_eff = _pool_surface_y(dam_lake) \
+			if float(dam_lake["volume"]) > 0.5 else -100.0
+	if pri["dist"] < 2.1 and player.position.y < water_y_eff + 0.35 \
+			and player.position.y > water_y_eff - 2.2:
 		var cdir: Vector2 = pri["dir"]
 		var strength := 2.6 + (6.5 if surge_time > 0.0 else 0.0)
 		player.velocity.x += cdir.x * strength
 		player.velocity.z += cdir.y * strength
-		var float_y: float = pri["water_y"] - 0.55
+		var float_y: float = water_y_eff - 0.55
 		if player.position.y < float_y:
 			player.velocity.y = maxf(player.velocity.y,
 				(float_y - player.position.y) * 3.5)
@@ -3188,6 +4443,20 @@ func _walk(delta: float, input_dir: Vector2) -> void:
 
 func _update_river_world(delta: float) -> void:
 	_update_foam(delta)
+	if dam_bed_exposed:
+		flop_time += delta
+		for f in dam_bed_fish:
+			var root: Node3D = f["root"]
+			var ph: float = f["phase"]
+			root.rotation.z = sin(flop_time * 7.0 + ph) * 0.55
+			root.position.y = float(f["base_y"]) \
+				+ absf(sin(flop_time * 7.0 + ph)) * 0.14
+	# river inflow refills the dam lake toward full (v0.050); the
+	# pump at 400L/s outruns it, a bucket does not
+	if not dam_lake.is_empty() and surge_time <= 0.0:
+		var missing := _dam_lake_full() - float(dam_lake["volume"])
+		if missing > 0.0:
+			_pool_add(dam_lake, minf(DAM_LAKE_INFLOW * delta, missing))
 	if surge_time > 0.0:
 		surge_time -= delta
 		surge_s += delta * 11.0
@@ -3246,8 +4515,10 @@ func _physics_process(delta: float) -> void:
 	input_dir += touch_move
 	input_dir = input_dir.limit_length(1.0)
 	_update_weather(delta)
+	_update_pump(delta)
 	_update_river_world(delta)
 	_update_fires(delta)
+	_update_villagers(delta)
 	if riding_dozer:
 		_update_dozer(delta, -input_dir.y, -input_dir.x)
 		player.rotation.y = yaw
@@ -3255,7 +4526,7 @@ func _physics_process(delta: float) -> void:
 	else:
 		_walk(delta, input_dir)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.041 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.051 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -3368,7 +4639,7 @@ func _run_selftest() -> void:
 			if c is MultiMeshInstance3D:
 				wool_batches += 1
 	check.call("sheep wool batched (%d)" % wool_batches, wool_batches >= 80)
-	check.call("treasure chests placed (%d)" % chest_count, chest_count == 6)
+	check.call("treasure chests placed (%d)" % chest_count, chest_count == 8)
 	check.call("trees planted (%d)" % tree_count, tree_count >= 40)
 	check.call("terrain indexed smooth (%d verts)" % terrain_vertex_count, terrain_vertex_count == (GRID + 1) * (GRID + 1))
 	check.call("pre-placed torches lit (%d)" % placed_torches.size(), placed_torches.size() >= 10)
@@ -3600,10 +4871,245 @@ func _run_selftest() -> void:
 	rain_level = 0.0
 	_update_weather(0.01)
 	check.call("river back to normal after rain", river_mi.position.y < 0.05)
+	# tree fire (v0.042): fire at a tree base takes the tree, foliage
+	# burns away and a stump is left; rain-soaked trees do not catch
+	var tree0: Dictionary = tree_records[0]
+	_ignite((tree0["pos"] as Vector3) + Vector3(0, 1.0, 0), 9.0, true)
+	for i in 8:
+		_update_fires(0.6)
+		await get_tree().physics_frame
+	check.call("fire spreads to a tree (%d burning)" % burning_trees.size(),
+		burning_trees.size() > 0 or trees_burned > 0)
+	for i in 16:
+		_update_fires(0.6)
+		await get_tree().physics_frame
+	check.call("tree burns down to a stump (%d)" % trees_burned,
+		trees_burned >= 1 and int(tree0["state"]) == 2)
 	_trigger_surge()
 	check.call("dam break triggers flood", surge_time > 0.0 and surge_wave.visible)
 	surge_time = 0.0
 	surge_wave.visible = false
+	# thunderstorm (v0.043): lightning sets a tree burning through
+	# the rain, and a rainbow follows when the storm passes
+	var tree1: Dictionary = {}
+	for rec in tree_records:
+		if int(rec["state"]) == 0:
+			tree1 = rec
+			break
+	_set_rain(true)
+	var strikes_before := lightning_count
+	_strike_lightning(tree1["pos"])
+	check.call("lightning strikes and tree catches in rain",
+		lightning_count == strikes_before + 1 and int(tree1["state"]) == 1)
+	for i in 4:
+		_update_fires(0.6)
+		await get_tree().physics_frame
+	check.call("struck tree keeps burning in rain",
+		int(tree1["state"]) != 0)
+	day_hour = 9.0
+	_set_rain(false)
+	check.call("rainbow after the storm", rainbow_timer > 0.0)
+	for i in 12:
+		_update_weather(0.1)
+	check.call("rainbow arc fades in", rainbow_alpha > 0.2 and rainbow_root.visible)
+	# forest regeneration (v0.044): the stump from the tree-fire test
+	# sprouts and grows back into a living tree; rain speeds it up
+	check.call("stump queued for regrowth", regrowing_trees.size() >= 1)
+	for i in 30:
+		_update_regrowing(5.0)
+	check.call("stump regrows into a tree (%d)" % trees_regrown,
+		trees_regrown >= 1 and int(tree0["state"]) == 0)
+	# bucket & bounded water (v0.046): volume is conserved exactly
+	check.call("village pond placed (%d pools)" % pools.size(), pools.size() >= 1)
+	var pond: Dictionary = pools[0]
+	var pond_vol0 := float(pond["volume"])
+	var pond_depth0 := _pool_depth(pond)
+	bucket_litres = 0.0
+	_use_bucket_at(Vector3(POND_POS.x, _pool_surface_y(pond), POND_POS.y))
+	check.call("scooping pond fills bucket 50L", bucket_litres == BUCKET_MAX)
+	check.call("pond volume drops by exactly the bucket",
+		absf(float(pond["volume"]) - (pond_vol0 - BUCKET_MAX)) < 0.01
+		and _pool_depth(pond) < pond_depth0)
+	var dry_spot := Vector3(4.0, height_at(4.0, 34.0), 34.0)
+	var pools_before := pools.size()
+	_use_bucket_at(dry_spot)
+	check.call("pouring on dry ground makes a pool that holds the water",
+		bucket_litres == 0.0 and pools.size() == pools_before + 1
+		and absf(float(pools[pools.size() - 1]["volume"]) - BUCKET_MAX) < 0.01
+		and _pool_depth(pools[pools.size() - 1]) > 0.005)
+	_use_bucket_at(Vector3(dry_spot.x, _pool_surface_y(pools[pools.size() - 1]), dry_spot.z))
+	check.call("scooping the puddle back empties it",
+		bucket_litres == BUCKET_MAX
+		and float(pools[pools.size() - 1]["volume"]) < 0.5)
+	bucket_litres = 0.0
+	var sea_spot := Vector3(0.0, SEA_Y, 78.0)
+	_use_bucket_at(sea_spot)
+	check.call("scooping the sea fills without draining a pool",
+		bucket_litres == BUCKET_MAX
+		and absf(float(pond["volume"]) - (pond_vol0 - BUCKET_MAX)) < 0.01)
+	bucket_litres = 0.0
+	# portable pump (v0.047): buy at the pond, drain it into a new pool
+	player.position = Vector3(POND_POS.x + 2.6, height_at(POND_POS.x + 2.6, POND_POS.y - 1.6) + 1.0, POND_POS.y - 1.6)
+	money = PUMP_COST - 1
+	_use_pump_at(Vector3(POND_POS.x, _pool_surface_y(pond), POND_POS.y))
+	check.call("pump not bought when short of money", not pump_owned)
+	money = PUMP_COST + 2000
+	_use_pump_at(Vector3(POND_POS.x, _pool_surface_y(pond), POND_POS.y))
+	check.call("pump bought beside the pond", pump_owned and money == 2000)
+	var pond_before_pump := float(pond["volume"])
+	_use_pump_at(Vector3(POND_POS.x, _pool_surface_y(pond), POND_POS.y))
+	check.call("pump intake set on the pond", pump_state == 1)
+	var pump_dry := Vector3(2.0, height_at(2.0, 34.0), 34.0)
+	var pools_before_pump := pools.size()
+	_use_pump_at(pump_dry)
+	# outlet near the emptied puddle refills that basin instead of
+	# spawning a second overlapping pool (v0.049)
+	check.call("pump running into a pool basin", pump_state == 2
+		and not pump_dest.is_empty())
+	_update_pump(1.0)
+	var pumped_pool: Dictionary = pools[pools.size() - 1]
+	check.call("one second moves exactly 400L pond to pool",
+		absf(float(pond["volume"]) - (pond_before_pump - PUMP_RATE)) < 0.01
+		and absf(float(pumped_pool["volume"]) - PUMP_RATE) < 0.01
+		and absf(pump_moved - PUMP_RATE) < 0.01)
+	_use_pump_at(pump_dry)
+	check.call("pump stops on P", pump_state == 0)
+	# sea intake is unbounded: the pool gains, the pond is untouched
+	var pond_before_sea := float(pond["volume"])
+	_use_pump_at(sea_spot)
+	_use_pump_at(Vector3(pump_dry.x, _pool_surface_y(pumped_pool), pump_dry.z))
+	_update_pump(0.5)
+	check.call("sea intake fills pool without draining pond",
+		absf(float(pumped_pool["volume"]) - (PUMP_RATE + PUMP_RATE * 0.5)) < 0.01
+		and absf(float(pond["volume"]) - pond_before_sea) < 0.01)
+	_use_pump_at(pump_dry)
+	# dousing (v0.049): a bucket poured on flames, then pump discharge
+	var douse_spot := Vector3(8.0, height_at(8.0, 34.0) + 0.6, 34.0)
+	_ignite(douse_spot, 9.0, true)
+	var doused_before := fires_doused
+	bucket_litres = BUCKET_MAX
+	_use_bucket_at(douse_spot)
+	check.call("bucket of water puts the fire out",
+		bucket_litres == 0.0 and fires_doused > doused_before
+		and steam_puffs.size() > 0)
+	_ignite(douse_spot, 9.0, true)
+	doused_before = fires_doused
+	_use_pump_at(Vector3(POND_POS.x, _pool_surface_y(pond), POND_POS.y))
+	_use_pump_at(douse_spot)
+	_update_pump(0.5)
+	check.call("pump discharge puts the fire out",
+		fires_doused > doused_before and pump_state == 2)
+	_use_pump_at(douse_spot)
+	# underground lake (v0.049): bounded like the pond, treasure on bed
+	var lake_pool: Dictionary = {}
+	for pool in pools:
+		if pool["name"] == "地下湖":
+			lake_pool = pool
+	check.call("underground lake is a bounded pool (%dL)" % int(lake_pool.get("volume", 0)),
+		not lake_pool.is_empty() and float(lake_pool["volume"]) > 5000.0)
+	var lake_vol0 := float(lake_pool["volume"])
+	bucket_litres = 0.0
+	_use_bucket_at(Vector3(2.2, _pool_surface_y(lake_pool), 20.0))
+	check.call("scooping the lake drops only the lake",
+		bucket_litres == BUCKET_MAX
+		and absf(float(lake_pool["volume"]) - (lake_vol0 - BUCKET_MAX)) < 0.01)
+	bucket_litres = 0.0
+	# standing on the surface above the lake must not scoop it through rock
+	player.position = Vector3(2.2, height_at(2.2, 20.0) + 1.0, 20.0)
+	_use_bucket_at(Vector3(2.2, height_at(2.2, 20.0), 20.0))
+	check.call("surface above lake cannot scoop it",
+		absf(float(lake_pool["volume"]) - (lake_vol0 - BUCKET_MAX)) < 0.01)
+	bucket_litres = 0.0
+	# pump can drain it dry, and pouring back refills the same basin
+	player.position = Vector3(2.2, UNDER_Y + 1.0, 23.5)
+	_use_pump_at(Vector3(2.2, _pool_surface_y(lake_pool), 20.0))
+	_use_pump_at(Vector3(-3.0, UNDER_Y, 20.0))
+	for i in 40:
+		_update_pump(1.0)
+	check.call("pump drains the lake dry for its treasure",
+		float(lake_pool["volume"]) < 0.5)
+	_use_pump_at(Vector3(-3.0, UNDER_Y, 20.0))
+	bucket_litres = BUCKET_MAX
+	_use_bucket_at(Vector3(2.2, UNDER_Y + 0.1, 20.0))
+	check.call("pouring into the dry basin refills the same lake",
+		bucket_litres == 0.0
+		and absf(float(lake_pool["volume"]) - BUCKET_MAX) < 0.01)
+	# dam lake (v0.050): bounded volume behind the dam; draining it
+	# weakens the break, overfilling strengthens it
+	check.call("dam lake is a bounded pool (%dL)" % int(dam_lake.get("volume", 0)),
+		not dam_lake.is_empty() and _dam_lake_full() > 15000.0)
+	_pool_add(dam_lake, _dam_lake_full() - float(dam_lake["volume"]))
+	var dam_center: Vector2 = dam_lake["center"]
+	var dam_vol0 := float(dam_lake["volume"])
+	bucket_litres = 0.0
+	_use_bucket_at(Vector3(dam_center.x, _pool_surface_y(dam_lake), dam_center.y))
+	check.call("scooping the dam lake drops only the lake",
+		bucket_litres == BUCKET_MAX
+		and absf(float(dam_lake["volume"]) - (dam_vol0 - BUCKET_MAX)) < 0.01
+		and dam_lake_mi.position.y < 0.0)
+	bucket_litres = 0.0
+	var dam_before_pump := float(dam_lake["volume"])
+	if pump_state != 0:  # earlier lake test left it set up
+		_stop_pump("test reset")
+	_use_pump_at(Vector3(dam_center.x, _pool_surface_y(dam_lake), dam_center.y))
+	_use_pump_at(Vector3(dam_center.x + 14.0,
+		height_at(dam_center.x + 14.0, dam_center.y), dam_center.y))
+	_update_pump(1.0)
+	check.call("pump drains dam lake 400L in a second (state%d vol%d want%d src%s dst%s)" % [
+		pump_state, int(dam_lake["volume"]), int(dam_before_pump - PUMP_RATE),
+		str(pump_source.get("name", "-")), str(pump_dest.get("name", "-"))],
+		absf(float(dam_lake["volume"]) - (dam_before_pump - PUMP_RATE)) < 0.01)
+	_use_pump_at(Vector3(dam_center.x + 14.0, 0.0, dam_center.y))
+	_pool_take(dam_lake, float(dam_lake["volume"]))
+	surge_time = 0.0
+	_trigger_surge()
+	check.call("breaking an empty dam makes no flood",
+		surge_time == 0.0 and not surge_wave.visible)
+	_pool_add(dam_lake, _dam_lake_full() * 1.6)
+	var dam_over := float(dam_lake["volume"])
+	_trigger_surge()
+	check.call("overfilled dam breaks harder and empties",
+		surge_time > 7.0 and float(dam_lake["volume"]) < dam_over * 0.2)
+	surge_time = 0.0
+	surge_wave.visible = false
+	_pool_add(dam_lake, _dam_lake_full() - float(dam_lake["volume"]))
+	# dam-lake bed treasure (v0.051): draining exposes chest + stranded
+	# fish, refilling submerges them again
+	check.call("sunken chest waits on the dam lake bed",
+		is_instance_valid(dam_chest) and dam_bed_fish.size() == 3
+		and not dam_bed_exposed)
+	_pool_take(dam_lake, float(dam_lake["volume"]) * 0.9)
+	check.call("drained dam lake strands fish on the bed",
+		dam_bed_exposed
+		and (dam_bed_fish[0]["root"] as Node3D).visible)
+	_update_river_world(0.2)
+	check.call("stranded fish flop on the exposed bed",
+		absf((dam_bed_fish[0]["root"] as Node3D).rotation.z) > 0.01)
+	_pool_add(dam_lake, _dam_lake_full() - float(dam_lake["volume"]))
+	check.call("refilled dam lake hides the bed again",
+		not dam_bed_exposed
+		and not (dam_bed_fish[0]["root"] as Node3D).visible)
+	# villagers rebuild (v0.045): breaking house wall queues the parts,
+	# builders walk over, hammer, and the real blocks stand again
+	check.call("three villagers in the village", villagers.size() == 3)
+	var queue_before := rebuild_queue.size()
+	var gy14 := height_at(14.0, 3.5)
+	_explode(Vector3(14.0, gy14 + 1.3, 3.5), 0.9, 2)
+	await get_tree().physics_frame
+	check.call("broken house parts queued for rebuild (%d)" % rebuild_queue.size(),
+		rebuild_queue.size() > queue_before)
+	for entry in rebuild_queue:
+		entry["wait"] = 0.0
+	var rebuilt_before := blocks_rebuilt
+	for v in villagers:
+		v["flee"] = 0.0
+		if not rebuild_queue.is_empty():
+			var ep: Vector3 = rebuild_queue[0]["pos"]
+			(v["node"] as Node3D).position = Vector3(ep.x, height_at(ep.x, ep.z + 1.2), ep.z + 1.2)
+	for i in 40:
+		_update_villagers(0.5)
+	check.call("villagers rebuilt house parts (%d)" % blocks_rebuilt,
+		blocks_rebuilt > rebuilt_before)
 	print("SELFTEST DONE fails=%d" % fails.size())
 	get_tree().quit(1 if fails.size() > 0 else 0)
 
@@ -3722,6 +5228,144 @@ func _take_shot(place: String) -> void:
 			yaw = 0.0
 			pitch = -0.12
 			_update_weather(0.05)
+		"treefire":
+			# nearest tree to a fixed point, set alight and partly burned
+			var best: Dictionary = tree_records[0]
+			var best_d := 1e9
+			for rec in tree_records:
+				var tp: Vector3 = rec["pos"]
+				var td := Vector2(tp.x - 30.0, tp.z - 5.0).length()
+				if td < best_d:
+					best_d = td
+					best = rec
+			_ignite_tree(best)
+			for i in 3:
+				_update_fires(0.6)
+			var bp: Vector3 = best["pos"]
+			player.position = bp + Vector3(-6.5, 2.6, 8.5)
+			yaw = atan2(-(bp.x - player.position.x), -(bp.z - player.position.z))
+			pitch = -0.12
+		"storm":
+			_set_rain(true)
+			rain_level = 1.0
+			weather_timer = 999.0
+			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+			yaw = 0.0
+			pitch = -0.05
+			_strike_lightning(Vector3(-7.0, height_at(-7.0, 2.0), 2.0))
+			lightning_t = -999.0  # hold the bolt for the shot
+			_update_weather(0.05)
+		"rainbow":
+			day_hour = 9.0
+			rainbow_timer = 45.0
+			weather_timer = 999.0
+			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+			yaw = 0.0
+			pitch = 0.12
+			for i in 14:
+				_update_weather(0.1)
+		"regrow":
+			# burn the nearest tree to a stump, then catch it mid-regrowth:
+			# trunk part-grown, canopy a young crown above the stump
+			var best2: Dictionary = tree_records[0]
+			var best2_d := 1e9
+			for rec in tree_records:
+				var tp2: Vector3 = rec["pos"]
+				var td2 := Vector2(tp2.x - 30.0, tp2.z - 5.0).length()
+				if td2 < best2_d:
+					best2_d = td2
+					best2 = rec
+			_ignite_tree(best2)
+			for i in 12:
+				_update_burning_trees(0.6)
+			for fire in fires:  # flames die during the 20 s rest
+				if is_instance_valid(fire["root"]):
+					fire["root"].queue_free()
+			fires.clear()
+			for i in 7:
+				_update_regrowing(5.0)  # rest + sprout, young tree
+			var bp2: Vector3 = best2["pos"]
+			player.position = bp2 + Vector3(-6.5, 2.2, 8.5)
+			yaw = atan2(-(bp2.x - player.position.x), -(bp2.z - player.position.z))
+			pitch = -0.1
+		"rebuild":
+			# smash a hole in the green-roof house wall; a builder is
+			# already at the hole hammering a plank back into place
+			var gyh := height_at(-1.0, 10.0)
+			_explode(Vector3(-1.0, gyh + 1.3, 10.0), 0.85, 2)
+			for entry in rebuild_queue:
+				entry["wait"] = 0.0
+			var v0: Dictionary = villagers[0]
+			(v0["node"] as Node3D).position = Vector3(0.4, height_at(0.4, 10.0), 10.0)
+			for i in 10:
+				_update_villagers(0.18)
+			player.position = Vector3(6.5, height_at(6.5, 17.5) + 1.8, 17.5)
+			yaw = atan2(-(-0.5 - player.position.x), -(10.5 - player.position.z))
+			pitch = -0.1
+		"bucket":
+			# scoop several buckets out of the pond first, so the lowered
+			# waterline against the gauge pole is what the shot shows
+			bucket_litres = 0.0
+			for i in 8:
+				_use_bucket_at(Vector3(POND_POS.x, _pool_surface_y(pools[0]), POND_POS.y))
+				bucket_litres = 0.0
+			_use_bucket_at(Vector3(POND_POS.x, _pool_surface_y(pools[0]), POND_POS.y))
+			player.position = Vector3(POND_POS.x + 2.6,
+				height_at(POND_POS.x + 2.6, POND_POS.y + 5.2) + 1.4, POND_POS.y + 5.2)
+			yaw = atan2(-(POND_POS.x - player.position.x),
+				-(POND_POS.y - player.position.z))
+			pitch = -0.32
+		"pump":
+			# pump draining the pond into a new pool beside it: unit,
+			# blue hoses, splash, and the fresh water all in frame
+			pump_owned = true
+			_use_pump_at(Vector3(POND_POS.x, _pool_surface_y(pools[0]), POND_POS.y))
+			var out_spot := Vector3(POND_POS.x + 3.4,
+				height_at(POND_POS.x + 3.4, POND_POS.y + 2.8), POND_POS.y + 2.8)
+			_use_pump_at(out_spot)
+			_update_pump(1.5)
+			player.position = Vector3(POND_POS.x + 0.4,
+				height_at(POND_POS.x + 0.4, POND_POS.y + 10.8) + 2.4, POND_POS.y + 10.8)
+			yaw = atan2(-(POND_POS.x + 1.5 - player.position.x),
+				-(POND_POS.y + 1.0 - player.position.z))
+			pitch = -0.3
+		"douse":
+			# fire beside the pond, pump spraying onto it: flames just
+			# died, steam rising, hoses and the fresh pool in frame
+			var fire_spot := Vector3(POND_POS.x + 3.6,
+				height_at(POND_POS.x + 3.6, POND_POS.y + 2.6) + 0.6, POND_POS.y + 2.6)
+			_ignite(fire_spot, 9.0, true)
+			pump_owned = true
+			_use_pump_at(Vector3(POND_POS.x, _pool_surface_y(pools[0]), POND_POS.y))
+			_use_pump_at(fire_spot)
+			_update_pump(0.6)
+			for i in 3:
+				_update_fires(0.18)
+			player.position = Vector3(POND_POS.x + 0.2,
+				height_at(POND_POS.x + 0.2, POND_POS.y + 11.0) + 2.4, POND_POS.y + 11.0)
+			yaw = atan2(-(POND_POS.x + 1.8 - player.position.x),
+				-(POND_POS.y + 1.2 - player.position.z))
+			pitch = -0.3
+		"lake":
+			# pump most of the underground lake out first: lowered water,
+			# chest and ore emerging on the bed, sign in frame
+			for pool in pools:
+				if pool["name"] == "地下湖":
+					_pool_take(pool, float(pool["volume"]) * 0.82)
+			player.position = Vector3(2.2, UNDER_Y + 1.6, 25.6)
+			yaw = 0.0
+			pitch = -0.22
+		"damlake":
+			# most of the dam lake pumped out: sunken ribbon surface,
+			# exposed channel bed, dam and sign in frame
+			_pool_take(dam_lake, float(dam_lake["volume"]) * 0.93)
+			_show_notice("ダム湖を抜いた（残り約%dL）底の宝箱と魚が見えた" % int(dam_lake["volume"]))
+			var dl_rp := river_point_at(dam_lake_s1 - 2.0)
+			var dl_pos: Vector3 = dl_rp["pos"]
+			player.position = dl_pos + Vector3(-10.5, 5.2, -8.5)
+			yaw = atan2(-(dl_pos.x - player.position.x),
+				-(dl_pos.z - player.position.z))
+			pitch = -0.24
 		"vault":
 			player.position = Vector3(-54.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
@@ -3735,7 +5379,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v0.041 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.051 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
