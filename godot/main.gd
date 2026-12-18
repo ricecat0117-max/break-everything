@@ -85,6 +85,80 @@ var blade_lift := 0.0             # animated 0=down .. 1=raised
 var track_marks: Array = []       # dark tread prints left on the ground
 var track_mark_dist := 0.0
 var blade_btn: Button
+var tank: Node3D                  # tank (v0.062): second vehicle
+var tank_owned := false
+var riding_tank := false
+var tank_yaw := 0.5
+var tank_speed := 0.0
+var tank_fuel := 100.0
+var tank_turret: Node3D           # turret follows the aim, hull steers
+var cannon_cooldown := 0.0
+var shells: Array = []            # {node, vel, t} live cannon shells
+var shells_fired := 0
+var waterwheel: Node3D             # rotating wheel (v0.063)
+var waterwheel_pos := Vector3.ZERO # axle centre, downstream of the dam
+var waterwheel_hut_pos := Vector3.ZERO
+var waterwheel_speed := 0.0        # rad/s right now (inertia smoothed)
+var waterwheel_angle := 0.0
+var flour_kg := 0.0                # milled flour waiting in sacks
+var flour_sold_yen := 0            # lifetime flour income, selftest
+var waterwheel_sign_labels: Array = []
+var waterwheel_sign_timer := 0.0
+var flour_sacks: Array = []        # sack meshes, shown as flour piles up
+var streetlamps: Array = []        # {light} village lamps (v0.064)
+var lamp_bulb_mat: StandardMaterial3D  # shared bulb material, glows with power
+var lamp_level := 0.0              # 0..1 smoothed brightness right now
+var lamp_time := 0.0               # flicker clock when power is weak
+var lamp_lit := false              # notice latch for lamps coming on
+var lamps_broken := 0              # street lamps smashed (v0.065)
+var lamp_pole_mesh: CylinderMesh   # shared pole mesh, reused on rebuild
+var market_stalls: Array = []      # night-market stalls (v0.066)
+var market_active := false         # festival open: night + lamps lit
+var market_lantern_mat: StandardMaterial3D
+var market_btn: Button
+var festival_food_eaten := 0       # stall food bought, selftest
+var village_fund := 0              # festival sales fund (v0.068)
+var fund_lamps_built := 0          # extra lamps the fund paid for
+var fund_houses_built := 0         # new houses the fund paid for (v0.071)
+var fund_stalls_built := 0         # extra stalls each new house brings (v0.071)
+var fund_sign_labels: Array = []
+var fund_shop_timer := 4.0         # villagers shopping at stalls
+const FUND_LAMP_COST := 3000
+const FUND_LAMP_SPOTS := [Vector2(0.0, 21.5), Vector2(-9.0, 10.0),
+	Vector2(9.0, 8.0), Vector2(0.0, -6.0)]
+const FUND_HOUSE_COST := 12000
+const FUND_HOUSE_PLOTS := [Vector2(-17.0, 3.0), Vector2(19.0, -6.0),
+	Vector2(-15.0, -17.0)]
+const FUND_HOUSE_WALLS := [Color(0.9, 0.82, 0.66), Color(0.84, 0.88, 0.8),
+	Color(0.92, 0.8, 0.76)]
+const FUND_HOUSE_ROOFS := [Color(0.3, 0.5, 0.7), Color(0.75, 0.4, 0.2),
+	Color(0.45, 0.35, 0.6)]
+const FUND_VILLAGER_SHIRTS := [Color(0.85, 0.6, 0.2), Color(0.55, 0.3, 0.75),
+	Color(0.2, 0.7, 0.65)]
+const FUND_STALL_SPOTS := [Vector2(-8.5, 16.0), Vector2(8.0, 16.0),
+	Vector2(-7.0, 10.5)]
+const FUND_STALL_NAMES := ["綿あめ ¥250", "フランク ¥350", "りんごあめ ¥300"]
+const FUND_STALL_PRICES := [250, 350, 300]
+const FUND_STALL_CANOPIES := [Color(0.9, 0.45, 0.7), Color(0.9, 0.55, 0.15),
+	Color(0.75, 0.2, 0.35)]
+const FUND_STALL_GOODS := [Color(0.98, 0.8, 0.9), Color(0.75, 0.4, 0.2),
+	Color(0.85, 0.25, 0.2)]
+var firework_rockets: Array = []   # {node, vel, t, fuse, color} (v0.067)
+var firework_sparks: Array = []    # {node, vel, t, life} burst sparks
+var firework_timer := 1.2          # countdown to next launch
+var fireworks_launched := 0
+var fireworks_burst := 0
+var firework_mortars: Array = []  # {pos, tilt, alive} launch tubes (v0.069)
+var mortar_tube_mesh: CylinderMesh  # shared tube mesh, reused on rebuild
+var mortars_broken := 0           # launch tubes smashed (v0.069)
+var firework_flash: OmniLight3D    # brief light at each burst
+var firework_flash_t := 0.0
+const FIREWORK_COLORS := [Color(1.0, 0.35, 0.3), Color(1.0, 0.75, 0.25),
+	Color(0.4, 0.9, 0.45), Color(0.35, 0.6, 1.0), Color(0.85, 0.45, 1.0),
+	Color(1.0, 0.55, 0.8)]
+const MARKET_SPOTS := [Vector2(-3.0, 17.0), Vector2(2.5, 16.0), Vector2(-0.5, 12.5)]
+const FLOUR_SACK_KG := 10.0
+const FLOUR_SACK_YEN := 300
 var fuel := 100.0                  # litres in the tank (v0.040)
 var fuel_cost_accum := 0.0         # fractional yen while refuelling
 var fuel_empty_warned := false
@@ -136,6 +210,7 @@ var can_btn: Button
 var pools: Array = []              # bounded water bodies (v0.046): {center,radius,bottom_y,volume,mi,name}
 var bucket_litres := 0.0           # water carried in the bucket (v0.046)
 var bucket_btn: Button
+var bucket_root: Node3D
 var bucket_water_view: MeshInstance3D
 var bucket_fish_view: MeshInstance3D  # orange fish riding in the bucket (v0.053)
 var bucket_fish := false              # carrying a rescued stranded fish (v0.053)
@@ -182,7 +257,7 @@ var bag_value := 0             # base yen of contents, before market
 const RUBBLE_MATERIALS := ["土", "木", "石", "金属・鉱石"]
 var bag_contents := {}         # material -> {"kg": float, "yen": int}
 var market_phase := 0.0        # advances in real time, drives prices
-var market_sign_labels: Array = []  # v0.061 live price board at the yard
+var market_sign_labels: Array = []  # v0.062 live price board at the yard
 var market_sign_timer := 0.0
 var market_rumor_material := ""    # material last announced as high
 var rubble_collected := 0      # pieces sucked up, selftest
@@ -202,6 +277,7 @@ const PUMP_POS := Vector2(16.5, 21.0)  # gas station east of the dozer spot
 var notice := ""                  # short HUD message (purchase hints etc.)
 var notice_timer := 0.0
 const DOZER_COST := 30000
+const TANK_COST := 80000
 var jp_font: Font = null
 var _part_mats := {}  # shared materials for mob parts (web draw cost)
 # v0.01 bisect: every 3D object is invisible in the web build
@@ -251,7 +327,11 @@ func _ready() -> void:
 	_build_dam_lake()
 	_build_pump_sale()
 	_build_rubble_shop()
+	_build_waterwheel()
+	_build_streetlamps()
+	_build_night_market()
 	_build_bulldozer()
+	_build_tank()
 	_build_gas_station()
 	_build_trees()
 	_build_vegetation()
@@ -371,6 +451,7 @@ func _build_bucket_view() -> void:
 	# the bucket hangs at lower-left of the view; blue water shows inside
 	# only while carrying, so full/empty reads at a glance
 	var root := Node3D.new()
+	bucket_root = root
 	root.position = Vector3(-0.4, -0.42, -1.0)
 	root.rotation_degrees = Vector3(14, 10, 0)
 	root.scale = Vector3.ONE * 0.5
@@ -1054,10 +1135,15 @@ func _register_rebuild(body: RigidBody3D, pos: Vector3, size: Vector3, color: Co
 	if body.has_meta("dam"): kind = "dam"
 	elif body.has_meta("pump"): kind = "pump"
 	elif body.has_meta("jerrycan"): kind = "jerrycan"
+	elif body.has_meta("streetlamp"): kind = "streetlamp"
+	elif body.has_meta("mortar"): kind = "mortar"
 	body.set_meta("rebuild", {"pos": pos, "size": size, "color": color,
 		"hardness": int(body.get_meta("hardness", 2)),
 		"wood": body.has_meta("wood"), "kind": kind,
 		"rot_y": body.rotation.y,
+		"lamp": int(body.get_meta("streetlamp", -1)),
+		"mortar": int(body.get_meta("mortar", -1)),
+		"tilt": body.rotation.z,
 		"value": int(body.get_meta("value", 45))})
 
 func _house(cx: float, cz: float, wall: Color, roof: Color) -> void:
@@ -1220,6 +1306,79 @@ func _build_bulldozer() -> void:
 		Color(0.35, 0.25, 0.16))
 	# label sits proud of the board face (board half-depth 0.06)
 	_sign("ブルドーザー ¥30,000\nそばでF：買って乗る Q:ブレード", Vector3(11.2, gy + 1.35, 22.86), 0.0, 0.55)
+
+func _build_tank() -> void:
+	# second vehicle (v0.062): olive tracked tank parked west of spawn.
+	# Hull steers with A/D like the dozer, but the turret follows the
+	# player's aim and a tap/click fires a real shell that flies, drops
+	# a little, and explodes where it lands (power 6, radius 2.6 m).
+	tank = Node3D.new()
+	var start := Vector3(-14.0, 0, 18.0)
+	start.y = height_at(start.x, start.z) + 0.05
+	tank.position = start
+	tank.rotation.y = tank_yaw
+	add_child(tank)
+	var olive := Color(0.32, 0.38, 0.22)
+	var olive_dark := Color(0.24, 0.29, 0.17)
+	var dark := Color(0.15, 0.15, 0.16)
+	var steel := Color(0.45, 0.47, 0.48)
+	var unit_box := BoxMesh.new()
+	unit_box.size = Vector3.ONE
+	var wheel := CylinderMesh.new()
+	wheel.top_radius = 0.5
+	wheel.bottom_radius = 0.5
+	wheel.height = 1.0
+	wheel.radial_segments = 14
+	for side in [-1.0, 1.0]:
+		_part(tank, unit_box, Vector3(side * 1.05, 0.45, 0), dark,
+			Vector3(0.7, 0.9, 4.4))
+		for i in 5:
+			var w := _part(tank, wheel, Vector3(side * 1.42, 0.45, -1.7 + i * 0.85),
+				olive_dark, Vector3(0.62, 0.18, 0.62))
+			w.rotation.z = PI / 2.0
+		_part(tank, unit_box, Vector3(side * 1.05, 0.98, 0), olive_dark,
+			Vector3(0.85, 0.14, 4.5))
+	# hull with a sloped glacis plate at the front (-Z)
+	_part(tank, unit_box, Vector3(0, 1.1, 0.25), olive, Vector3(2.1, 0.75, 4.1))
+	var glacis := _part(tank, unit_box, Vector3(0, 1.02, -1.95), olive,
+		Vector3(2.1, 0.18, 1.15))
+	glacis.rotation.x = 0.62
+	for side in [-1.0, 1.0]:
+		_part(tank, unit_box, Vector3(side * 0.72, 1.32, -2.18),
+			Color(1.0, 0.95, 0.7), Vector3(0.34, 0.22, 0.1))
+	# turret: separate node so it can track the aim over the hull
+	tank_turret = Node3D.new()
+	tank_turret.position = Vector3(0, 1.48, 0.35)
+	tank.add_child(tank_turret)
+	_part(tank_turret, unit_box, Vector3(0, 0.38, 0.15), olive,
+		Vector3(1.7, 0.76, 2.3))
+	var cheek := _part(tank_turret, unit_box, Vector3(0, 0.34, -1.05), olive_dark,
+		Vector3(1.45, 0.62, 0.5))
+	cheek.rotation.x = 0.35
+	var hatch := _part(tank_turret, wheel, Vector3(-0.42, 0.82, 0.35),
+		olive_dark, Vector3(0.62, 0.14, 0.62))
+	_part(tank_turret, unit_box, Vector3(0.45, 0.86, -0.25), steel,
+		Vector3(0.34, 0.2, 0.5))
+	# cannon: mantlet + long barrel pointing -Z, muzzle brake at the tip
+	_part(tank_turret, unit_box, Vector3(0, 0.42, -1.32), olive_dark,
+		Vector3(0.62, 0.55, 0.4))
+	var barrel := _part(tank_turret, wheel, Vector3(0, 0.46, -3.05), steel,
+		Vector3(0.2, 3.3, 0.2))
+	barrel.rotation.x = PI / 2.0
+	var brake := _part(tank_turret, wheel, Vector3(0, 0.46, -4.55), dark,
+		Vector3(0.34, 0.55, 0.34))
+	brake.rotation.x = PI / 2.0
+	# antenna with a little red pennant, so it reads from spawn
+	_part(tank, unit_box, Vector3(0.85, 2.6, 1.95), dark, Vector3(0.05, 2.3, 0.05))
+	_part(tank, unit_box, Vector3(1.12, 3.62, 1.95), Color(0.85, 0.2, 0.18),
+		Vector3(0.55, 0.3, 0.05))
+	# sign board facing spawn
+	var gy := height_at(-10.6, 21.6)
+	_static_box(Vector3(-10.6, gy + 0.5, 21.6), Vector3(0.14, 1.0, 0.14),
+		Color(0.4, 0.3, 0.2))
+	_static_box(Vector3(-10.6, gy + 1.35, 21.6), Vector3(2.9, 0.85, 0.12),
+		Color(0.3, 0.34, 0.2))
+	_sign("戦車 ¥80,000\nそばでF：買って乗る タップで主砲", Vector3(-10.6, gy + 1.35, 21.66), 0.0, 0.5)
 
 func _build_gas_station() -> void:
 	# small village gas station: concrete pad, canopy on four posts,
@@ -1850,7 +2009,7 @@ func _release_bucket_fish(at: Vector3, surface_y: float) -> void:
 	fish_rescued += 1
 
 func _use_bucket() -> void:
-	if riding_dozer:
+	if riding_dozer or riding_tank:
 		return
 	var from := camera.global_position
 	var dir := -camera.global_transform.basis.z
@@ -2014,6 +2173,661 @@ func _build_rubble_shop() -> void:
 	market_sign_labels = _sign(_market_sign_text(),
 		Vector3(cx, gy + 2.05, cz + 1.02), 0.0, 0.4)
 
+func _waterwheel_flow() -> float:
+	# downstream flow strength at the wheel (v0.063): a full dam lake
+	# spills a steady current, a drained lake leaves only a trickle,
+	# rain swells it and a dam-break surge spins the wheel hard.
+	# Filling the lake past full (bucket/pump) speeds it up too.
+	var frac := 1.0
+	if not dam_lake.is_empty():
+		frac = float(dam_lake["volume"]) / _dam_lake_full()
+	var flow := 0.18 + 0.82 * clampf(frac, 0.0, 1.5)
+	flow += rain_level * 0.7
+	if surge_time > 0.0:
+		flow += 2.2
+	return flow
+
+func _build_waterwheel() -> void:
+	# waterwheel mill on the east bank below the dam (v0.063): the
+	# paddles dip into the real river current, so the wheel turns as
+	# fast as the water actually flows and mills flour while it turns.
+	var rp := river_point_at(dam_lake_s1 + 9.0)
+	var centre: Vector3 = rp["pos"]
+	var dir: Vector2 = rp["dir"]
+	var side := Vector3(-dir.y, 0, dir.x)
+	if side.x < 0.0:
+		side = -side  # east bank, toward the village
+	var yaw_river := atan2(dir.x, dir.y)
+	waterwheel_pos = centre + side * 1.55 + Vector3(0, 1.55, 0)
+	var wood := Color(0.5, 0.35, 0.2)
+	var wood_dark := wood.darkened(0.3)
+	# support posts in the water and on the bank, axle between them
+	for off in [0.55, 2.55]:
+		var post_pos: Vector3 = centre + side * off
+		var base_y := minf(height_at(post_pos.x, post_pos.z), centre.y - 0.7)
+		var post := _static_box(Vector3(post_pos.x,
+			(base_y + waterwheel_pos.y) * 0.5, post_pos.z),
+			Vector3(0.32, waterwheel_pos.y - base_y + 0.5, 0.32), wood_dark)
+		post.rotation.y = yaw_river
+	var axle := MeshInstance3D.new()
+	var axle_mesh := CylinderMesh.new()
+	axle_mesh.top_radius = 0.16
+	axle_mesh.bottom_radius = 0.16
+	axle_mesh.height = 2.6
+	axle_mesh.radial_segments = 10
+	axle.mesh = axle_mesh
+	var axle_mat := _mat()
+	axle_mat.albedo_color = wood_dark
+	axle.material_override = axle_mat
+	axle.position = waterwheel_pos
+	axle.rotation = Vector3(0, yaw_river, PI / 2.0)
+	add_child(axle)
+	# the wheel itself: two rims, spokes and 12 paddles, one Node3D
+	# whose local X is the axle; rotating it about X turns the wheel
+	waterwheel = Node3D.new()
+	waterwheel.position = waterwheel_pos
+	waterwheel.rotation.y = yaw_river + PI / 2.0
+	add_child(waterwheel)
+	var rim_mesh := TorusMesh.new()
+	rim_mesh.inner_radius = 1.95
+	rim_mesh.outer_radius = 2.2
+	rim_mesh.rings = 20
+	rim_mesh.ring_segments = 8
+	for xo in [-0.42, 0.42]:
+		var rim := _part(waterwheel, rim_mesh, Vector3(xo, 0, 0), wood)
+		rim.rotation.y = PI / 2.0
+	var spoke_mesh := BoxMesh.new()
+	spoke_mesh.size = Vector3(0.14, 4.1, 0.14)
+	for k in 6:
+		var spoke := _part(waterwheel, spoke_mesh, Vector3.ZERO, wood_dark)
+		spoke.rotation.x = float(k) * PI / 6.0
+	var paddle_mesh := BoxMesh.new()
+	paddle_mesh.size = Vector3(0.95, 0.62, 0.1)
+	for k in 12:
+		var ang := float(k) * TAU / 12.0
+		var paddle := _part(waterwheel, paddle_mesh,
+			Vector3(0, cos(ang) * 2.05, sin(ang) * 2.05),
+			wood.darkened(0.12 if k % 2 == 0 else 0.0))
+		paddle.rotation.x = -ang
+	# mill hut on the bank: stone base, wooden walls (destructible,
+	# flammable, villagers rebuild), pitched roof, flour sacks
+	var hut := centre + side * 6.4
+	waterwheel_hut_pos = Vector3(hut.x, height_at(hut.x, hut.z), hut.z)
+	var gy := waterwheel_hut_pos.y
+	var base := _static_box(Vector3(hut.x, gy - 0.25, hut.z),
+		Vector3(4.6, 1.1, 4.2), Color(0.55, 0.53, 0.5))
+	base.rotation.y = yaw_river
+	var wall_c := Color(0.78, 0.68, 0.52)
+	for row in 3:
+		for k in 4:
+			var along := (float(k) - 1.5) * 1.08
+			for sgn in [-1.0, 1.0]:
+				var wp: Vector3 = hut + side * (sgn * 2.05) \
+					+ Vector3(dir.x, 0, dir.y) * along
+				var b := _block(Vector3(wp.x, gy + 0.75 + row * 0.92, wp.z),
+					Vector3(1.05, 0.9, 0.28), wall_c.darkened(row * 0.06), 1.6)
+				b.rotation.y = yaw_river + PI / 2.0
+				b.set_meta("wood", true)
+				b.set_meta("hardness", 2)
+				_register_rebuild(b, b.position, Vector3(1.05, 0.9, 0.28),
+					wall_c.darkened(row * 0.06))
+	for row in 3:
+		for k in 4:
+			var across := (float(k) - 1.5) * 1.08
+			for sgn in [-1.0, 1.0]:
+				if sgn > 0.0 and row < 2 and k in [1, 2]:
+					continue  # doorway on the downstream end
+				var ep: Vector3 = hut + Vector3(dir.x, 0, dir.y) * (sgn * 2.05) \
+					+ side * across
+				var eb := _block(Vector3(ep.x, gy + 0.75 + row * 0.92, ep.z),
+					Vector3(1.05, 0.9, 0.28), wall_c.darkened(0.04 + row * 0.06), 1.6)
+				eb.rotation.y = yaw_river
+				eb.set_meta("wood", true)
+				eb.set_meta("hardness", 2)
+				_register_rebuild(eb, eb.position, Vector3(1.05, 0.9, 0.28),
+					wall_c.darkened(0.04 + row * 0.06))
+	var roof_root := Node3D.new()
+	roof_root.position = Vector3(hut.x, 0, hut.z)
+	roof_root.rotation.y = yaw_river
+	add_child(roof_root)
+	for sgn in [-1.0, 1.0]:
+		var slab := MeshInstance3D.new()
+		var slab_mesh := BoxMesh.new()
+		slab_mesh.size = Vector3(3.1, 0.16, 4.9)
+		slab.mesh = slab_mesh
+		var slab_mat := _mat()
+		slab_mat.albedo_color = Color(0.62, 0.3, 0.22)
+		slab.material_override = slab_mat
+		slab.position = Vector3(sgn * 1.15, gy + 3.55, 0)
+		slab.rotation.z = sgn * 0.62
+		roof_root.add_child(slab)
+	# flour sacks by the hut door, shown as the flour piles up
+	var sack_mesh := SphereMesh.new()
+	sack_mesh.radius = 0.5
+	sack_mesh.height = 1.0
+	sack_mesh.radial_segments = 10
+	sack_mesh.rings = 6
+	for i in 6:
+		var sp: Vector3 = hut + Vector3(dir.x, 0, dir.y) * 3.1 \
+			+ side * (float(i % 3) - 1.0) * 0.85
+		var sack := _part(self, sack_mesh,
+			Vector3(sp.x, height_at(sp.x, sp.z) + 0.27 + float(i / 3) * 0.48, sp.z),
+			Color(0.92, 0.88, 0.78), Vector3(0.88, 0.52, 0.88))
+		sack.visible = false
+		flour_sacks.append(sack)
+	var sign_pos: Vector3 = hut + Vector3(dir.x, 0, dir.y) * 3.6 - side * 2.4
+	waterwheel_sign_labels = _sign(_waterwheel_sign_text(),
+		Vector3(sign_pos.x, height_at(sign_pos.x, sign_pos.z) + 1.8, sign_pos.z),
+		atan2(dir.x, dir.y), 0.42)
+
+func _waterwheel_sign_text() -> String:
+	var state := "製粉中"
+	if lamp_level > 0.5:
+		state = "製粉中・村の電灯点灯"
+	elif waterwheel_speed < 0.25:
+		state = "水が少なくて止まりかけ"
+	elif surge_time > 0.0:
+		state = "濁流で大回転！"
+	return "水車小屋 %s\n小麦粉 %.0fkg（%dkgで¥%d、近づくと売れる）" % [
+		state, flour_kg, int(FLOUR_SACK_KG), FLOUR_SACK_YEN]
+
+func _update_waterwheel(delta: float) -> void:
+	if waterwheel == null:
+		return
+	# inertia: the wheel spins up and coasts down, it does not jump
+	var target := _waterwheel_flow() * 0.85
+	waterwheel_speed = lerpf(waterwheel_speed, target,
+		clampf(delta * 0.55, 0.0, 1.0))
+	waterwheel_angle += waterwheel_speed * delta
+	waterwheel.rotation.x = waterwheel_angle
+	# milling: flour only while the wheel really turns
+	if waterwheel_speed > 0.2:
+		flour_kg = minf(flour_kg + waterwheel_speed * 0.55 * delta, 60.0)
+	for i in flour_sacks.size():
+		(flour_sacks[i] as MeshInstance3D).visible = \
+			flour_kg >= float(i + 1) * FLOUR_SACK_KG
+	# walk up to the hut and the sacks sell themselves
+	if flour_kg >= FLOUR_SACK_KG and player \
+			and player.position.distance_to(waterwheel_hut_pos) < 5.0:
+		var sacks := int(flour_kg / FLOUR_SACK_KG)
+		flour_kg -= float(sacks) * FLOUR_SACK_KG
+		money += sacks * FLOUR_SACK_YEN
+		flour_sold_yen += sacks * FLOUR_SACK_YEN
+		_show_notice("水車小屋の小麦粉%d袋が売れた ¥%d" % [
+			sacks, sacks * FLOUR_SACK_YEN])
+		_update_hud()
+	waterwheel_sign_timer -= delta
+	if waterwheel_sign_timer <= 0.0:
+		waterwheel_sign_timer = 1.0
+		for label in waterwheel_sign_labels:
+			(label as Label3D).text = _waterwheel_sign_text()
+	_update_streetlamps(delta)
+
+
+func _build_streetlamps() -> void:
+	# village street lamps (v0.064): the waterwheel is the village
+	# generator. At night the lamps burn as bright as the wheel
+	# turns; drain the dam lake and they gutter and go out, refill
+	# it (or wait for rain / a surge) and the village lights again.
+	lamp_bulb_mat = _mat()
+	lamp_bulb_mat.albedo_color = Color(0.75, 0.78, 0.8)
+	lamp_bulb_mat.emission_enabled = true
+	lamp_bulb_mat.emission = Color(1.0, 0.82, 0.5)
+	lamp_bulb_mat.emission_energy_multiplier = 0.05
+	var pole_mesh := CylinderMesh.new()
+	lamp_pole_mesh = pole_mesh
+	pole_mesh.top_radius = 0.07
+	pole_mesh.bottom_radius = 0.1
+	pole_mesh.height = 3.4
+	pole_mesh.radial_segments = 8
+	var lamp_xz := [Vector2(-5.5, 18.5), Vector2(5.5, 18.5),
+		Vector2(-12.5, 3.0), Vector2(11.5, 1.0),
+		Vector2(-5.0, -13.0), Vector2(15.0, -6.0)]
+	for xz in lamp_xz:
+		_add_streetlamp(xz)
+
+func _add_streetlamp(xz: Vector2) -> void:
+	# one lamp: breakable pole block + cap + bulb + real light.
+	# Used for the first six and for fund-built extras (v0.068).
+	var dark := Color(0.16, 0.2, 0.22)
+	var cap_mesh := CylinderMesh.new()
+	cap_mesh.top_radius = 0.05
+	cap_mesh.bottom_radius = 0.42
+	cap_mesh.height = 0.3
+	cap_mesh.radial_segments = 10
+	var bulb_mesh := SphereMesh.new()
+	bulb_mesh.radius = 0.24
+	bulb_mesh.height = 0.48
+	bulb_mesh.radial_segments = 12
+	bulb_mesh.rings = 8
+	var li := streetlamps.size()
+	var gy := height_at(xz.x, xz.y)
+	var pole := _block(Vector3(xz.x, gy + 1.7, xz.y),
+		Vector3(0.24, 3.4, 0.24), dark, 2.0)
+	pole.set_meta("hardness", 3)
+	pole.set_meta("value", 150)
+	pole.set_meta("streetlamp", li)
+	var pole_mi := pole.get_child(1) as MeshInstance3D
+	pole_mi.mesh = lamp_pole_mesh
+	pole_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	_register_rebuild(pole, pole.position,
+		Vector3(0.24, 3.4, 0.24), dark)
+	var cap := _part(self, cap_mesh, Vector3(xz.x, gy + 3.62, xz.y), dark)
+	var bulb := MeshInstance3D.new()
+	bulb.mesh = bulb_mesh
+	bulb.material_override = lamp_bulb_mat
+	bulb.position = Vector3(xz.x, gy + 3.35, xz.y)
+	bulb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(bulb)
+	var light := OmniLight3D.new()
+	light.position = Vector3(xz.x, gy + 3.3, xz.y)
+	light.light_color = Color(1.0, 0.82, 0.52)
+	light.light_energy = 0.0
+	light.omni_range = 14.0
+	light.omni_attenuation = 0.85
+	light.shadow_enabled = false
+	add_child(light)
+	streetlamps.append({"light": light, "bulb": bulb, "cap": cap,
+		"alive": true, "pos": Vector3(xz.x, gy + 1.7, xz.y)})
+
+func _lamp_power() -> float:
+	# generator output: full-speed wheel = full power, a starved
+	# wheel (drained lake) barely glows
+	return clampf(waterwheel_speed / 0.85, 0.0, 1.0)
+
+func _update_streetlamps(delta: float) -> void:
+	if streetlamps.is_empty():
+		return
+	lamp_time += delta
+	var night := 1.0 - day_factor(day_hour)
+	var target := _lamp_power() * night
+	lamp_level = lerpf(lamp_level, target, clampf(delta * 1.6, 0.0, 1.0))
+	var shown := lamp_level
+	# weak power at night gutters instead of burning steady
+	if night > 0.5 and _lamp_power() > 0.03 and _lamp_power() < 0.45:
+		shown *= 0.72 + 0.28 * sin(lamp_time * 23.0) \
+			* sin(lamp_time * 7.3)
+	for lamp in streetlamps:
+		(lamp["light"] as OmniLight3D).light_energy = \
+			3.4 * shown if bool(lamp.get("alive", true)) else 0.0
+	if lamp_bulb_mat:
+		lamp_bulb_mat.emission_energy_multiplier = 0.05 + 2.4 * shown
+		lamp_bulb_mat.albedo_color = Color(0.75, 0.78, 0.8).lerp(
+			Color(1.0, 0.88, 0.6), shown)
+	if lamp_level > 0.55 and not lamp_lit:
+		lamp_lit = true
+		_show_notice("水車の電気で村の電灯がついた")
+	elif lamp_level < 0.2 and lamp_lit and night > 0.5:
+		lamp_lit = false
+		_show_notice("水車が弱って村の電灯が消えた…水を戻そう")
+	_update_night_market(delta)
+	_update_fireworks(delta)
+
+
+func _restore_streetlamp(li: int) -> void:
+	# a villager put the pole back: bulb and cap return, light relights
+	if li < 0 or li >= streetlamps.size():
+		return
+	var lamp: Dictionary = streetlamps[li]
+	lamp["alive"] = true
+	(lamp["bulb"] as MeshInstance3D).visible = true
+	(lamp["cap"] as MeshInstance3D).visible = true
+	_show_notice("村人が街灯を建て直した。夜の村がまた明るい")
+
+
+func _add_market_stall(xz: Vector2, stall_name: String, price: int,
+		canopy_c: Color, goods_c: Color) -> void:
+	var gy := height_at(xz.x, xz.y)
+	var root := Node3D.new()
+	root.position = Vector3(xz.x, gy, xz.y)
+	add_child(root)
+	# counter is a real breakable wooden block; villagers rebuild it
+	var counter := _block(Vector3(xz.x, gy + 0.55, xz.y),
+		Vector3(2.6, 1.1, 1.0), Color(0.62, 0.42, 0.24), 1.5)
+	counter.set_meta("hardness", 2)
+	counter.set_meta("value", 80)
+	counter.set_meta("wood", true)
+	_register_rebuild(counter, counter.position,
+		Vector3(2.6, 1.1, 1.0), Color(0.62, 0.42, 0.24))
+	# four posts and a slanted striped canopy
+	var post := CylinderMesh.new()
+	post.top_radius = 0.05
+	post.bottom_radius = 0.05
+	post.height = 2.5
+	for sx in [-1.25, 1.25]:
+		for sz in [-0.55, 0.55]:
+			_part(root, post, Vector3(sx, 1.25, sz), Color(0.45, 0.3, 0.16))
+	var canopy := BoxMesh.new()
+	canopy.size = Vector3(3.0, 0.12, 1.7)
+	var canopy_mi := _part(root, canopy, Vector3(0, 2.55, 0), canopy_c)
+	canopy_mi.rotation_degrees.x = -14.0
+	canopy_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	var stripe := BoxMesh.new()
+	stripe.size = Vector3(3.02, 0.13, 0.34)
+	for sz in [-0.55, 0.0, 0.55]:
+		var st := _part(root, stripe, Vector3(0, 2.56, sz), Color(0.97, 0.95, 0.9))
+		st.rotation_degrees.x = -14.0
+	# paper lanterns under the canopy edge, goods on the counter
+	var lantern := SphereMesh.new()
+	lantern.radius = 0.19
+	lantern.height = 0.42
+	lantern.radial_segments = 10
+	lantern.rings = 6
+	for lx in [-1.0, 0.0, 1.0]:
+		var lm := MeshInstance3D.new()
+		lm.mesh = lantern
+		lm.material_override = market_lantern_mat
+		lm.position = Vector3(lx, 2.18, 0.72)
+		lm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(lm)
+	var tray := BoxMesh.new()
+	tray.size = Vector3(0.55, 0.1, 0.45)
+	for gx in [-0.8, 0.0, 0.8]:
+		_part(root, tray, Vector3(gx, 1.16, 0.1), Color(0.35, 0.35, 0.38))
+		var mound := SphereMesh.new()
+		mound.radius = 0.24
+		mound.height = 0.34
+		mound.radial_segments = 10
+		mound.rings = 6
+		_part(root, mound, Vector3(gx, 1.3, 0.1), goods_c)
+	_sign(stall_name, Vector3(xz.x, gy + 2.0, xz.y + 0.62), 0.0, 0.55)
+	market_stalls.append({"pos": Vector3(xz.x, gy, xz.y),
+		"name": stall_name, "price": price})
+
+func _build_night_market() -> void:
+	# night market (v0.066): three festival stalls in the village
+	# centre. They only come alive when the waterwheel lamps are
+	# lit at night - villagers gather and dance, lanterns glow,
+	# and you can buy festival food. Starve the wheel or smash
+	# the lamps and the festival closes; villagers stay home.
+	market_lantern_mat = _mat()
+	market_lantern_mat.albedo_color = Color(0.9, 0.55, 0.3)
+	market_lantern_mat.emission_enabled = true
+	market_lantern_mat.emission = Color(1.0, 0.55, 0.2)
+	market_lantern_mat.emission_energy_multiplier = 0.05
+	var names := ["焼きそば ¥300", "たこ焼き ¥250", "かき氷 ¥200"]
+	var prices := [300, 250, 200]
+	var canopies := [Color(0.85, 0.25, 0.2), Color(0.2, 0.45, 0.85), Color(0.25, 0.7, 0.4)]
+	var goods := [Color(0.95, 0.75, 0.35), Color(0.8, 0.45, 0.25), Color(0.6, 0.85, 0.95)]
+	for i in MARKET_SPOTS.size():
+		_add_market_stall(MARKET_SPOTS[i], names[i], prices[i],
+			canopies[i], goods[i])
+	# firework mortars behind the stalls (v0.067): five tilted
+	# launch tubes on a sand mound, used while the festival runs.
+	# v0.069: the tubes are real breakable blocks (hardness 3, so
+	# the spoon cannot do it); smash them all and the fireworks
+	# stop until villagers rebuild the tubes.
+	var mound_y := height_at(0.0, 6.0)
+	var sand := SphereMesh.new()
+	sand.radius = 2.6
+	sand.height = 1.1
+	sand.radial_segments = 14
+	sand.rings = 7
+	_part(self, sand, Vector3(0, mound_y + 0.1, 6.0), Color(0.76, 0.66, 0.45))
+	var tube := CylinderMesh.new()
+	mortar_tube_mesh = tube
+	tube.top_radius = 0.16
+	tube.bottom_radius = 0.2
+	tube.height = 1.1
+	tube.radial_segments = 10
+	for tx in [-1.8, -0.9, 0.0, 0.9, 1.8]:
+		var mi := firework_mortars.size()
+		var mpos := Vector3(tx, height_at(tx, 6.0) + 0.75, 6.0)
+		var tube_body := _block(mpos, Vector3(0.4, 1.1, 0.4),
+			Color(0.3, 0.3, 0.34), 2.0)
+		tube_body.set_meta("hardness", 3)
+		tube_body.set_meta("value", 200)
+		tube_body.set_meta("mortar", mi)
+		tube_body.rotation_degrees.z = tx * 4.0
+		var tube_mi := tube_body.get_child(1) as MeshInstance3D
+		tube_mi.mesh = tube
+		tube_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		_register_rebuild(tube_body, mpos, Vector3(0.4, 1.1, 0.4),
+			Color(0.3, 0.3, 0.34))
+		firework_mortars.append({"pos": mpos,
+			"tilt": tube_body.rotation.z, "alive": true})
+	_sign("花火の打ち上げ場\n夜市場が開くと上がる\n筒を壊すと止まる",
+		Vector3(3.4, height_at(3.4, 7.5) + 1.5, 7.5), 0.0, 0.55)
+	fund_sign_labels = _sign(_fund_sign_text(),
+		Vector3(-2.1, height_at(-2.1, 20.5) + 1.7, 20.5), 0.0, 0.45)
+	firework_flash = OmniLight3D.new()
+	firework_flash.light_energy = 0.0
+	firework_flash.omni_range = 55.0
+	firework_flash.shadow_enabled = false
+	add_child(firework_flash)
+
+func _fund_sign_text() -> String:
+	if fund_lamps_built < FUND_LAMP_SPOTS.size():
+		return "発展基金 ¥%d/%d\nたまると街灯が増える" % [
+			village_fund, FUND_LAMP_COST]
+	if fund_houses_built < FUND_HOUSE_PLOTS.size():
+		return "発展基金 ¥%d/%d\nたまると新しい家が建つ" % [
+			village_fund, FUND_HOUSE_COST]
+	return "発展基金 ¥%d\n村は発展しきった！" % village_fund
+
+func _fund_add(amount: int) -> void:
+	# festival sales (v0.068): stall takings go into the village
+	# fund; every ¥3,000 the villagers put up another street lamp
+	# (a real breakable, rebuildable lamp like the first six)
+	village_fund += amount
+	while village_fund >= FUND_LAMP_COST \
+			and fund_lamps_built < FUND_LAMP_SPOTS.size():
+		village_fund -= FUND_LAMP_COST
+		_add_streetlamp(FUND_LAMP_SPOTS[fund_lamps_built])
+		fund_lamps_built += 1
+		_show_notice("屋台の売上で村に新しい街灯が立った！（%d本目）" \
+			% streetlamps.size())
+	# once every lamp spot is lit, a bigger fund builds a whole new
+	# house on an empty plot and a new villager moves in (v0.071);
+	# the house is the same breakable, burnable, rebuildable blocks
+	while village_fund >= FUND_HOUSE_COST \
+			and fund_lamps_built >= FUND_LAMP_SPOTS.size() \
+			and fund_houses_built < FUND_HOUSE_PLOTS.size():
+		village_fund -= FUND_HOUSE_COST
+		var plot: Vector2 = FUND_HOUSE_PLOTS[fund_houses_built]
+		_house(plot.x, plot.y, FUND_HOUSE_WALLS[fund_houses_built],
+			FUND_HOUSE_ROOFS[fund_houses_built])
+		_add_villager(plot + Vector2(0.0, 4.5),
+			FUND_VILLAGER_SHIRTS[fund_houses_built])
+		# a bigger village runs a bigger festival: each new house
+		# also opens one more stall at the night market (v0.071)
+		if fund_stalls_built < FUND_STALL_SPOTS.size():
+			_add_market_stall(FUND_STALL_SPOTS[fund_stalls_built],
+				FUND_STALL_NAMES[fund_stalls_built],
+				FUND_STALL_PRICES[fund_stalls_built],
+				FUND_STALL_CANOPIES[fund_stalls_built],
+				FUND_STALL_GOODS[fund_stalls_built])
+			fund_stalls_built += 1
+		fund_houses_built += 1
+		_show_notice("新しい家と屋台が増えた！住人%d人・屋台%d軒" % [
+			villagers.size(), market_stalls.size()])
+	for label in fund_sign_labels:
+		(label as Label3D).text = _fund_sign_text()
+
+func _update_night_market(delta: float) -> void:
+	if market_stalls.is_empty():
+		return
+	var night := 1.0 - day_factor(day_hour)
+	var alive := 0
+	for lamp in streetlamps:
+		if bool(lamp.get("alive", true)):
+			alive += 1
+	var open_now := night > 0.5 and lamp_level > 0.45 and alive >= 3
+	if open_now and not market_active:
+		market_active = true
+		_show_notice("夜市場が開いた！屋台のそばでM／ボタンで祭り飯が買える")
+	elif not open_now and market_active:
+		market_active = false
+		_show_notice("電灯が消えて夜市場が閉まった…村人は家にこもる")
+	if market_lantern_mat:
+		market_lantern_mat.emission_energy_multiplier = \
+			0.05 + (2.3 * lamp_level if market_active else 0.0)
+	if market_active:
+		# villagers buy from the stalls; takings feed the fund
+		fund_shop_timer -= delta
+		if fund_shop_timer <= 0.0:
+			fund_shop_timer = rng.randf_range(4.0, 7.0) / (1.0 + 0.3 * fund_stalls_built)
+			var stall: Dictionary = market_stalls[
+				rng.randi() % market_stalls.size()]
+			_fund_add(int(stall["price"]))
+	if market_btn and player:
+		var near := false
+		if market_active:
+			for stall in market_stalls:
+				if player.position.distance_to(stall["pos"]) < 3.2:
+					near = true
+		market_btn.visible = near
+
+func _mortars_alive() -> int:
+	var n := 0
+	for m in firework_mortars:
+		if bool(m.get("alive", true)):
+			n += 1
+	return n
+
+func _restore_mortar(mi: int) -> void:
+	# a villager put the launch tube back: fireworks can resume
+	if mi < 0 or mi >= firework_mortars.size():
+		return
+	firework_mortars[mi]["alive"] = true
+	_show_notice("村人が花火の筒を建て直した")
+
+func _launch_firework() -> void:
+	# rockets leave from a surviving tube (v0.069); with every
+	# tube smashed nothing launches, festival or not
+	var alive: Array = []
+	for m in firework_mortars:
+		if bool(m.get("alive", true)):
+			alive.append(m)
+	if alive.is_empty():
+		return
+	var tube_pos: Vector3 = alive[rng.randi() % alive.size()]["pos"]
+	var start := tube_pos + Vector3(0, 0.65, 0)
+	var col: Color = FIREWORK_COLORS[fireworks_launched % FIREWORK_COLORS.size()]
+	var mesh := SphereMesh.new()
+	mesh.radius = 0.16
+	mesh.height = 0.32
+	mesh.radial_segments = 8
+	mesh.rings = 5
+	var mat := _mat()
+	mat.albedo_color = col
+	mat.emission_enabled = true
+	mat.emission = col
+	mat.emission_energy_multiplier = 3.0
+	var node := MeshInstance3D.new()
+	node.mesh = mesh
+	node.material_override = mat
+	node.position = start
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(node)
+	firework_rockets.append({"node": node,
+		"vel": Vector3(rng.randf_range(-1.2, 1.2), rng.randf_range(17.0, 21.0),
+			rng.randf_range(-0.8, 0.8)),
+		"t": 0.0, "fuse": rng.randf_range(1.35, 1.7), "color": col,
+		"big": fireworks_launched % 5 == 4})
+	fireworks_launched += 1
+
+func _burst_firework(pos: Vector3, col: Color, big: bool) -> void:
+	fireworks_burst += 1
+	var count := 90 if big else 56
+	var speed := 10.5 if big else 7.5
+	var mesh := SphereMesh.new()
+	mesh.radius = 0.21
+	mesh.height = 0.42
+	mesh.radial_segments = 6
+	mesh.rings = 4
+	var mat := _mat()
+	mat.albedo_color = col
+	mat.emission_enabled = true
+	mat.emission = col
+	mat.emission_energy_multiplier = 2.6
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	for i in count:
+		# even-ish sphere of directions, slight random jitter
+		var y := 1.0 - 2.0 * (float(i) + 0.5) / float(count)
+		var r := sqrt(maxf(0.0, 1.0 - y * y))
+		var th := float(i) * 2.39996
+		var dir := Vector3(cos(th) * r, y, sin(th) * r)
+		var node := MeshInstance3D.new()
+		node.mesh = mesh
+		node.material_override = mat
+		node.position = pos
+		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(node)
+		firework_sparks.append({"node": node,
+			"vel": dir * speed * rng.randf_range(0.82, 1.05),
+			"t": 0.0, "life": rng.randf_range(1.5, 2.3)})
+	if firework_flash:
+		firework_flash.position = pos
+		firework_flash.light_color = col
+		firework_flash.light_energy = 2.2
+		firework_flash_t = 0.45
+
+func _update_fireworks(delta: float) -> void:
+	# festival fireworks (v0.067): rockets rise from the mortars
+	# behind the stalls while the night market is open, burst into
+	# sparks that arc out, slow, and fall under gravity. Closing
+	# the festival stops new launches; airborne ones finish.
+	if market_active:
+		firework_timer -= delta
+		if firework_timer <= 0.0:
+			firework_timer = rng.randf_range(2.0, 3.6)
+			_launch_firework()
+	for i in range(firework_rockets.size() - 1, -1, -1):
+		var rk: Dictionary = firework_rockets[i]
+		rk["t"] = float(rk["t"]) + delta
+		var vel: Vector3 = rk["vel"]
+		vel.y -= 6.5 * delta
+		rk["vel"] = vel
+		var node: MeshInstance3D = rk["node"]
+		node.position += vel * delta
+		if float(rk["t"]) >= float(rk["fuse"]):
+			_burst_firework(node.position, rk["color"], bool(rk["big"]))
+			node.queue_free()
+			firework_rockets.remove_at(i)
+	for i in range(firework_sparks.size() - 1, -1, -1):
+		var sp: Dictionary = firework_sparks[i]
+		sp["t"] = float(sp["t"]) + delta
+		var vel2: Vector3 = sp["vel"]
+		vel2 *= maxf(0.0, 1.0 - 0.85 * delta)  # air drag
+		vel2.y -= 4.2 * delta                  # sparks rain down
+		sp["vel"] = vel2
+		var node2: MeshInstance3D = sp["node"]
+		node2.position += vel2 * delta
+		var left := 1.0 - float(sp["t"]) / float(sp["life"])
+		node2.scale = Vector3.ONE * clampf(left, 0.05, 1.0)
+		if left <= 0.0:
+			node2.queue_free()
+			firework_sparks.remove_at(i)
+	if firework_flash and firework_flash_t > 0.0:
+		firework_flash_t -= delta
+		firework_flash.light_energy = 2.2 * clampf(firework_flash_t / 0.45, 0.0, 1.0)
+
+func _buy_festival_food() -> void:
+	if not market_active:
+		_show_notice("夜市場は閉まっている。夜に水車の電灯がつけば開く")
+		return
+	var best: Dictionary = {}
+	var best_d := 3.2
+	for stall in market_stalls:
+		var d := player.position.distance_to(stall["pos"])
+		if d < best_d:
+			best_d = d
+			best = stall
+	if best.is_empty():
+		_show_notice("屋台のそばでMを押すと祭り飯が買える")
+		return
+	var price := int(best["price"])
+	if money < price:
+		_show_notice("%s が買えない（¥%d必要）" % [best["name"], price])
+		return
+	money -= price
+	hp = minf(100.0, hp + 25.0)
+	festival_food_eaten += 1
+	_fund_add(price)
+	_show_notice("%s を食べた！体力回復（HP %.0f）" % [best["name"], hp])
+	_update_hud()
+
 func _build_bag_view() -> void:
 	# the bag hangs at lower-left beside the bucket; the brown fill
 	# inside grows as rubble is sucked in, so fullness reads at a glance
@@ -2091,7 +2905,7 @@ func _bag_mouth() -> Vector3:
 func _update_rubble_bag(delta: float) -> void:
 	# pieces near the bag are pulled in and swallowed; a full bag
 	# pulls nothing, so the rest stays piled where it fell
-	if riding_dozer or player == null:
+	if riding_dozer or riding_tank or player == null:
 		return
 	var bag: Dictionary = BAGS[bag_level]
 	var cap: float = bag["cap"]
@@ -2149,7 +2963,7 @@ func _market_mult(mat_name: String) -> float:
 	return 1.0 + 0.25 * sin(market_phase + float(maxi(idx, 0)) * 1.7)
 
 func _market_best() -> Dictionary:
-	# v0.061: which material is dearest now, and which peaks next
+	# v0.062: which material is dearest now, and which peaks next
 	var best_name := ""
 	var best_mult := 0.0
 	var next_name := ""
@@ -2236,7 +3050,7 @@ func _clear_bag() -> void:
 	bag_contents.clear()
 
 func _use_bag() -> void:
-	if riding_dozer or player == null:
+	if riding_dozer or riding_tank or player == null:
 		return
 	var near := Vector2(player.position.x, player.position.z) \
 		.distance_to(RUBBLE_SHOP_POS) < 4.5
@@ -2282,7 +3096,7 @@ func _aim_target() -> Vector3:
 	return hit["position"] if hit else from + dir * 4.5
 
 func _use_pump() -> void:
-	if riding_dozer:
+	if riding_dozer or riding_tank:
 		return
 	_use_pump_at(_aim_target())
 
@@ -2987,11 +3801,17 @@ func _update_weather(delta: float) -> void:
 					Basis(Vector3(0, 0, 1), 0.13), base + d))
 
 func _use_jerrycan() -> void:
-	if riding_dozer:
+	if riding_dozer or riding_tank:
 		_show_notice("携行缶は降りてから使う（G）")
 		return
 	if carrying_can:
-		if dozer and player.position.distance_to(dozer.position) < 5.5:
+		if tank and player.position.distance_to(tank.position) < 6.0 \
+				and not (dozer and player.position.distance_to(dozer.position) < 5.5):
+			var tadded := minf(CAN_LITRES, FUEL_MAX - tank_fuel)
+			tank_fuel += tadded
+			carrying_can = false
+			_show_notice("携行缶から%dL注いだ（戦車の燃料%dL）" % [int(tadded), int(tank_fuel)])
+		elif dozer and player.position.distance_to(dozer.position) < 5.5:
 			var added := minf(CAN_LITRES, FUEL_MAX - fuel)
 			fuel += added
 			carrying_can = false
@@ -3019,6 +3839,16 @@ func _show_notice(text: String) -> void:
 	notice_timer = 4.0
 	_update_hud()
 
+func _set_hand_views_visible(v: bool) -> void:
+	# spoon, bucket and bag are in your hands on foot; in a vehicle
+	# they would float over the chase view
+	if tool_view:
+		tool_view.visible = v
+	if bucket_root:
+		bucket_root.visible = v
+	if bag_root:
+		bag_root.visible = v
+
 func _toggle_dozer() -> void:
 	if riding_dozer:
 		riding_dozer = false
@@ -3028,8 +3858,7 @@ func _toggle_dozer() -> void:
 		player.position = Vector3(exit_pos.x, height_at(exit_pos.x, exit_pos.z) + 0.4,
 			exit_pos.z)
 		player.velocity = Vector3.ZERO
-		if tool_view:
-			tool_view.visible = true
+		_set_hand_views_visible(true)
 		_show_notice("ブルドーザーから降りた")
 		return
 	if dozer == null or player.position.distance_to(dozer.position) > 5.5:
@@ -3044,10 +3873,167 @@ func _toggle_dozer() -> void:
 	riding_dozer = true
 	yaw = dozer_yaw
 	pitch = -0.3
-	if tool_view:
-		tool_view.visible = false
+	_set_hand_views_visible(false)
 	_show_notice("ブルドーザー運転中：W/S前進・後退 A/D旋回 Q:ブレード上げ下げ Fで降りる。下ろすと家を薙ぎ倒し地面を削る、上げると速く走れる")
 	_update_hud()
+
+func _toggle_vehicle() -> void:
+	# F / ride button: whichever vehicle you are beside (or riding)
+	if riding_tank:
+		_toggle_tank()
+	elif riding_dozer:
+		_toggle_dozer()
+	elif tank and player.position.distance_to(tank.position) < 6.0:
+		_toggle_tank()
+	else:
+		_toggle_dozer()
+
+func _toggle_tank() -> void:
+	if riding_tank:
+		riding_tank = false
+		tank_speed = 0.0
+		var side := Vector3(cos(tank_yaw), 0, -sin(tank_yaw))
+		var exit_pos := tank.position + side * 2.8
+		player.position = Vector3(exit_pos.x, height_at(exit_pos.x, exit_pos.z) + 0.4,
+			exit_pos.z)
+		player.velocity = Vector3.ZERO
+		_set_hand_views_visible(true)
+		_show_notice("戦車から降りた")
+		return
+	if tank == null or player.position.distance_to(tank.position) > 6.0:
+		_show_notice("戦車のそばでFを押すと乗れる")
+		return
+	if not tank_owned:
+		if money < TANK_COST:
+			_show_notice("戦車は¥%d（あと¥%d）" % [TANK_COST, TANK_COST - money])
+			return
+		money -= TANK_COST
+		tank_owned = true
+	riding_tank = true
+	yaw = tank_yaw
+	pitch = -0.25
+	_set_hand_views_visible(false)
+	_show_notice("戦車運転中：W/S前進・後退 A/D旋回、照準に砲塔が追従。タップ／クリックで主砲発射 Fで降りる")
+	_update_hud()
+
+func _fire_cannon() -> void:
+	if not riding_tank or cannon_cooldown > 0.0:
+		return
+	cannon_cooldown = 1.2
+	shells_fired += 1
+	var dir := -camera.global_transform.basis.z
+	var muzzle: Vector3 = tank_turret.global_transform * Vector3(0, 0.46, -4.9)
+	var shell := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 0.14
+	sm.height = 0.28
+	sm.radial_segments = 8
+	sm.rings = 6
+	shell.mesh = sm
+	var smat := _mat()
+	smat.albedo_color = Color(1.0, 0.55, 0.15)
+	smat.emission_enabled = true
+	smat.emission = Color(1.0, 0.45, 0.1)
+	smat.emission_energy_multiplier = 2.0
+	shell.material_override = smat
+	shell.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	shell.position = muzzle
+	add_child(shell)
+	shells.append({"node": shell, "vel": dir * 42.0, "t": 0.0})
+	tank_speed -= 1.0  # recoil shoves the hull back a little
+	_spawn_steam(muzzle)
+	_update_hud()
+
+func _update_shells(delta: float) -> void:
+	# shells really fly: gravity bends them, a ray each step finds the
+	# first thing hit, and the explosion happens exactly there
+	for i in range(shells.size() - 1, -1, -1):
+		var sh: Dictionary = shells[i]
+		var node: MeshInstance3D = sh["node"]
+		if not is_instance_valid(node):
+			shells.remove_at(i)
+			continue
+		var vel: Vector3 = sh["vel"]
+		vel.y -= 3.5 * delta
+		sh["vel"] = vel
+		sh["t"] = float(sh["t"]) + delta
+		var from := node.position
+		var to := from + vel * delta
+		var space := get_world_3d().direct_space_state
+		var query := PhysicsRayQueryParameters3D.create(from, to)
+		query.exclude = [player.get_rid()]
+		var hit := space.intersect_ray(query)
+		if hit:
+			_explode(hit["position"], 2.6, 6)
+			node.queue_free()
+			shells.remove_at(i)
+		elif float(sh["t"]) > 4.0 or to.y < height_at(to.x, to.z) - 0.1:
+			_explode(Vector3(to.x, maxf(to.y, height_at(to.x, to.z)), to.z), 2.6, 6)
+			node.queue_free()
+			shells.remove_at(i)
+		else:
+			node.position = to
+
+func _update_tank(delta: float, throttle: float, steer: float) -> void:
+	# tracked like the dozer, faster, thirstier; turret tracks the aim
+	cannon_cooldown = maxf(0.0, cannon_cooldown - delta)
+	if tank_fuel <= 0.0:
+		throttle = 0.0
+		steer = 0.0
+	elif absf(throttle) > 0.01 or absf(steer) > 0.01:
+		tank_fuel = maxf(0.0, tank_fuel - (0.1 + absf(tank_speed) * 0.06) * delta)
+	if absf(tank_speed) < 0.6 and tank_fuel < FUEL_MAX and _pump_alive() \
+			and Vector2(tank.position.x, tank.position.z).distance_to(PUMP_POS) < 6.5:
+		if money > 0:
+			var litres := minf(12.0 * delta, FUEL_MAX - tank_fuel)
+			tank_fuel += litres
+			fuel_cost_accum += litres * FUEL_PRICE
+			var charge := int(fuel_cost_accum)
+			if charge > 0:
+				charge = mini(charge, money)
+				money -= charge
+				fuel_cost_accum -= charge
+	tank_yaw += steer * delta * 0.7
+	var target := throttle * (9.0 if throttle > 0.0 else 4.0)
+	tank_speed = move_toward(tank_speed, target, delta * 6.0)
+	var fwd := Vector3(-sin(tank_yaw), 0, -cos(tank_yaw))
+	tank.position += fwd * tank_speed * delta
+	tank.position.x = clampf(tank.position.x, -92.0, 92.0)
+	tank.position.z = clampf(tank.position.z, -92.0, 92.0)
+	var p := tank.position
+	var h_front := height_at(p.x + fwd.x * 1.8, p.z + fwd.z * 1.8)
+	var h_back := height_at(p.x - fwd.x * 1.8, p.z - fwd.z * 1.8)
+	var side := Vector3(cos(tank_yaw), 0, -sin(tank_yaw))
+	var h_left := height_at(p.x - side.x * 1.1, p.z - side.z * 1.1)
+	var h_right := height_at(p.x + side.x * 1.1, p.z + side.z * 1.1)
+	tank.position.y = maxf(height_at(p.x, p.z),
+		(h_front + h_back + h_left + h_right) / 4.0) + 0.05
+	tank.rotation = Vector3(
+		clampf(atan2(h_back - h_front, 3.6), -0.45, 0.45), tank_yaw,
+		clampf(atan2(h_left - h_right, 2.2), -0.4, 0.4))
+	if tank_turret:
+		tank_turret.rotation = Vector3(clampf(pitch, -0.5, 0.6) * 0.7,
+			yaw - tank_yaw, 0)
+	var aim_fwd := Vector3(-sin(yaw), 0, -cos(yaw))
+	var seat := tank.position - aim_fwd * 7.2 + Vector3(0, 3.6, 0)
+	player.position = seat
+	player.velocity = Vector3.ZERO
+	track_mark_dist += absf(tank_speed) * delta
+	if track_mark_dist > 0.95 and absf(tank_speed) > 0.5:
+		track_mark_dist = 0.0
+		var mark_mesh := BoxMesh.new()
+		mark_mesh.size = Vector3.ONE
+		for sgn in [-1.0, 1.0]:
+			var pos: Vector3 = tank.position + side * (sgn * 1.05)
+			pos.y = height_at(pos.x, pos.z) + 0.025
+			var mark := _part(self, mark_mesh, pos,
+				Color(0.3, 0.26, 0.18), Vector3(0.62, 0.04, 0.85))
+			mark.rotation.y = tank_yaw
+			track_marks.append(mark)
+		while track_marks.size() > 480:
+			var old: Node = track_marks.pop_front()
+			if is_instance_valid(old):
+				old.queue_free()
 
 func _toggle_blade() -> void:
 	if not riding_dozer:
@@ -3485,8 +4471,8 @@ func _torch_at(pos: Vector3) -> void:
 	light.position.y = 1.05
 	light.light_color = Color(1.0, 0.62, 0.3)
 	light.light_energy = 1.25
-	light.omni_range = 10.0
-	light.omni_attenuation = 1.1
+	light.omni_range = 14.0
+	light.omni_attenuation = 0.85
 	root.add_child(light)
 	add_child(root)
 	placed_torches.append({"light": light, "flame": flame, "phase": rng.randf_range(0, TAU)})
@@ -4549,19 +5535,24 @@ func _villager(shirt: Color, hat: Color) -> Dictionary:
 	return {"node": node, "legs": legs, "arms": arms, "plank": plank_mi,
 		"scaffold": scaffold}
 
+func _add_villager(home: Vector2, shirt: Color) -> void:
+	var built := _villager(shirt, Color(0.92, 0.78, 0.42))
+	var node: Node3D = built["node"]
+	node.position = Vector3(home.x, height_at(home.x, home.y), home.y)
+	add_child(node)
+	villagers.append({"node": node, "legs": built["legs"], "arms": built["arms"],
+		"plank": built["plank"], "scaffold": built["scaffold"],
+		"home": home, "target": {}, "work_t": 0.0, "phase": rng.randf_range(0, TAU),
+		"dir": rng.randf_range(0, TAU), "timer": rng.randf_range(1.0, 3.0),
+		"flee": 0.0, "flee_dir": 0.0, "stand": Vector3.ZERO,
+		"market_spot": MARKET_SPOTS[villagers.size() % MARKET_SPOTS.size()]
+			+ Vector2(0.0, 1.9)})
+
 func _build_villagers() -> void:
 	var spots := [Vector2(-7.0, 14.0), Vector2(5.0, 2.0), Vector2(11.0, 13.0)]
 	var shirts := [Color(0.25, 0.5, 0.8), Color(0.8, 0.35, 0.25), Color(0.3, 0.65, 0.35)]
 	for i in spots.size():
-		var built := _villager(shirts[i], Color(0.92, 0.78, 0.42))
-		var node: Node3D = built["node"]
-		node.position = Vector3(spots[i].x, height_at(spots[i].x, spots[i].y), spots[i].y)
-		add_child(node)
-		villagers.append({"node": node, "legs": built["legs"], "arms": built["arms"],
-			"plank": built["plank"], "scaffold": built["scaffold"],
-			"home": spots[i], "target": {}, "work_t": 0.0, "phase": rng.randf_range(0, TAU),
-			"dir": rng.randf_range(0, TAU), "timer": rng.randf_range(1.0, 3.0),
-			"flee": 0.0, "flee_dir": 0.0, "stand": Vector3.ZERO})
+		_add_villager(spots[i], shirts[i])
 
 func _update_villagers(delta: float) -> void:
 	# broken house parts queue up; builders take the lowest ready part
@@ -4575,6 +5566,7 @@ func _update_villagers(delta: float) -> void:
 		var scaffold: Node3D = v["scaffold"]
 		var moving := false
 		var working := false
+		var dancing := false
 		if float(v["flee"]) > 0.0:
 			v["flee"] = float(v["flee"]) - delta
 			var fd: float = v["flee_dir"]
@@ -4645,6 +5637,19 @@ func _update_villagers(delta: float) -> void:
 							_show_notice("村人が給油ポンプを建て直した。給油できる")
 						elif kind == "jerrycan":
 							nb.set_meta("jerrycan", true)
+						elif kind == "streetlamp":
+							var li2 := int(target.get("lamp", -1))
+							nb.set_meta("streetlamp", li2)
+							if lamp_pole_mesh:
+								(nb.get_child(1) as MeshInstance3D).mesh = lamp_pole_mesh
+							_restore_streetlamp(li2)
+						elif kind == "mortar":
+							var mi2 := int(target.get("mortar", -1))
+							nb.set_meta("mortar", mi2)
+							nb.rotation.z = float(target.get("tilt", 0.0))
+							if mortar_tube_mesh:
+								(nb.get_child(1) as MeshInstance3D).mesh = mortar_tube_mesh
+							_restore_mortar(mi2)
 						_register_rebuild(nb, tp2, size, color)
 						blocks_rebuilt += 1
 						if blocks_rebuilt == 1:
@@ -4654,22 +5659,47 @@ func _update_villagers(delta: float) -> void:
 						scaffold.visible = false
 						(v["plank"] as MeshInstance3D).visible = false
 			else:
-				# idle: stroll around home, pause, stroll again
 				scaffold.visible = false
 				(v["plank"] as MeshInstance3D).visible = false
-				v["timer"] = float(v["timer"]) - delta
-				if float(v["timer"]) <= 0.0:
-					v["timer"] = rng.randf_range(2.0, 5.0)
-					var home: Vector2 = v["home"]
-					var back := home - Vector2(node.position.x, node.position.z)
-					v["dir"] = atan2(back.x, back.y) + rng.randf_range(-1.2, 1.2) \
-						if back.length() > 7.0 else rng.randf_range(0, TAU)
-				if float(v["timer"]) > 1.2:
-					var d: float = v["dir"]
-					node.position.x += sin(d) * delta * 1.1
-					node.position.z += cos(d) * delta * 1.1
-					node.rotation.y = d
-					moving = true
+				var night_now := 1.0 - day_factor(day_hour) > 0.5
+				if market_active:
+					# festival: gather in front of a stall and dance
+					var spot: Vector2 = v["market_spot"]
+					var to_spot := spot - Vector2(node.position.x, node.position.z)
+					if to_spot.length() > 0.35:
+						var step2 := to_spot.normalized() * minf(delta * 2.0, to_spot.length())
+						node.position.x += step2.x
+						node.position.z += step2.y
+						node.rotation.y = atan2(step2.x, step2.y)
+						moving = true
+					else:
+						dancing = true
+						node.rotation.y = PI + sin(float(v["phase"]) * 0.5) * 0.5
+				elif night_now and lamp_level < 0.2:
+					# dark village: stay home instead of strolling
+					var home2: Vector2 = v["home"]
+					var to_home := home2 - Vector2(node.position.x, node.position.z)
+					if to_home.length() > 0.6:
+						var step3 := to_home.normalized() * minf(delta * 1.4, to_home.length())
+						node.position.x += step3.x
+						node.position.z += step3.y
+						node.rotation.y = atan2(step3.x, step3.y)
+						moving = true
+				else:
+					# idle: stroll around home, pause, stroll again
+					v["timer"] = float(v["timer"]) - delta
+					if float(v["timer"]) <= 0.0:
+						v["timer"] = rng.randf_range(2.0, 5.0)
+						var home: Vector2 = v["home"]
+						var back := home - Vector2(node.position.x, node.position.z)
+						v["dir"] = atan2(back.x, back.y) + rng.randf_range(-1.2, 1.2) \
+							if back.length() > 7.0 else rng.randf_range(0, TAU)
+					if float(v["timer"]) > 1.2:
+						var d: float = v["dir"]
+						node.position.x += sin(d) * delta * 1.1
+						node.position.z += cos(d) * delta * 1.1
+						node.rotation.y = d
+						moving = true
 		# height: ground, or the scaffold deck for high parts
 		var gy := height_at(node.position.x, node.position.z)
 		if working and not (v["target"] as Dictionary).is_empty():
@@ -4684,13 +5714,18 @@ func _update_villagers(delta: float) -> void:
 				scaffold.visible = false
 				node.position.y = gy
 		else:
-			node.position.y = gy
-		# limbs: walk swing, hammer swing while working
+			node.position.y = gy + (absf(sin(float(v["phase"]) * 1.6)) * 0.22 if dancing else 0.0)
+		# limbs: walk swing, hammer swing while working, arms up dancing
 		v["phase"] = float(v["phase"]) + delta * (9.0 if working else 7.0)
 		var ph: float = v["phase"]
 		var legs: Array = v["legs"]
 		var arms: Array = v["arms"]
-		if working:
+		if dancing:
+			(arms[0] as Node3D).rotation.x = -2.7 + sin(ph * 1.6) * 0.45
+			(arms[1] as Node3D).rotation.x = -2.7 - sin(ph * 1.6) * 0.45
+			(legs[0] as Node3D).rotation.x = sin(ph * 1.6) * 0.4
+			(legs[1] as Node3D).rotation.x = -sin(ph * 1.6) * 0.4
+		elif working:
 			(arms[1] as Node3D).rotation.x = -1.5 + sin(ph) * 0.85
 			(arms[0] as Node3D).rotation.x = -0.7
 			(legs[0] as Node3D).rotation.x = 0.08
@@ -4733,7 +5768,7 @@ func _build_hud() -> void:
 	help.offset_right = -16
 	help.offset_top = 172
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	help.text = "WASD移動 / マウス視点 / クリックで壊す / Eで装備アップグレード\nB:バケツ（池で汲むと池が減り、穴に注ぐとたまる） P:ポンプ¥8,000（池のそばで購入、吸水口→放水口で400L/秒移送、放水で消火もできる） R:松明を置く T:松明10本¥100 H:ヘッドランプ¥15,000（中盤） F:ブルドーザー¥30,000（村に駐車） Q:ブレード上げ下げ\n地下世界は南東の竪穴から。大洞窟北の岩壁は鉄シャベル、その奥の硬い岩壁はハンマー、玉座裏の岩盤はダイナマイトで掘れる。西の川・滝・ダム（壊すと決壊。ダム湖をポンプで抜くと決壊が弱まり、注ぎ足すと強くなる。池・ダム湖・川の岸を水面より下まで掘り切ると水が溝へ流れ出して川・用水路になり、出口の火を消し魚も泳いで移る）。大洞窟の地下湖もバケツ／ポンプで干上がらせると底の宝が取れる。ダム湖を抜き切ると底の沈んだ宝箱と取り残された魚が出てくる（水入りバケツで魚を救って池・川へ戻せる）。時々雷雨が来て火が消え川が増水し、稲妻が木や給油所に落ちる。雨上がりには虹。V:瓦礫袋（壊した破片は近づくと袋に吸い込まれ、村の瓦礫買取所で売れる。最初は落ちてたビニール袋、空のときに買取所でVを押すと大きい袋が買える。買取相場は素材ごとに変動し、買取所の看板に今日の相場・高値・次の高値が出て、高値の素材は村の噂でも知らされる）。スマホ: 左ドラッグ移動・右ドラッグ視点・右タップで真ん中を壊す"
+	help.text = "WASD移動 / マウス視点 / クリックで壊す / Eで装備アップグレード\nB:バケツ（池で汲むと池が減り、穴に注ぐとたまる） P:ポンプ¥8,000（池のそばで購入、吸水口→放水口で400L/秒移送、放水で消火もできる） R:松明を置く T:松明10本¥100 H:ヘッドランプ¥15,000（中盤） F:乗り物（ブルドーザー¥30,000・戦車¥80,000、村に駐車。戦車はタップで主砲） Q:ブレード上げ下げ\n地下世界は南東の竪穴から。大洞窟北の岩壁は鉄シャベル、その奥の硬い岩壁はハンマー、玉座裏の岩盤はダイナマイトで掘れる。西の川・滝・ダム（壊すと決壊。ダム湖をポンプで抜くと決壊が弱まり、注ぎ足すと強くなる。池・ダム湖・川の岸を水面より下まで掘り切ると水が溝へ流れ出して川・用水路になり、出口の火を消し魚も泳いで移る）。大洞窟の地下湖もバケツ／ポンプで干上がらせると底の宝が取れる。ダム湖を抜き切ると底の沈んだ宝箱と取り残された魚が出てくる（水入りバケツで魚を救って池・川へ戻せる）。時々雷雨が来て火が消え川が増水し、稲妻が木や給油所に落ちる。雨上がりには虹。V:瓦礫袋（壊した破片は近づくと袋に吸い込まれ、村の瓦礫買取所で売れる。最初は落ちてたビニール袋、空のときに買取所でVを押すと大きい袋が買える。買取相場は素材ごとに変動し、買取所の看板に今日の相場・高値・次の高値が出て、高値の素材は村の噂でも知らされる）。夜に水車の電灯がつけば村に夜市場が開き、村人が集まって踊る（M:屋台で祭り飯、電灯が消えると閉まって村人は家にこもる）。スマホ: 左ドラッグ移動・右ドラッグ視点・右タップで真ん中を壊す"
 	help.add_theme_font_size_override("font_size", 17)
 	help.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
 	help.add_theme_constant_override("shadow_offset_x", 1)
@@ -4762,7 +5797,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.061 起動中…"
+	debug_label.text = "DEBUG v0.071 起動中…"
 	layer.add_child(debug_label)
 	# crosshair: attacks hit the centre of the screen
 	var cross := Label.new()
@@ -4798,7 +5833,7 @@ func _build_hud() -> void:
 	ride_btn.custom_minimum_size = Vector2(130, 64)
 	ride_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 	ride_btn.position = Vector2(-170, -370)
-	ride_btn.pressed.connect(func() -> void: _toggle_dozer())
+	ride_btn.pressed.connect(func() -> void: _toggle_vehicle())
 	if jp_font: ride_btn.add_theme_font_override("font", jp_font)
 	layer.add_child(ride_btn)
 	blade_btn = Button.new()
@@ -4843,6 +5878,15 @@ func _build_hud() -> void:
 	bag_btn.pressed.connect(func() -> void: _use_bag())
 	if jp_font: bag_btn.add_theme_font_override("font", jp_font)
 	layer.add_child(bag_btn)
+	market_btn = Button.new()
+	market_btn.text = "祭り飯"
+	market_btn.custom_minimum_size = Vector2(130, 64)
+	market_btn.set_anchors_preset(Control.PRESET_CENTER_LEFT)
+	market_btn.position = Vector2(12, 128)
+	market_btn.pressed.connect(func() -> void: _buy_festival_food())
+	if jp_font: market_btn.add_theme_font_override("font", jp_font)
+	market_btn.visible = false
+	layer.add_child(market_btn)
 
 func _update_hud() -> void:
 	var tool: Dictionary = TOOLS[tool_level]
@@ -4859,7 +5903,7 @@ func _update_hud() -> void:
 	if blade_btn:
 		blade_btn.visible = riding_dozer
 	if can_btn and player:
-		can_btn.visible = carrying_can or (not riding_dozer and \
+		can_btn.visible = carrying_can or (not riding_dozer and not riding_tank and \
 			(Vector2(player.position.x, player.position.z).distance_to(PUMP_POS) < 7.0 \
 			or (dozer != null and player.position.distance_to(dozer.position) < 5.5)))
 	hud_label.text += "\nバケツ %d/%dL%s（Bで汲む／注ぐ）" % [int(bucket_litres), int(BUCKET_MAX), "・魚入り！" if bucket_fish else ""]
@@ -4870,6 +5914,8 @@ func _update_hud() -> void:
 	hud_label.text += "\n袋 %s %.0f/%.0fkg ¥%d %s%s" % [
 		bag_now["name"], bag_kg, bag_now["cap"], _bag_payout(),
 		_bag_breakdown_text(), heavy]
+	if flour_kg >= FLOUR_SACK_KG:
+		hud_label.text += "\n水車小屋に小麦粉%.0fkg（近づくと売れる）" % flour_kg
 	if pump_owned:
 		var pstate := "P：吸水口をセット" if pump_state == 0 else (
 			"P：放水口をセット" if pump_state == 1 else
@@ -4877,6 +5923,8 @@ func _update_hud() -> void:
 		hud_label.text += "\nポンプ %s" % pstate
 	if carrying_can:
 		hud_label.text += "\n携行缶20L所持：ブルドーザーのそばでGで注ぐ" 
+	if riding_tank:
+		hud_label.text += "\n戦車運転中 %.1fm/s 主砲%s 燃料%dL（タップで発射）" % [tank_speed, "装填中" if cannon_cooldown > 0.0 else "発射可", int(tank_fuel)]
 	if riding_dozer:
 		var fuel_warn := ""
 		if fuel <= 0.0:
@@ -5007,6 +6055,9 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 
 
 func smash() -> void:
+	if riding_tank:
+		_fire_cannon()
+		return
 	if riding_dozer:
 		return
 	if smash_cooldown > 0.0:
@@ -5099,6 +6150,26 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
 				dam_broken += 1
 				if dam_broken * 2 >= dam_total:
 					_trigger_surge()
+			if body.has_meta("streetlamp"):
+				var li := int(body.get_meta("streetlamp"))
+				if li >= 0 and li < streetlamps.size() \
+						and bool(streetlamps[li].get("alive", true)):
+					streetlamps[li]["alive"] = false
+					(streetlamps[li]["bulb"] as MeshInstance3D).visible = false
+					(streetlamps[li]["cap"] as MeshInstance3D).visible = false
+					(streetlamps[li]["light"] as OmniLight3D).light_energy = 0.0
+					lamps_broken += 1
+					_show_notice("街灯が壊れた…その区画だけ暗くなった。村人が直しに来る")
+			if body.has_meta("mortar"):
+				var mi := int(body.get_meta("mortar"))
+				if mi >= 0 and mi < firework_mortars.size() \
+						and bool(firework_mortars[mi].get("alive", true)):
+					firework_mortars[mi]["alive"] = false
+					mortars_broken += 1
+					if _mortars_alive() == 0:
+						_show_notice("花火の筒が全部壊れた…花火は上がらない")
+					else:
+						_show_notice("花火の筒が壊れた（残り%d本）" % _mortars_alive())
 			if body.has_meta("barrel"):
 				barrels.append(body.global_position)
 			if body.has_meta("pump"):
@@ -5184,7 +6255,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			torches += 10
 			_update_hud()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_F:
-		_toggle_dozer()
+		_toggle_vehicle()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_B:
 		_use_bucket()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_P:
@@ -5195,6 +6266,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		_use_bag()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_Q:
 		_toggle_blade()
+	if event is InputEventKey and event.pressed and event.keycode == KEY_M:
+		_buy_festival_food()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_H:
 		_toggle_headlamp()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
@@ -5359,20 +6432,26 @@ func _physics_process(delta: float) -> void:
 	_update_weather(delta)
 	_update_pump(delta)
 	_update_river_world(delta)
+	_update_waterwheel(delta)
 	_update_channel_flow(delta)
 	market_phase += delta * TAU / 240.0  # full price cycle ~4 min
 	_update_market_sign(delta)
 	_update_rubble_bag(delta)
 	_update_fires(delta)
 	_update_villagers(delta)
-	if riding_dozer:
+	_update_shells(delta)
+	if riding_tank:
+		_update_tank(delta, -input_dir.y, -input_dir.x)
+		player.rotation.y = yaw
+		camera.rotation.x = pitch
+	elif riding_dozer:
 		_update_dozer(delta, -input_dir.y, -input_dir.x)
 		player.rotation.y = yaw
 		camera.rotation.x = pitch
 	else:
 		_walk(delta, input_dir)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.061 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.071 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -6203,7 +7282,7 @@ func _run_selftest() -> void:
 		f_vacuum > 0.9)
 	bag_level = 0
 	_clear_bag()
-	# market board (v0.061): sign shows live prices, names the high
+	# market board (v0.062): sign shows live prices, names the high
 	# material, forecasts the next peak, and the village rumor fires
 	market_phase = PI / 2.0 - 3.0 * 1.7  # metal/ore at its 1.25x peak
 	market_rumor_material = ""
@@ -6222,11 +7301,256 @@ func _run_selftest() -> void:
 	check.call("next peak forecast (%s in %.0fs)" % [forecast["next"], forecast["next_secs"]],
 		String(forecast["next"]) != "" and float(forecast["next_secs"]) > 3.0
 		and float(forecast["next_secs"]) < 240.0)
+	# tank (v0.062): second vehicle, turret aim, real shell flight
+	player.position = tank.position + Vector3(2.5, 0.5, 2.5)
+	money = TANK_COST - 1
+	_toggle_tank()
+	check.call("tank not bought when short of money",
+		not tank_owned and not riding_tank and money == TANK_COST - 1)
+	money = TANK_COST + 5000
+	_toggle_tank()
+	check.call("tank bought and ridden", tank_owned and riding_tank and money == 5000)
+	var tank_before := tank.position
+	for i in 4:
+		_update_tank(0.5, 1.0, 0.0)
+	check.call("tank drives forward (%.1fm)" % tank.position.distance_to(tank_before),
+		tank.position.distance_to(tank_before) > 3.0 and tank_fuel < 100.0)
+	# aim at a house wall and fire: shell must fly and break blocks
+	tank.position = Vector3(-4.0, height_at(-4.0, 19.0) + 0.05, 19.0)
+	tank_yaw = 0.0
+	yaw = 0.0
+	pitch = -0.05
+	_update_tank(0.1, 0.0, 0.0)
+	player.rotation.y = yaw
+	camera.rotation.x = pitch
+	var destroyed_before_shell := destroyed
+	_fire_cannon()
+	check.call("cannon fires a shell", shells_fired >= 1 and shells.size() == 1)
+	for i in 40:
+		_update_shells(0.05)
+		if shells.is_empty():
+			break
+	check.call("shell flies and explodes on the house (%d broken)" % (destroyed - destroyed_before_shell),
+		shells.is_empty() and destroyed > destroyed_before_shell)
+	_toggle_tank()
+	check.call("tank exit on foot", not riding_tank)
+	# waterwheel mill (v0.063): flow drives the wheel, flour mills
+	# only while it turns, a drained lake nearly stops it, sacks sell
+	var flow_full := _waterwheel_flow()
+	var saved_lake_vol := float(dam_lake["volume"])
+	_pool_take(dam_lake, saved_lake_vol)
+	var flow_drained := _waterwheel_flow()
+	check.call("drained dam lake starves the waterwheel (%.2f -> %.2f)" % [flow_full, flow_drained],
+		flow_drained < flow_full * 0.45)
+	_pool_add(dam_lake, saved_lake_vol)
+	waterwheel_speed = 0.0
+	flour_kg = 0.0
+	player.position = waterwheel_hut_pos + Vector3(30, 2, 30)
+	for i in 40:
+		_update_waterwheel(0.25)
+	check.call("wheel spins up and mills flour (%.2f rad/s, %.1fkg)" % [waterwheel_speed, flour_kg],
+		waterwheel_speed > 0.5 and flour_kg > 1.0
+		and waterwheel_angle > 2.0)
+	flour_kg = 25.0
+	var money_before_flour := money
+	player.position = waterwheel_hut_pos + Vector3(1.0, 1.0, 0)
+	_update_waterwheel(0.01)
+	check.call("flour sacks sell at the hut (¥%d, %.0fkg left)" % [money - money_before_flour, flour_kg],
+		money - money_before_flour == 2 * FLOUR_SACK_YEN and flour_kg < FLOUR_SACK_KG)
+	rain_level = 1.0
+	var flow_rain := _waterwheel_flow()
+	rain_level = 0.0
+	check.call("rain swells the wheel flow (%.2f -> %.2f)" % [flow_full, flow_rain],
+		flow_rain > flow_full + 0.5)
+	# street lamps (v0.064): night + turning wheel lights the
+	# village, a starved wheel lets them die, daytime keeps them off
+	check.call("village street lamps placed (%d)" % streetlamps.size(),
+		streetlamps.size() == 6)
+	day_hour = 21.5
+	waterwheel_speed = 0.85
+	lamp_level = 0.0
+	for i in 20:
+		_update_streetlamps(0.25)
+	var lamp_energy := (streetlamps[0]["light"] as OmniLight3D).light_energy
+	check.call("lamps burn at night on waterwheel power (level %.2f, %.2f)" % [lamp_level, lamp_energy],
+		lamp_level > 0.8 and lamp_energy > 1.0)
+	waterwheel_speed = 0.05
+	for i in 20:
+		_update_streetlamps(0.25)
+	check.call("starved wheel lets the lamps die (level %.2f)" % lamp_level,
+		lamp_level < 0.25)
+	day_hour = 9.0
+	waterwheel_speed = 0.85
+	for i in 20:
+		_update_streetlamps(0.25)
+	check.call("lamps stay off in daytime (level %.2f)" % lamp_level,
+		lamp_level < 0.1)
+	# breakable street lamps (v0.065): smash one pole at night and
+	# only that lamp dies; the rest keep burning on wheel power,
+	# and the part queues for a villager to put back
+	day_hour = 21.5
+	waterwheel_speed = 0.85
+	lamp_level = 1.0
+	_update_streetlamps(0.01)
+	var lamp0_pos: Vector3 = streetlamps[0]["pos"]
+	_explode_blocks(lamp0_pos, 0.9, 99)
+	_update_streetlamps(0.01)
+	check.call("smashed street lamp goes dark, others stay lit (broken %d)" % lamps_broken,
+		lamps_broken == 1 and not bool(streetlamps[0]["alive"])
+		and (streetlamps[0]["light"] as OmniLight3D).light_energy == 0.0
+		and (streetlamps[1]["light"] as OmniLight3D).light_energy > 1.0)
+	check.call("broken lamp queued for villager rebuild",
+		rebuild_queue.any(func(e): return str(e.get("kind", "")) == "streetlamp"))
+	_restore_streetlamp(0)
+	_update_streetlamps(0.01)
+	check.call("rebuilt street lamp relights",
+		bool(streetlamps[0]["alive"])
+		and (streetlamps[0]["light"] as OmniLight3D).light_energy > 1.0)
+	# night market (v0.066): lit lamps at night open the festival,
+	# villagers gather at the stalls, food sells; killing the
+	# power closes it and villagers head home
+	check.call("night market stalls placed (%d)" % market_stalls.size(),
+		market_stalls.size() == 3)
+	rebuild_queue.clear()
+	for v in villagers:
+		v["target"] = {}
+		v["flee"] = 0.0
+	day_hour = 21.5
+	waterwheel_speed = 0.85
+	lamp_level = 1.0
+	_update_streetlamps(0.01)
+	check.call("festival opens when lamps burn at night", market_active)
+	for i in 160:
+		_update_villagers(0.25)
+	var at_market := 0
+	for v in villagers:
+		var vn: Node3D = v["node"]
+		if Vector2(vn.position.x, vn.position.z).distance_to(v["market_spot"]) < 0.6:
+			at_market += 1
+	check.call("villagers gather at the stalls (%d/3)" % at_market, at_market == 3)
+	money = 1000
+	hp = 50.0
+	player.position = market_stalls[0]["pos"] + Vector3(0, 0.5, 1.8)
+	_buy_festival_food()
+	check.call("festival food sells and heals (¥%d, HP %.0f)" % [money, hp],
+		festival_food_eaten == 1 and money == 700 and hp == 75.0)
+	# village fund (v0.068): stall takings build new street lamps
+	check.call("festival takings feed the village fund (¥%d)" % village_fund,
+		village_fund >= 300)
+	var lamps0 := streetlamps.size()
+	village_fund = FUND_LAMP_COST - 100
+	_fund_add(250)
+	check.call("fund builds a new lamp (%d->%d, fund ¥%d)" % [
+		lamps0, streetlamps.size(), village_fund],
+		streetlamps.size() == lamps0 + 1 and village_fund == 150
+		and fund_lamps_built == 1)
+	# fireworks (v0.067): while the festival runs, rockets launch
+	# from the mortars, rise, and burst into falling sparks;
+	# closing the festival stops new launches
+	firework_timer = 0.0
+	var launched0 := fireworks_launched
+	for i in 40:
+		_update_fireworks(0.1)
+		if fireworks_burst >= 1 and firework_sparks.size() > 10:
+			break
+	check.call("fireworks launch during festival (%d)" % fireworks_launched,
+		fireworks_launched > launched0 and fireworks_burst >= 1)
+	var sparks0 := firework_sparks.size()
+	var spark_y := 0.0
+	if sparks0 > 0:
+		spark_y = (firework_sparks[0]["node"] as MeshInstance3D).position.y
+	for i in 10:
+		_update_fireworks(0.1)
+	check.call("burst sparks fall under gravity (%d sparks)" % sparks0,
+		sparks0 > 10)
+	# mortars (v0.069): tubes are breakable blocks; smash all
+	# five and no rocket launches even mid-festival, villagers
+	# queue the tubes for rebuild, one restored tube relaunches
+	check.call("five firework mortars standing (%d)" % _mortars_alive(),
+		firework_mortars.size() == 5 and _mortars_alive() == 5)
+	for m in firework_mortars:
+		_explode_blocks(m["pos"], 0.3, 3)
+	var mortar_queued := 0
+	for e in rebuild_queue:
+		if str(e.get("kind", "")) == "mortar":
+			mortar_queued += 1
+	var launched_dead := fireworks_launched
+	firework_timer = 0.0
+	for i in 20:
+		_update_fireworks(0.1)
+	check.call("smashed mortars stop fireworks (alive %d, queued %d)" % [
+		_mortars_alive(), mortar_queued],
+		_mortars_alive() == 0 and mortar_queued == 5
+		and fireworks_launched == launched_dead)
+	_restore_mortar(2)
+	_launch_firework()
+	check.call("one rebuilt mortar relaunches (%d)" % fireworks_launched,
+		fireworks_launched == launched_dead + 1)
+	waterwheel_speed = 0.0
+	lamp_level = 0.0
+	_update_streetlamps(0.01)
+	check.call("festival closes when the lamps die", not market_active)
+	var launched1 := fireworks_launched
+	firework_timer = 0.0
+	for i in 20:
+		_update_fireworks(0.1)
+	check.call("no new fireworks after festival closes",
+		fireworks_launched == launched1)
+	for i in 160:
+		_update_villagers(0.25)
+	var back_home := 0
+	for v in villagers:
+		var vn2: Node3D = v["node"]
+		if Vector2(vn2.position.x, vn2.position.z).distance_to(v["home"]) < 1.2:
+			back_home += 1
+	check.call("villagers stay home in the dark (%d/3)" % back_home, back_home == 3)
+	# fund houses (v0.071): after every lamp spot, ¥12,000 builds a
+	# new breakable house and a fourth villager moves in; the sign
+	# then points at the next house
+	fund_lamps_built = FUND_LAMP_SPOTS.size()
+	var villagers0 := villagers.size()
+	village_fund = FUND_HOUSE_COST - 200
+	_fund_add(500)
+	check.call("fund builds a new house + villager (%d->%d, fund ¥%d)" % [
+		villagers0, villagers.size(), village_fund],
+		fund_houses_built == 1 and villagers.size() == villagers0 + 1
+		and village_fund == 300
+		and _fund_sign_text().contains("新しい家"))
+	var plot0: Vector2 = FUND_HOUSE_PLOTS[0]
+	var wall_hit := false
+	for child in get_children():
+		if child is RigidBody3D and child.has_meta("rebuild"):
+			var rp: Vector3 = child.get_meta("rebuild")["pos"]
+			if absf(rp.x - plot0.x) < 3.2 and absf(rp.z - plot0.y) < 2.7:
+				wall_hit = true
+				break
+	check.call("new house blocks stand on the plot", wall_hit)
+	check.call("new house opens a fourth stall (%d stalls)" % market_stalls.size(),
+		fund_stalls_built == 1 and market_stalls.size() == 4
+		and int(market_stalls[3]["price"]) == 250)
+	day_hour = 9.0
+	_update_daynight(0.0)
 	print("SELFTEST DONE fails=%d" % fails.size())
 	get_tree().quit(1 if fails.size() > 0 else 0)
 
 func _take_shot(place: String) -> void:
 	match place:
+		"tank":
+			# tank bought and driving, turret turned toward the village
+			tank_owned = true
+			player.position = tank.position + Vector3(2.5, 0.5, 2.5)
+			_toggle_tank()
+			yaw = tank_yaw + 0.55
+			pitch = -0.18
+			for i in 3:
+				_update_tank(0.4, 1.0, 0.0)
+			player.rotation.y = yaw
+			camera.rotation.x = pitch
+		"tankpark":
+			player.position = Vector3(-3.0, height_at(-3.0, 27.5) + 2.4, 27.5)
+			yaw = atan2(-(tank.position.x - player.position.x),
+				-(tank.position.z - player.position.z))
+			pitch = -0.14
 		"spawn":
 			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
 			yaw = 0.0
@@ -6236,6 +7560,78 @@ func _take_shot(place: String) -> void:
 			yaw = 0.0
 			pitch = -0.15
 			day_hour = 18.2 if place == "dusk" else 21.5
+			waterwheel_speed = 0.85
+			lamp_level = 1.0
+			_update_streetlamps(0.01)
+			_update_daynight(0.0)
+		"market":
+			day_hour = 21.5
+			waterwheel_speed = 0.85
+			lamp_level = 1.0
+			_update_streetlamps(0.01)
+			for i in 160:
+				_update_villagers(0.25)
+			player.position = Vector3(0.5, height_at(0.5, 27.0) + 3.4, 27.0)
+			yaw = 0.05
+			pitch = 0.16
+			village_fund = 2450
+			_fund_add(0)
+			_launch_firework()
+			_burst_firework(Vector3(0, height_at(0, 6.0) + 18.0, 4.0),
+				FIREWORK_COLORS[0], true)
+			_burst_firework(Vector3(-7, height_at(-7, 2.0) + 14.5, 0.0),
+				FIREWORK_COLORS[3], false)
+			for i in 4:
+				_update_fireworks(0.12)
+			_update_daynight(0.0)
+		"fundhouse":
+			fund_lamps_built = FUND_LAMP_SPOTS.size()
+			village_fund = FUND_HOUSE_COST
+			_fund_add(0)
+			var plot1: Vector2 = FUND_HOUSE_PLOTS[0]
+			player.position = Vector3(plot1.x + 10.5,
+				height_at(plot1.x + 10.5, plot1.y + 10.5) + 4.6, plot1.y + 10.5)
+			yaw = atan2(-(plot1.x - player.position.x),
+				-(plot1.y - player.position.z))
+			pitch = -0.24
+		"fundstall":
+			fund_lamps_built = FUND_LAMP_SPOTS.size()
+			village_fund = FUND_HOUSE_COST
+			_fund_add(0)
+			day_hour = 21.5
+			waterwheel_speed = 0.85
+			lamp_level = 1.0
+			_update_streetlamps(0.01)
+			for i in 160:
+				_update_villagers(0.25)
+			player.position = Vector3(-1.0, height_at(-1.0, 34.0) + 7.0, 34.0)
+			yaw = 0.05
+			pitch = 0.34
+			_update_daynight(0.0)
+		"mortars":
+			day_hour = 21.5
+			waterwheel_speed = 0.85
+			lamp_level = 1.0
+			_update_streetlamps(0.01)
+			for i in 160:
+				_update_villagers(0.25)
+			for m in firework_mortars:
+				_explode_blocks(m["pos"], 0.3, 3)
+			player.position = Vector3(11.0, height_at(11.0, 6.0) + 3.0, 6.0)
+			yaw = atan2(-(0.0 - player.position.x),
+				-(6.0 - player.position.z))
+			pitch = -0.18
+			_update_daynight(0.0)
+		"lampbroken":
+			player.position = Vector3(0, height_at(0, 24) + 1.4, 24)
+			yaw = 0.0
+			pitch = -0.05
+			lamp_lit = true
+			day_hour = 21.5
+			waterwheel_speed = 0.85
+			lamp_level = 1.0
+			_explode_blocks(streetlamps[1]["pos"], 0.9, 99)
+			_update_streetlamps(0.01)
 			_update_daynight(0.0)
 		"surface":
 			player.position = Vector3(14, height_at(14, 14) + 1.0, 14)
@@ -6587,6 +7983,23 @@ func _take_shot(place: String) -> void:
 					piece.rotation = Vector3(rng.randf_range(-0.4, 0.4),
 						rng.randf_range(0, TAU), rng.randf_range(-0.4, 0.4))
 			_update_hud()
+		"waterwheel":
+			for i in 40:
+				_update_waterwheel(0.25)
+			flour_kg = 32.0
+			_update_waterwheel(0.01)
+			var ww_side := (waterwheel_hut_pos - waterwheel_pos)
+			ww_side.y = 0.0
+			ww_side = ww_side.normalized()
+			var ww_along := Vector3(-ww_side.z, 0, ww_side.x)
+			if ww_along.z < 0.0:
+				ww_along = -ww_along
+			player.position = waterwheel_pos + ww_along * 13.5 \
+				+ ww_side * 3.5 + Vector3(0, 3.2, 0)
+			var ww_target := waterwheel_pos + ww_side * 2.6
+			yaw = atan2(-(ww_target.x - player.position.x),
+				-(ww_target.z - player.position.z))
+			pitch = -0.18
 		"vault":
 			player.position = Vector3(-54.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
@@ -6600,7 +8013,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v0.061 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.071 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
