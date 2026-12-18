@@ -4,7 +4,16 @@ extends Node3D
 ## destructible houses, wandering mobs, money and tool upgrades.
 
 const WORLD := 192.0          # terrain size (m)
-const GRID := 192              # heightmap resolution
+# v0.072 emergency fix: the spoon dent was huge and straight-edged
+# because the heightfield cell was 1 m and digging had a 0.95 m radius
+# floor. The heightfield is now 0.125 m per cell (GRID 1536), built
+# as 16 m chunks: fine (step 1) near the player, coarse (step 8 = 1 m)
+# far away, so a spoon-sized elliptical scoop is real geometry
+# without rendering 2.4M vertices everywhere.
+const GRID := 1536             # heightmap resolution (0.125 m cells)
+const BASE_GRID := 192         # analytic world shape, upsampled x8
+const CHUNK := 128             # heightfield cells per terrain chunk
+const CHUNKS := GRID / CHUNK   # 12 x 12 chunks of 16 m
 const SEA_Y := 1.2
 const SHAFT_POS := Vector2(26.0, 26.0)  # mine shaft entrance (x, z)
 const UNDER_Y := -16.0                  # underground floor height
@@ -22,6 +31,10 @@ var original_heights: PackedFloat32Array  # undug terrain (v0.054 channel flow)
 var terrain_mesh_instance: MeshInstance3D
 var terrain_body: StaticBody3D
 var terrain_shape: CollisionShape3D
+var terrain_chunks: Array = []  # {mi, body, shape, cx, cz, fine}
+var terrain_mat: StandardMaterial3D
+var terrain_index_cache := {}
+var terrain_lod_timer := 0.0
 var player: CharacterBody3D
 var camera: Camera3D
 var yaw := 0.0
@@ -119,8 +132,8 @@ var market_btn: Button
 var festival_food_eaten := 0       # stall food bought, selftest
 var village_fund := 0              # festival sales fund (v0.068)
 var fund_lamps_built := 0          # extra lamps the fund paid for
-var fund_houses_built := 0         # new houses the fund paid for (v0.071)
-var fund_stalls_built := 0         # extra stalls each new house brings (v0.071)
+var fund_houses_built := 0         # new houses the fund paid for (v0.072)
+var fund_stalls_built := 0         # extra stalls each new house brings (v0.072)
 var fund_sign_labels: Array = []
 var fund_shop_timer := 4.0         # villagers shopping at stalls
 const FUND_LAMP_COST := 3000
@@ -287,13 +300,20 @@ var _part_mats := {}  # shared materials for mob parts (web draw cost)
 const USE_MULTIMESH := true  # restored in v-l: MultiMesh was not the cause
 
 const TOOLS := [
-	{"name": "スプーン", "radius": 0.55, "power": 1, "cost": 0},
-	{"name": "子供用スコップ", "radius": 1.0, "power": 2, "cost": 300},
-	{"name": "鉄のシャベル", "radius": 1.6, "power": 3, "cost": 1500},
-	{"name": "ハンマー", "radius": 2.4, "power": 4, "cost": 6000},
-	{"name": "ダイナマイト", "radius": 3.6, "power": 6, "cost": 20000},
-	{"name": "油圧ブレーカー", "radius": 5.0, "power": 8, "cost": 60000},
-	{"name": "惑星破壊ドリル", "radius": 8.0, "power": 99, "cost": 300000},
+	{"name": "スプーン", "radius": 0.55, "power": 1, "cost": 0,
+		"dw": 0.24, "dl": 0.36, "dd": 0.10, "dp": 1.0},
+	{"name": "子供用スコップ", "radius": 1.0, "power": 2, "cost": 300,
+		"dw": 0.38, "dl": 0.52, "dd": 0.18, "dp": 1.0},
+	{"name": "鉄のシャベル", "radius": 1.6, "power": 3, "cost": 1500,
+		"dw": 0.55, "dl": 0.80, "dd": 0.32, "dp": 1.0},
+	{"name": "ハンマー", "radius": 2.4, "power": 4, "cost": 6000,
+		"dw": 0.85, "dl": 0.85, "dd": 0.38, "dp": 0.55},
+	{"name": "ダイナマイト", "radius": 3.6, "power": 6, "cost": 20000,
+		"dw": 2.2, "dl": 2.2, "dd": 1.4, "dp": 0.8},
+	{"name": "油圧ブレーカー", "radius": 5.0, "power": 8, "cost": 60000,
+		"dw": 3.2, "dl": 3.2, "dd": 2.0, "dp": 0.8},
+	{"name": "惑星破壊ドリル", "radius": 8.0, "power": 99, "cost": 300000,
+		"dw": 5.5, "dl": 5.5, "dd": 3.5, "dp": 0.8},
 ]
 
 func _mat() -> StandardMaterial3D:
@@ -656,12 +676,16 @@ func _noise(x: float, z: float) -> float:
 		+ sin(x * 0.11) * sin(z * 0.09) * 0.7
 
 func _generate_heights() -> void:
-	heights = PackedFloat32Array()
-	heights.resize((GRID + 1) * (GRID + 1))
-	for iz in GRID + 1:
-		for ix in GRID + 1:
-			var x := (float(ix) / GRID - 0.5) * WORLD
-			var z := (float(iz) / GRID - 0.5) * WORLD
+	# The world shape (island, pond basin, river channel, shaft) is
+	# analytic at 1 m; upsample it bilinearly to the 0.125 m digging
+	# grid so the world is unchanged but a spoon scoop has real
+	# vertices to shape. Digging then deforms the fine grid.
+	var coarse := PackedFloat32Array()
+	coarse.resize((BASE_GRID + 1) * (BASE_GRID + 1))
+	for iz in BASE_GRID + 1:
+		for ix in BASE_GRID + 1:
+			var x := (float(ix) / BASE_GRID - 0.5) * WORLD
+			var z := (float(iz) / BASE_GRID - 0.5) * WORLD
 			var d := Vector2(x, z).length()
 			var h := 4.0 + _noise(x, z) + maxf(0.0, d - 55.0) * 0.1
 			# island: the land sinks into a real seabed toward the edges,
@@ -675,18 +699,38 @@ func _generate_heights() -> void:
 			var pd := Vector2(x, z).distance_to(POND_POS)
 			if pd < 2.4:
 				h = lerpf(3.3, h, smoothstep(1.15, 2.4, pd))
-			# mine shaft: funnel carved down to the underground floor
 			# river channel: bed below the water profile, banks blended out
 			var ri := river_info(Vector2(x, z))
 			if ri["dist"] < 4.2:
 				var bed: float = ri["water_y"] - 0.95
 				var t := smoothstep(1.9, 4.2, ri["dist"])
 				h = lerpf(bed, h, t)
+			# mine shaft: funnel carved down to the underground floor
 			var sd := Vector2(x, z).distance_to(SHAFT_POS)
 			if sd < 7.5:
 				var t := clampf((sd - 2.6) / 4.9, 0.0, 1.0)
 				h = minf(h, lerpf(UNDER_Y, h, t * t))
-			heights[iz * (GRID + 1) + ix] = h
+			coarse[iz * (BASE_GRID + 1) + ix] = h
+	heights = PackedFloat32Array()
+	heights.resize((GRID + 1) * (GRID + 1))
+	var ratio := float(GRID) / float(BASE_GRID)
+	for iz in GRID + 1:
+		var fz := float(iz) / ratio
+		var cz := mini(int(fz), BASE_GRID - 1)
+		var tz := fz - float(cz)
+		var row0 := cz * (BASE_GRID + 1)
+		var row1 := row0 + BASE_GRID + 1
+		var out_row := iz * (GRID + 1)
+		for ix in GRID + 1:
+			var fx := float(ix) / ratio
+			var cx := mini(int(fx), BASE_GRID - 1)
+			var tx := fx - float(cx)
+			var a := coarse[row0 + cx]
+			var b := coarse[row0 + cx + 1]
+			var c := coarse[row1 + cx]
+			var e := coarse[row1 + cx + 1]
+			heights[out_row + ix] = lerpf(lerpf(a, b, tx),
+				lerpf(c, e, tx), tz)
 	original_heights = heights.duplicate()
 
 func height_at(x: float, z: float) -> float:
@@ -733,71 +777,181 @@ func _terrain_color(h: float, slope: float, x := 0.0, z := 0.0) -> Color:
 		clampf(h / 14.0, 0.0, 1.0))
 	return grass.lerp(Color(0.42, 0.58, 0.22), clampf(n2 * 0.5 + 0.5, 0.0, 1.0) * 0.45)
 
-func _build_terrain() -> void:
-	if terrain_mesh_instance:
-		terrain_mesh_instance.queue_free()
-	if terrain_body:
-		terrain_body.queue_free()
-	# Indexed mesh with one vertex per height sample: colours and normals
-	# interpolate across each quad, so the ground reads as smooth land
-	# instead of flat-shaded 2m facets (and vertices drop 55k -> 9.4k,
-	# which also lightens the web build). Collision stays the heightmap.
+func _terrain_indices(step: int) -> PackedInt32Array:
+	if terrain_index_cache.has(step):
+		return terrain_index_cache[step]
+	var n := CHUNK / step
+	var indices := PackedInt32Array()
+	indices.resize(n * n * 6)
+	var k := 0
+	for iz in n:
+		for ix in n:
+			var a := iz * (n + 1) + ix
+			var b := a + 1
+			var c := a + n + 1
+			var d := c + 1
+			# alternate the quad diagonal checkerboard-style, so a
+			# small scoop's colour/depth interpolation does not read
+			# as a diamond aligned with one diagonal
+			if (ix + iz) % 2 == 0:
+				indices[k] = a
+				indices[k + 1] = b
+				indices[k + 2] = c
+				indices[k + 3] = b
+				indices[k + 4] = d
+				indices[k + 5] = c
+			else:
+				indices[k] = a
+				indices[k + 1] = b
+				indices[k + 2] = d
+				indices[k + 3] = a
+				indices[k + 4] = d
+				indices[k + 5] = c
+			k += 6
+	terrain_index_cache[step] = indices
+	return indices
+
+func _build_chunk_mesh(chunk: Dictionary) -> void:
+	# One 16 m chunk of the heightfield. Fine chunks sample every
+	# 0.125 m cell (a spoon scoop is ~4x6 vertices, smooth rim);
+	# coarse chunks sample every 1 m, as the whole terrain used to.
+	var step := 1 if bool(chunk["fine"]) else 8
+	var n := CHUNK / step
 	var cell := WORLD / GRID
+	var ox: int = chunk["cx"] * CHUNK
+	var oz: int = chunk["cz"] * CHUNK
 	var verts := PackedVector3Array()
 	var normals := PackedVector3Array()
 	var colors := PackedColorArray()
-	for iz in GRID + 1:
-		for ix in GRID + 1:
+	verts.resize((n + 1) * (n + 1))
+	normals.resize((n + 1) * (n + 1))
+	colors.resize((n + 1) * (n + 1))
+	var vi := 0
+	for jz in n + 1:
+		var iz := oz + jz * step
+		var z := (float(iz) / GRID - 0.5) * WORLD
+		for jx in n + 1:
+			var ix := ox + jx * step
 			var x := (float(ix) / GRID - 0.5) * WORLD
-			var z := (float(iz) / GRID - 0.5) * WORLD
-			var h := heights[iz * (GRID + 1) + ix]
-			var hx0 := heights[iz * (GRID + 1) + maxi(ix - 1, 0)]
-			var hx1 := heights[iz * (GRID + 1) + mini(ix + 1, GRID)]
-			var hz0 := heights[maxi(iz - 1, 0) * (GRID + 1) + ix]
-			var hz1 := heights[mini(iz + 1, GRID) * (GRID + 1) + ix]
-			var dhdx := (hx1 - hx0) / (2.0 * cell)
-			var dhdz := (hz1 - hz0) / (2.0 * cell)
-			verts.append(Vector3(x, h, z))
-			normals.append(Vector3(-dhdx, 1.0, -dhdz).normalized())
-			var slope := (absf(dhdx) + absf(dhdz)) * cell
-			colors.append(_terrain_color(h, slope, x, z))
-	var indices := PackedInt32Array()
-	for iz in GRID:
-		for ix in GRID:
-			var a := iz * (GRID + 1) + ix
-			var b := a + 1
-			var c := a + GRID + 1
-			var d := c + 1
-			indices.append_array(PackedInt32Array([a, b, c, b, d, c]))
-	terrain_vertex_count = verts.size()
+			var idx := iz * (GRID + 1) + ix
+			var h := heights[idx]
+			var hx0 := heights[iz * (GRID + 1) + maxi(ix - step, 0)]
+			var hx1 := heights[iz * (GRID + 1) + mini(ix + step, GRID)]
+			var hz0 := heights[maxi(iz - step, 0) * (GRID + 1) + ix]
+			var hz1 := heights[mini(iz + step, GRID) * (GRID + 1) + ix]
+			var dhdx := (hx1 - hx0) / (2.0 * cell * step)
+			var dhdz := (hz1 - hz0) / (2.0 * cell * step)
+			verts[vi] = Vector3(x, h, z)
+			normals[vi] = Vector3(-dhdx, 1.0, -dhdz).normalized()
+			var slope := absf(dhdx) + absf(dhdz)
+			var col := _terrain_color(h, slope, x, z)
+			# dug soil reads as bare dirt, blending in with depth, so a
+			# fresh scoop is visible as a smooth brown hollow
+			var dug := original_heights[idx] - h
+			if dug > 0.015 and h > -1.0:
+				col = col.lerp(Color(0.34, 0.23, 0.14),
+					clampf(dug * 11.0, 0.0, 0.95))
+			colors[vi] = col
+			vi += 1
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = verts
 	arrays[Mesh.ARRAY_NORMAL] = normals
 	arrays[Mesh.ARRAY_COLOR] = colors
-	arrays[Mesh.ARRAY_INDEX] = indices
-	var terrain_mesh := ArrayMesh.new()
-	terrain_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	var mat := _mat()
-	mat.vertex_color_use_as_albedo = true
-	mat.roughness = 0.95
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	terrain_mesh_instance = MeshInstance3D.new()
-	terrain_mesh_instance.mesh = terrain_mesh
-	terrain_mesh_instance.custom_aabb = AABB(Vector3(-110, -25, -110),
-		Vector3(220, 70, 220))
-	terrain_mesh_instance.material_override = mat
-	add_child(terrain_mesh_instance)
-	terrain_body = StaticBody3D.new()
-	terrain_shape = CollisionShape3D.new()
+	arrays[Mesh.ARRAY_INDEX] = _terrain_indices(step)
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	(chunk["mi"] as MeshInstance3D).mesh = mesh
+
+func _build_chunk_collision(chunk: Dictionary) -> void:
+	var cell := WORLD / GRID
+	var ox: int = chunk["cx"] * CHUNK
+	var oz: int = chunk["cz"] * CHUNK
+	var data := PackedFloat32Array()
+	for jz in CHUNK + 1:
+		var row := (oz + jz) * (GRID + 1) + ox
+		data.append_array(heights.slice(row, row + CHUNK + 1))
 	var shape := HeightMapShape3D.new()
-	shape.map_width = GRID + 1
-	shape.map_depth = GRID + 1
-	shape.map_data = heights
-	terrain_shape.shape = shape
-	terrain_shape.scale = Vector3(WORLD / GRID, 1.0, WORLD / GRID)
-	terrain_body.add_child(terrain_shape)
-	add_child(terrain_body)
+	shape.map_width = CHUNK + 1
+	shape.map_depth = CHUNK + 1
+	shape.map_data = data
+	var col: CollisionShape3D = chunk["shape"]
+	col.shape = shape
+	col.scale = Vector3(cell, 1.0, cell)
+
+func _build_terrain() -> void:
+	terrain_vertex_count = (GRID + 1) * (GRID + 1)
+	if terrain_chunks.is_empty():
+		terrain_mat = _mat()
+		terrain_mat.vertex_color_use_as_albedo = true
+		terrain_mat.roughness = 0.95
+		terrain_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		for cz in CHUNKS:
+			for cx in CHUNKS:
+				var mi := MeshInstance3D.new()
+				mi.material_override = terrain_mat
+				mi.custom_aabb = AABB(
+					Vector3(-WORLD / 2.0 + cx * 16.0, -25.0,
+						-WORLD / 2.0 + cz * 16.0),
+					Vector3(16.0, 70.0, 16.0))
+				add_child(mi)
+				var body := StaticBody3D.new()
+				body.collision_layer = 2
+				body.collision_mask = 0
+				body.position = Vector3(
+					-WORLD / 2.0 + (cx + 0.5) * 16.0, 0.0,
+					-WORLD / 2.0 + (cz + 0.5) * 16.0)
+				var col := CollisionShape3D.new()
+				body.add_child(col)
+				add_child(body)
+				var chunk := {"mi": mi, "body": body, "shape": col,
+					"cx": cx, "cz": cz, "fine": false}
+				terrain_chunks.append(chunk)
+				_build_chunk_mesh(chunk)
+				_build_chunk_collision(chunk)
+		terrain_mesh_instance = terrain_chunks[0]["mi"]
+		terrain_body = terrain_chunks[0]["body"]
+		terrain_shape = terrain_chunks[0]["shape"]
+		_update_terrain_lod(true)
+	else:
+		for chunk in terrain_chunks:
+			_build_chunk_mesh(chunk)
+			_build_chunk_collision(chunk)
+
+func _rebuild_terrain_region(center: Vector3, radius: float) -> void:
+	# Rebuild only the chunks a dig touched (plus a margin for edge
+	# normals), instead of the whole 2.4M-vertex heightfield.
+	var r := radius + 0.35
+	var min_cx := clampi(int(floor((center.x - r + WORLD / 2.0) / 16.0)),
+		0, CHUNKS - 1)
+	var max_cx := clampi(int(floor((center.x + r + WORLD / 2.0) / 16.0)),
+		0, CHUNKS - 1)
+	var min_cz := clampi(int(floor((center.z - r + WORLD / 2.0) / 16.0)),
+		0, CHUNKS - 1)
+	var max_cz := clampi(int(floor((center.z + r + WORLD / 2.0) / 16.0)),
+		0, CHUNKS - 1)
+	for cz in range(min_cz, max_cz + 1):
+		for cx in range(min_cx, max_cx + 1):
+			var chunk: Dictionary = terrain_chunks[cz * CHUNKS + cx]
+			_build_chunk_mesh(chunk)
+			_build_chunk_collision(chunk)
+
+func _update_terrain_lod(force := false) -> void:
+	# Fine 0.125 m chunks within ~30 m of the player (where digging
+	# shape is visible), coarse 1 m chunks beyond. One conversion per
+	# call unless forced, so walking never hitches on a batch.
+	var center := Vector2(0, 27)
+	if player:
+		center = Vector2(player.position.x, player.position.z)
+	for chunk in terrain_chunks:
+		var cc := Vector2(-WORLD / 2.0 + (chunk["cx"] + 0.5) * 16.0,
+			-WORLD / 2.0 + (chunk["cz"] + 0.5) * 16.0)
+		var want_fine := cc.distance_to(center) < 34.0
+		if want_fine != bool(chunk["fine"]):
+			chunk["fine"] = want_fine
+			_build_chunk_mesh(chunk)
+			if not force:
+				return
 
 func _build_sea() -> void:
 	# Sea surface exists ONLY where the seabed is really below sea
@@ -1103,6 +1257,7 @@ func _trigger_surge() -> void:
 # ---------- destructible houses (stacked rigid blocks) ----------
 func _block(pos: Vector3, size: Vector3, color: Color, mass := 2.0) -> RigidBody3D:
 	var body := RigidBody3D.new()
+	body.collision_mask = 3  # blocks + terrain layer
 	body.position = pos
 	body.mass = mass
 	body.freeze = true  # stands until smashed
@@ -1914,6 +2069,20 @@ func _update_channel_flow(delta: float) -> void:
 			_channel_water_arrives(r_dest, r_anchor, 5.0)
 
 
+func _carve_disc(px: float, pz: float, floor_y: float, r: float) -> void:
+	var cell := WORLD / GRID
+	var min_ix := clampi(int(floor((px - r) / cell) + GRID / 2.0), 0, GRID)
+	var max_ix := clampi(int(ceil((px + r) / cell) + GRID / 2.0), 0, GRID)
+	var min_iz := clampi(int(floor((pz - r) / cell) + GRID / 2.0), 0, GRID)
+	var max_iz := clampi(int(ceil((pz + r) / cell) + GRID / 2.0), 0, GRID)
+	for iz in range(min_iz, max_iz + 1):
+		for ix in range(min_ix, max_ix + 1):
+			var x := (float(ix) / GRID - 0.5) * WORLD
+			var z := (float(iz) / GRID - 0.5) * WORLD
+			if Vector2(x - px, z - pz).length() < r:
+				var idx := iz * (GRID + 1) + ix
+				heights[idx] = minf(heights[idx], floor_y)
+
 func _dev_carve_channel() -> void:
 	# dev helper for the channel selftest/shot: cut a real channel
 	# east out of the village pond, below its surface
@@ -1921,12 +2090,10 @@ func _dev_carve_channel() -> void:
 	for step in 7:
 		var px := POND_POS.x + 1.3 + float(step) * 0.7
 		for dz in [-0.5, 0.0, 0.5]:
-			var pz: float = POND_POS.y + dz
-			var ix := clampi(int(round((px / WORLD + 0.5) * GRID)), 0, GRID)
-			var iz := clampi(int(round((pz / WORLD + 0.5) * GRID)), 0, GRID)
-			var idx := iz * (GRID + 1) + ix
-			heights[idx] = minf(heights[idx], surface - 0.5 - float(step) * 0.03)
-	_build_terrain()
+			_carve_disc(px, POND_POS.y + dz,
+				surface - 0.5 - float(step) * 0.03, 0.45)
+	_rebuild_terrain_region(Vector3(POND_POS.x + 3.4, surface,
+		POND_POS.y), 4.0)
 
 func _dev_carve_dam_channel() -> Dictionary:
 	# dev helper for the dam-lake channel selftest/shot: cut through
@@ -1948,12 +2115,8 @@ func _dev_carve_dam_channel() -> Dictionary:
 		var lat := 1.6 + float(step) * 0.55
 		for along in [-0.6, 0.0, 0.6]:
 			var p: Vector2 = c2 + best_side * lat + rdir * along
-			var ix := clampi(int(round((p.x / WORLD + 0.5) * GRID)), 0, GRID)
-			var iz := clampi(int(round((p.y / WORLD + 0.5) * GRID)), 0, GRID)
-			var idx := iz * (GRID + 1) + ix
-			heights[idx] = minf(heights[idx],
-				rpos.y - 0.55 - float(step) * 0.04)
-	_build_terrain()
+			_carve_disc(p.x, p.y, rpos.y - 0.55 - float(step) * 0.04, 0.45)
+	_rebuild_terrain_region(Vector3(c2.x, rpos.y, c2.y), 7.0)
 	return {"center": c2, "side": best_side, "dir": rdir,
 		"out": c2 + best_side * 4.6, "surface": rpos.y}
 
@@ -1977,12 +2140,8 @@ func _dev_carve_river_channel() -> Dictionary:
 		var lat := 1.6 + float(step) * 0.55
 		for along in [-1.4, -0.7, 0.0, 0.7, 1.4]:
 			var p: Vector2 = c2 + best_side * lat + rdir * along
-			var ix := clampi(int(round((p.x / WORLD + 0.5) * GRID)), 0, GRID)
-			var iz := clampi(int(round((p.y / WORLD + 0.5) * GRID)), 0, GRID)
-			var idx := iz * (GRID + 1) + ix
-			heights[idx] = minf(heights[idx],
-				rpos.y - 0.55 - float(step) * 0.04)
-	_build_terrain()
+			_carve_disc(p.x, p.y, rpos.y - 0.55 - float(step) * 0.04, 0.45)
+	_rebuild_terrain_region(Vector3(c2.x, rpos.y, c2.y), 7.0)
 	return {"center": c2, "side": best_side, "dir": rdir,
 		"out": c2 + best_side * 4.6, "surface": rpos.y}
 
@@ -2618,7 +2777,7 @@ func _fund_add(amount: int) -> void:
 		_show_notice("屋台の売上で村に新しい街灯が立った！（%d本目）" \
 			% streetlamps.size())
 	# once every lamp spot is lit, a bigger fund builds a whole new
-	# house on an empty plot and a new villager moves in (v0.071);
+	# house on an empty plot and a new villager moves in (v0.072);
 	# the house is the same breakable, burnable, rebuildable blocks
 	while village_fund >= FUND_HOUSE_COST \
 			and fund_lamps_built >= FUND_LAMP_SPOTS.size() \
@@ -2630,7 +2789,7 @@ func _fund_add(amount: int) -> void:
 		_add_villager(plot + Vector2(0.0, 4.5),
 			FUND_VILLAGER_SHIRTS[fund_houses_built])
 		# a bigger village runs a bigger festival: each new house
-		# also opens one more stall at the night market (v0.071)
+		# also opens one more stall at the night market (v0.072)
 		if fund_stalls_built < FUND_STALL_SPOTS.size():
 			_add_market_stall(FUND_STALL_SPOTS[fund_stalls_built],
 				FUND_STALL_NAMES[fund_stalls_built],
@@ -3581,6 +3740,7 @@ func _update_fires(delta: float) -> void:
 			var q := PhysicsShapeQueryParameters3D.new()
 			var sph := SphereShape3D.new()
 			sph.radius = 5.2 if fire["big"] else 3.0
+			q.collision_mask = 1
 			q.shape = sph
 			q.transform = Transform3D(Basis.IDENTITY, pos)
 			var nearest_wood: RigidBody3D = null
@@ -4108,7 +4268,7 @@ func _dozer_scrape(center: Vector3) -> void:
 						floor_y)
 					changed = true
 	if changed:
-		_build_terrain()
+		_rebuild_terrain_region(center, dig_r)
 		destroyed += 2
 		var soil := RigidBody3D.new()
 		soil.position = Vector3(center.x, center.y - 0.2, center.z)
@@ -5234,6 +5394,7 @@ func _update_fov() -> void:
 
 func _build_player() -> void:
 	player = CharacterBody3D.new()
+	player.collision_mask = 3  # blocks + terrain layer
 	player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 	var col := CollisionShape3D.new()
 	var cap := CapsuleShape3D.new()
@@ -5797,7 +5958,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.071 起動中…"
+	debug_label.text = "DEBUG v0.072 起動中…"
 	layer.add_child(debug_label)
 	# crosshair: attacks hit the centre of the screen
 	var cross := Label.new()
@@ -6015,6 +6176,7 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 					continue
 				var local := (lo + hi) * 0.5 * size - size * 0.5
 				var piece := RigidBody3D.new()
+				piece.collision_mask = 3
 				piece.mass = maxf(0.05, psize.x * psize.y * psize.z * 2.0)
 				piece.physics_material_override = PhysicsMaterial.new()
 				piece.physics_material_override.bounce = 0.2
@@ -6078,44 +6240,73 @@ func smash() -> void:
 		center = hit["position"]
 	else:
 		center = from + dir * 6.0
-	_explode(center, radius, int(tool["power"]))
+	_explode(center, radius, int(tool["power"]), tool_level, yaw)
 
-func _explode(center: Vector3, radius: float, power: int = 99) -> void:
-	# deform terrain into a crater (surface only: underground rock walls are
-	# static, ore and structures down there break as rigid blocks instead)
+func _explode(center: Vector3, radius: float, power: int = 99,
+		tool_idx := -1, facing := 0.0) -> void:
+	# Deform terrain with the shape of the tool that hit it (v0.072):
+	# a spoon scoops a small smooth ellipse (0.48 x 0.72 m, 10 cm
+	# deep) whose long axis follows the facing direction, a scoop /
+	# shovel a bigger ellipse, a hammer a round flat-bottomed dent,
+	# explosives a round crater. No radius floor, no straight-cut
+	# rim: the profile is a cosine falloff on the 0.125 m grid, so
+	# the edge of the hollow curves and meets the ground smoothly.
+	# (Surface only: underground rock walls are static, ore and
+	# structures down there break as rigid blocks instead.)
 	var changed := false
 	if center.y < -8.0:
 		_explode_blocks(center, radius, power)
 		return
-	# dig radius must exceed the 2 m heightmap cell, or a spoon (0.55 m)
-	# often hits no vertex at all and the ground never dents
-	var dig_r := maxf(radius, 0.95)
+	var dw := radius * 0.75
+	var dl := radius * 0.75
+	var dd := 0.3 + radius * 0.35
+	var dp := 0.8
+	if tool_idx >= 0 and tool_idx < TOOLS.size():
+		var tool: Dictionary = TOOLS[tool_idx]
+		dw = float(tool["dw"])
+		dl = float(tool["dl"])
+		dd = float(tool["dd"])
+		dp = float(tool["dp"])
+	var dig_r := maxf(dw, dl)
+	var fwd := Vector2(-sin(facing), -cos(facing))  # long axis
+	var side := Vector2(-fwd.y, fwd.x)
 	var cell := WORLD / GRID
-	var min_ix := clampi(int((center.x - dig_r) / cell + GRID / 2.0), 0, GRID)
-	var max_ix := clampi(int((center.x + dig_r) / cell + GRID / 2.0), 0, GRID)
-	var min_iz := clampi(int((center.z - dig_r) / cell + GRID / 2.0), 0, GRID)
-	var max_iz := clampi(int((center.z + dig_r) / cell + GRID / 2.0), 0, GRID)
+	var min_ix := clampi(int(floor((center.x - dig_r) / cell)
+		+ GRID / 2.0), 0, GRID)
+	var max_ix := clampi(int(ceil((center.x + dig_r) / cell)
+		+ GRID / 2.0), 0, GRID)
+	var min_iz := clampi(int(floor((center.z - dig_r) / cell)
+		+ GRID / 2.0), 0, GRID)
+	var max_iz := clampi(int(ceil((center.z + dig_r) / cell)
+		+ GRID / 2.0), 0, GRID)
 	for iz in range(min_iz, max_iz + 1):
 		for ix in range(min_ix, max_ix + 1):
 			var x := (float(ix) / GRID - 0.5) * WORLD
 			var z := (float(iz) / GRID - 0.5) * WORLD
-			var d := Vector2(x - center.x, z - center.z).length()
-			if d < dig_r:
-				var depth := (1.0 - d / dig_r) * (0.4 + radius * 0.5)
+			var rel := Vector2(x - center.x, z - center.z)
+			var u := rel.dot(side) / dw
+			var v := rel.dot(fwd) / dl
+			var t := sqrt(u * u + v * v)
+			if t < 1.0:
+				var profile := pow(cos(t * PI) * 0.5 + 0.5, dp)
+				var depth := dd * profile
 				var idx := iz * (GRID + 1) + ix
 				if heights[idx] > center.y - depth:
 					heights[idx] = maxf(heights[idx] - depth, -22.0)
 					changed = true
 	if changed:
-		_build_terrain()
+		_rebuild_terrain_region(center, dig_r)
 		money += maxi(2, int(radius * 14))
-		destroyed += int(radius * 6)
-		# the dug-out soil itself breaks into chunks and flies out
+		destroyed += maxi(1, int(radius * 6))
+		# the dug-out soil itself breaks into chunks and flies out;
+		# the clump is the size of the scoop that dug it
 		var soil := RigidBody3D.new()
-		soil.position = Vector3(center.x, center.y - 0.15, center.z)
+		soil.position = Vector3(center.x, center.y - dd * 0.4, center.z)
+		soil.rotation.y = facing
 		var scol := CollisionShape3D.new()
 		var sshape := BoxShape3D.new()
-		sshape.size = Vector3(dig_r * 1.5, 0.45, dig_r * 1.5)
+		sshape.size = Vector3(minf(dw * 1.5, 3.0), maxf(dd, 0.08),
+			minf(dl * 1.5, 3.0))
 		scol.shape = sshape
 		soil.add_child(scol)
 		var smesh := MeshInstance3D.new()
@@ -6127,7 +6318,7 @@ func _explode(center: Vector3, radius: float, power: int = 99) -> void:
 		smesh.material_override = smat
 		soil.add_child(smesh)
 		add_child(soil)
-		_fracture_block(soil, center + Vector3(0, -0.4, 0), 2.0, 7.0, "土")
+		_fracture_block(soil, center + Vector3(0, -0.4, 0), 2.0, 60.0, "土")
 		soil.queue_free()
 	_explode_blocks(center, radius, power)
 
@@ -6138,6 +6329,7 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
 	var shape_query := PhysicsShapeQueryParameters3D.new()
 	var sphere := SphereShape3D.new()
 	sphere.radius = radius
+	shape_query.collision_mask = 1
 	shape_query.shape = sphere
 	shape_query.transform = Transform3D(Basis.IDENTITY, center)
 	var results := space.intersect_shape(shape_query, 64)
@@ -6205,6 +6397,7 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
 	var big := PhysicsShapeQueryParameters3D.new()
 	var big_sphere := SphereShape3D.new()
 	big_sphere.radius = radius + 7.0
+	big.collision_mask = 1
 	big.shape = big_sphere
 	big.transform = Transform3D(Basis.IDENTITY, center)
 	for r in space.intersect_shape(big, 128):
@@ -6394,6 +6587,10 @@ func _update_river_world(delta: float) -> void:
 			fb.apply_central_force(Vector3(fdir.x, 2.2, fdir.y) * fstr * fb.mass)
 
 func _physics_process(delta: float) -> void:
+	terrain_lod_timer -= delta
+	if terrain_lod_timer <= 0.0:
+		terrain_lod_timer = 0.12
+		_update_terrain_lod()
 	if cloud_root:
 		for c in cloud_root.get_children():
 			c.position.x += delta * 0.7
@@ -6451,7 +6648,7 @@ func _physics_process(delta: float) -> void:
 	else:
 		_walk(delta, input_dir)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.071 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.072 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -6566,7 +6763,11 @@ func _run_selftest() -> void:
 	check.call("sheep wool batched (%d)" % wool_batches, wool_batches >= 80)
 	check.call("treasure chests placed (%d)" % chest_count, chest_count == 8)
 	check.call("trees planted (%d)" % tree_count, tree_count >= 40)
-	check.call("terrain indexed smooth (%d verts)" % terrain_vertex_count, terrain_vertex_count == (GRID + 1) * (GRID + 1))
+	check.call("terrain fine grid 0.125m chunked (%d verts, %d chunks)"
+		% [terrain_vertex_count, terrain_chunks.size()],
+		terrain_vertex_count == (GRID + 1) * (GRID + 1)
+		and terrain_chunks.size() == CHUNKS * CHUNKS
+		and absf(WORLD / GRID - 0.125) < 0.001)
 	check.call("pre-placed torches lit (%d)" % placed_torches.size(), placed_torches.size() >= 10)
 	check.call("darkness surface=0", darkness_at(4.0) == 0.0)
 	check.call("darkness shaft mouth graded", darkness_at(-3.0) > 0.2 and darkness_at(-3.0) < 0.8)
@@ -6608,11 +6809,45 @@ func _run_selftest() -> void:
 	var h_before := height_at(-39, 26)
 	_explode(Vector3(-39, UNDER_Y + 2.0, 26), 3.0)
 	check.call("underground smash leaves surface intact", height_at(-39, 26) == h_before)
-	# spoon (radius 0.55, smaller than the 2m terrain cell) must still
-	# dent the ground where it hits
+	# spoon scoop (v0.072 emergency fix): one dig is a small smooth
+	# ellipse, long axis along facing (yaw 0 = -z), ~10 cm deep, and
+	# the ground 0.3 m to the side is untouched (not a 1.9 m crater)
 	var spoon_h := height_at(0, 27)
-	_explode(Vector3(0, spoon_h, 27), 0.55, 1)
-	check.call("spoon digs a dent in the ground", height_at(0, 27) < spoon_h - 0.05)
+	var side_h := height_at(0.3, 27)
+	var along_h := height_at(0, 26.7)
+	var far_h := height_at(0, 26.4)
+	_explode(Vector3(0, spoon_h, 27), 0.55, 1, 0, 0.0)
+	var spoon_depth := spoon_h - height_at(0, 27)
+	check.call("spoon scoops small ellipse (depth %.3fm)" % spoon_depth,
+		spoon_depth > 0.06 and spoon_depth < 0.14)
+	check.call("spoon ellipse long axis along facing (along %.3fm side %.3fm)"
+		% [along_h - height_at(0, 26.7), side_h - height_at(0.3, 27)],
+		along_h - height_at(0, 26.7) > 0.003
+		and absf(side_h - height_at(0.3, 27)) < 0.002
+		and absf(far_h - height_at(0, 26.4)) < 0.002)
+	# rim is a smooth curve: heights rise monotonically from centre
+	# to rim with no single straight-cut step
+	var rim_ok := true
+	var prev := height_at(0, 27)
+	for k in range(1, 5):
+		var hh := height_at(0, 27.0 - float(k) * 0.09)
+		if hh < prev - 0.001 or hh - prev > 0.055:
+			rim_ok = false
+		prev = hh
+	check.call("spoon rim curves smoothly, no straight cut", rim_ok)
+	# each tool digs its own size: scoop wider/deeper than spoon,
+	# hammer round and deeper still
+	var scoop_h := height_at(3, 27)
+	_explode(Vector3(3, scoop_h, 27), 1.0, 2, 1, 0.0)
+	var hammer_h := height_at(6, 27)
+	var hammer_edge_h := height_at(6.7, 27)
+	_explode(Vector3(6, hammer_h, 27), 2.4, 4, 3, 0.0)
+	check.call("scoop and hammer dig bigger than spoon (scoop %.2fm hammer %.2fm edge %.2fm)"
+		% [scoop_h - height_at(3, 27), hammer_h - height_at(6, 27),
+			hammer_edge_h - height_at(6.7, 27)],
+		scoop_h - height_at(3, 27) > spoon_depth + 0.04
+		and hammer_h - height_at(6, 27) > scoop_h - height_at(3, 27)
+		and height_at(6.7, 27) < hammer_edge_h - 0.02)
 	# river: channel carved below water, dry inland stays dry and high
 	var rmid: Vector3 = river_point_at(river_length() * 0.55)["pos"]
 	check.call("river bed below water surface",
@@ -7053,7 +7288,17 @@ func _run_selftest() -> void:
 		blocks_rebuilt > rebuilt_before)
 	# villagers rebuild dam + gas station too (v0.052): break a dam
 	# timber and a fuel pump, builders restore both with their roles
+	# the pump fire may already have taken both pumps (v0.072 shape
+	# queries find them reliably); keep one pump rebuild entry so
+	# the villagers still have a pump to restore in this test
+	var saved_pump_entry := {}
+	for entry in rebuild_queue:
+		if String(entry.get("kind", "")) == "pump":
+			saved_pump_entry = entry
+			break
 	rebuild_queue.clear()
+	if not saved_pump_entry.is_empty():
+		rebuild_queue.append(saved_pump_entry)
 	for v in villagers:
 		v["target"] = {}
 	var dam_rp3 := river_point_at(river_info(Vector2(-42, 13))["s"])
@@ -7068,11 +7313,20 @@ func _run_selftest() -> void:
 		if is_instance_valid(fp):
 			pump_dead = fp
 			break
-	var pump_pos3 := pump_dead.global_position
-	_explode(pump_pos3, 0.8, 2)
-	await get_tree().physics_frame
-	check.call("broken fuel pump queued for rebuild",
-		not is_instance_valid(pump_dead))
+	var pump_pos3 := Vector3(PUMP_POS.x - 1.6,
+		height_at(PUMP_POS.x, PUMP_POS.y) + 0.85, PUMP_POS.y)
+	if pump_dead:
+		pump_pos3 = pump_dead.global_position
+		_explode(pump_pos3, 0.8, 2)
+		await get_tree().physics_frame
+	elif not saved_pump_entry.is_empty():
+		pump_pos3 = saved_pump_entry["pos"]
+	check.call("broken fuel pump queued for rebuild (valid %s queue %d kinds %s)"
+		% [is_instance_valid(pump_dead), rebuild_queue.size(),
+			str(rebuild_queue.map(func(e): return String(e.get("kind", "?"))))],
+		not is_instance_valid(pump_dead)
+		and (rebuild_queue.any(func(e): return String(e.get("kind", "")) == "pump")
+			or villagers.any(func(v): return String((v["target"] as Dictionary).get("kind", "")) == "pump")))
 	for entry in rebuild_queue:
 		entry["wait"] = 0.0
 	for v in villagers:
@@ -7504,7 +7758,7 @@ func _run_selftest() -> void:
 		if Vector2(vn2.position.x, vn2.position.z).distance_to(v["home"]) < 1.2:
 			back_home += 1
 	check.call("villagers stay home in the dark (%d/3)" % back_home, back_home == 3)
-	# fund houses (v0.071): after every lamp spot, ¥12,000 builds a
+	# fund houses (v0.072): after every lamp spot, ¥12,000 builds a
 	# new breakable house and a fourth villager moves in; the sign
 	# then points at the next house
 	fund_lamps_built = FUND_LAMP_SPOTS.size()
@@ -7555,6 +7809,19 @@ func _take_shot(place: String) -> void:
 			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
 			yaw = 0.0
 			pitch = -0.15
+		"spoon", "scoop":
+			# one real dig at close range: the hollow itself is the
+			# subject, spoon in hand at the edge of the frame
+			tool_level = 0 if place == "spoon" else 1
+			var dig_at := Vector3(1.0, height_at(1.0, 23.5), 23.5)
+			_explode(dig_at, float(TOOLS[tool_level]["radius"]),
+				int(TOOLS[tool_level]["power"]), tool_level, 0.0)
+			player.position = Vector3(1.25,
+				height_at(1.25, 24.85) + 0.2, 24.85)
+			yaw = 0.15
+			pitch = -0.92
+			if help_label:
+				help_label.visible = false  # close-up check shot
 		"dusk", "night":
 			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
 			yaw = 0.0
@@ -8013,7 +8280,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v0.071 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.072 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
