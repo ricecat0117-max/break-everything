@@ -105,6 +105,20 @@ var tank_yaw := 0.5
 var tank_speed := 0.0
 var tank_fuel := 100.0
 var tank_turret: Node3D           # turret follows the aim, hull steers
+var airship: Node3D               # airship (v0.075): third vehicle, flies
+var airship_owned := false
+var riding_airship := false
+var airship_yaw := 0.4
+var airship_speed := 0.0
+var airship_vspeed := 0.0
+var airship_fuel := 100.0
+var airship_prop: Node3D          # rear propeller, spins with throttle
+var bomb_cooldown := 0.0
+var bombs_dropped := 0
+var air_up_btn: Button
+var air_down_btn: Button
+var air_touch_lift := 0.0         # -1/0/1 from the phone lift buttons
+const AIRSHIP_HOME := Vector2(23.0, 12.0)  # moored east of the village
 var cannon_cooldown := 0.0
 var shells: Array = []            # {node, vel, t} live cannon shells
 var shells_fired := 0
@@ -132,8 +146,8 @@ var market_btn: Button
 var festival_food_eaten := 0       # stall food bought, selftest
 var village_fund := 0              # festival sales fund (v0.068)
 var fund_lamps_built := 0          # extra lamps the fund paid for
-var fund_houses_built := 0         # new houses the fund paid for (v0.072)
-var fund_stalls_built := 0         # extra stalls each new house brings (v0.072)
+var fund_houses_built := 0         # new houses the fund paid for (v0.071)
+var fund_stalls_built := 0         # extra stalls each new house brings (v0.071)
 var fund_sign_labels: Array = []
 var fund_shop_timer := 4.0         # villagers shopping at stalls
 const FUND_LAMP_COST := 3000
@@ -189,6 +203,116 @@ var burning_trees: Array = []     # {rec, t} trees on fire (v0.042)
 var trees_burned := 0             # trees burned to stumps, selftest
 var regrowing_trees: Array = []   # {rec, t} stumps sprouting back (v0.044)
 var villagers: Array = []         # village builders who rebuild houses (v0.045)
+# police & wanted level (v0.073): breaking village blocks raises
+# crime points; officers from the koban chase you, catching you
+# costs a fine, and lying low (far away / underground) cools it off
+const KOBAN_POS := Vector2(6.5, 19.0)  # police box east of spawn
+var officers: Array = []          # {node, legs, arms, phase, dir, timer, extra}
+var crime_points := 0.0
+var crime_cooldown := 0.0         # seconds since the last crime
+var police_catches := 0           # times caught, selftest
+var police_fines := 0             # total yen paid in fines, selftest
+var koban_lamp_mat: StandardMaterial3D  # red lamp, flashes when wanted
+var koban_light: OmniLight3D
+# patrol car (v0.074): parked at the koban; at two stars it rolls
+# out with its light bar flashing and chases faster than officers
+# on foot, so outrunning the police stops working at ★2
+var patrol_car: Node3D
+var patrol_wheels: Array = []
+var patrol_lamp_mat: StandardMaterial3D
+var patrol_light: OmniLight3D
+var patrol_yaw := 0.0
+var patrol_speed := 0.0
+var patrol_active := false
+var patrol_warmup := 0.0          # siren spin-up before it rolls
+var patrol_catches := 0           # times the car caught you, selftest
+const PATROL_HOME := Vector2(11.6, 19.6)  # parking spot by the koban
+# army (v0.076): keep breaking things at three stars and the
+# crime points climb to a fourth star; an army truck rolls in
+# from the village edge and three soldiers chase on foot, faster
+# than the police. Caught by them the fine is heavier still
+var army_truck: Node3D
+var army_wheels: Array = []
+var army_yaw := 0.0
+var army_speed := 0.0
+var army_active := false
+var army_deployed := false       # soldiers have jumped off the truck
+var soldiers: Array = []         # {node, legs, arms, phase}
+var army_catches := 0            # times soldiers caught you, selftest
+const ARMY_HOME := Vector2(42.0, 44.0)  # off-village staging point
+# lighthouse (v0.077): first giant structure, on the NE coast. A
+# tapered red/white tower of real stacked blocks; at night its lamp
+# throws two rotating beams over the sea. Break enough of the tower
+# and the whole thing topples as physics bodies, lamp and all
+const LIGHTHOUSE_POS := Vector2(52.0, -28.0)
+var lighthouse_bodies: Array = []  # every tower block, for toppling
+var lighthouse_total := 0
+var lighthouse_broken := 0
+var lighthouse_toppled := false
+var lighthouse_lamp: RigidBody3D   # glowing lamp block the beams follow
+var lighthouse_pivot: Node3D       # rotating beam assembly
+var lighthouse_beam_mat: StandardMaterial3D
+var lighthouse_lamp_mat: StandardMaterial3D
+var lighthouse_spots: Array = []   # two SpotLight3D in the pivot
+var lighthouse_angle := 0.0
+# cargo ship (v0.078): sails the offshore lane east of the lighthouse,
+# guided by its beams at night. If the lamp is dark at night the ship
+# loses the channel, veers shoreward and grounds, spilling real cargo
+var ship: Node3D
+var ship_pos := Vector3(84.0, SEA_Y, 26.0)
+var ship_yaw := PI  # heading north (-z)
+var ship_speed := 3.2
+var ship_target := Vector2(84.0, -62.0)
+var ship_grounded := false
+var ship_list := 0.0  # roll angle; grows when grounded
+var ship_cargo: Array = []  # spilled destructible crates
+var ship_wake: Array = []  # {node,t} fading foam
+var ship_wake_timer := 0.0
+var ship_lantern: OmniLight3D
+var ship_time := 0.0
+var ship_state := "sail"  # sail / docked at the port (v0.079)
+var ship_leg := 0  # 0 north end, 1 south turn, 2 dock approach
+var ship_dock_timer := 0.0
+var ship_dock_crates := 0  # crates unloaded this docking
+# port (v0.079): pier, warehouse and a gantry crane on the east
+# coast. The cargo ship docks here each round trip and the crane
+# unloads real destructible crates onto the pier.
+const PORT_POS := Vector2(62.0, 12.0)  # flattened harbour pad centre
+const PORT_DECK_Y := 3.55  # pier deck top
+var port_blocks: Array = []
+var crane_frame: Node3D  # gantry legs + beam, travels along z
+var crane_trolley: Node3D
+var crane_hook: Node3D
+var crane_cable: MeshInstance3D
+var crane_load: MeshInstance3D  # container hanging on the hook
+var crane_phase := 0
+var crane_x := 76.0  # trolley world x (beam runs west-east)
+var crane_z := 12.0  # gantry world z (travels along the pier)
+var crane_hook_y := 11.5
+var port_crates: Array = []  # unloaded crates on the pier
+var port_unloaded := 0  # lifetime crates unloaded, selftest
+# forklift (v0.080): carries each unloaded container from the pier
+# stack into the warehouse, where the stock piles up for real
+var forklift: Node3D
+var fork_carriage: Node3D  # mast carriage + forks, rises with load
+var fork_wheels: Array = []
+var fork_state := "idle"  # idle/to_crate/lift/back_out/to_warehouse/lower/back_warehouse/park
+var fork_crate: RigidBody3D  # the real container on the forks
+var fork_route: Array = []  # Vector3 waypoints on the pier deck
+var fork_slot := Vector3.ZERO  # warehouse slot the load is bound for
+var fork_carry_y := 0.0  # current centre height of the carried crate
+var fork_lift_top := 0.0  # height the lift raises the crate to
+var fork_delivered := 0  # lifetime crates stored, selftest
+var warehouse_crates: Array = []  # containers stored inside
+var port_sign_labels: Array = []
+# export (v0.081): a full warehouse (6) is shipped out on the next
+# docking instead of unloading: forklift hauls crates back to the
+# pier, the crane loads them aboard, ¥1,500 each (vs ¥900 smashed)
+var export_active := false
+var export_loaded := 0  # crates loaded aboard this export
+var export_income := 0  # lifetime export yen, selftest
+var export_fund_total := 0  # export yen paid into village fund (v0.082)
+var fork_dest := "warehouse"  # where the carried crate is bound
 var rebuild_queue: Array = []     # {pos,size,color,hardness,wood,wait} broken house parts
 var blocks_rebuilt := 0           # house parts villagers put back, selftest
 var trees_regrown := 0            # trees fully regrown, selftest
@@ -291,6 +415,7 @@ var notice := ""                  # short HUD message (purchase hints etc.)
 var notice_timer := 0.0
 const DOZER_COST := 30000
 const TANK_COST := 80000
+const AIRSHIP_COST := 120000
 var jp_font: Font = null
 var _part_mats := {}  # shared materials for mob parts (web draw cost)
 # v0.01 bisect: every 3D object is invisible in the web build
@@ -352,6 +477,7 @@ func _ready() -> void:
 	_build_night_market()
 	_build_bulldozer()
 	_build_tank()
+	_build_airship()
 	_build_gas_station()
 	_build_trees()
 	_build_vegetation()
@@ -360,6 +486,10 @@ func _ready() -> void:
 	_build_player()
 	_build_mobs()
 	_build_villagers()
+	_build_police()
+	_build_lighthouse()
+	_build_ship()
+	_build_port()
 	_build_hud()
 	_build_rain()
 	_build_rainbow()
@@ -699,6 +829,11 @@ func _generate_heights() -> void:
 			var pd := Vector2(x, z).distance_to(POND_POS)
 			if pd < 2.4:
 				h = lerpf(3.3, h, smoothstep(1.15, 2.4, pd))
+			# harbour pad (v0.079): flat ground for the port warehouse
+			# and pier root on the east coast, blending into the hill
+			var hd := Vector2(x, z).distance_to(PORT_POS)
+			if hd < 15.0:
+				h = lerpf(3.3, h, smoothstep(8.5, 15.0, hd))
 			# river channel: bed below the water profile, banks blended out
 			var ri := river_info(Vector2(x, z))
 			if ri["dist"] < 4.2:
@@ -1534,6 +1669,87 @@ func _build_tank() -> void:
 	_static_box(Vector3(-10.6, gy + 1.35, 21.6), Vector3(2.9, 0.85, 0.12),
 		Color(0.3, 0.34, 0.2))
 	_sign("戦車 ¥80,000\nそばでF：買って乗る タップで主砲", Vector3(-10.6, gy + 1.35, 21.66), 0.0, 0.5)
+
+
+func _build_airship() -> void:
+	# third vehicle (v0.075): a striped airship moored east of the
+	# village. It really flies: buoyancy lift (Space / lift buttons),
+	# propeller thrust, slow steering, fuel burn, and bombs that fall
+	# under gravity and explode where they land. An empty tank means
+	# it sinks back to the ground - it cannot hover forever for free.
+	airship = Node3D.new()
+	var start := Vector3(AIRSHIP_HOME.x, 0, AIRSHIP_HOME.y)
+	start.y = height_at(start.x, start.z) + 1.15
+	airship.position = start
+	airship.rotation.y = airship_yaw
+	add_child(airship)
+	var cream := Color(0.95, 0.88, 0.72)
+	var red := Color(0.78, 0.22, 0.18)
+	var wood := Color(0.5, 0.36, 0.22)
+	var dark := Color(0.16, 0.16, 0.18)
+	var glass := Color(0.4, 0.65, 0.85, 0.35)
+	var unit_box := BoxMesh.new()
+	unit_box.size = Vector3.ONE
+	# envelope: overlapping ellipsoid segments, alternating stripes,
+	# tapering toward nose (-Z) and tail (+Z)
+	var seg := SphereMesh.new()
+	seg.radius = 1.0
+	seg.height = 2.0
+	seg.radial_segments = 18
+	seg.rings = 12
+	var profile := [0.45, 0.82, 1.0, 1.0, 0.82, 0.45]
+	for i in profile.size():
+		var r: float = profile[i] * 2.05
+		_part(airship, seg, Vector3(0, 4.35, -4.4 + i * 1.78),
+			red if i % 2 == 0 else cream, Vector3(r, r, 1.55))
+	# nose cap + tail fins (cruciform)
+	_part(airship, seg, Vector3(0, 4.35, -5.55), red, Vector3(0.5, 0.5, 0.8))
+	_part(airship, unit_box, Vector3(0, 5.55, 5.15), red, Vector3(0.14, 2.3, 1.7))
+	_part(airship, unit_box, Vector3(0, 3.15, 5.15), red, Vector3(0.14, 2.3, 1.7))
+	_part(airship, unit_box, Vector3(-1.15, 4.35, 5.15), red, Vector3(2.3, 0.14, 1.7))
+	_part(airship, unit_box, Vector3(1.15, 4.35, 5.15), red, Vector3(2.3, 0.14, 1.7))
+	# rigging struts from envelope down to the gondola
+	for sx in [-0.85, 0.85]:
+		for sz in [-1.7, 1.7]:
+			var strut := _part(airship, unit_box, Vector3(sx, 2.45, sz),
+				dark, Vector3(0.09, 2.1, 0.09))
+			strut.rotation.z = -sx * 0.42
+	# gondola: hull, glass cabin, roof, skids, bomb rack underneath
+	_part(airship, unit_box, Vector3(0, 0.75, 0), wood, Vector3(1.9, 1.1, 4.4))
+	_part(airship, unit_box, Vector3(0, 1.42, -0.5), glass, Vector3(1.7, 0.65, 2.6))
+	_part(airship, unit_box, Vector3(0, 1.86, -0.5), red, Vector3(2.0, 0.18, 3.0))
+	var bow := _part(airship, unit_box, Vector3(0, 0.85, -2.45), wood,
+		Vector3(1.5, 0.9, 0.9))
+	bow.rotation.x = 0.5
+	for sx in [-0.75, 0.75]:
+		_part(airship, unit_box, Vector3(sx, 0.08, 0), dark,
+			Vector3(0.16, 0.16, 4.6))
+		for sz in [-1.6, 1.6]:
+			_part(airship, unit_box, Vector3(sx, 0.32, sz), dark,
+				Vector3(0.1, 0.5, 0.1))
+	for i in 3:
+		_part(airship, seg, Vector3(0, 0.02, -1.1 + i * 1.1), dark,
+			Vector3(0.34, 0.42, 0.34))
+	# rear propeller on its own node so it can spin
+	airship_prop = Node3D.new()
+	airship_prop.position = Vector3(0, 0.95, 2.75)
+	airship.add_child(airship_prop)
+	_part(airship_prop, unit_box, Vector3(0, 0.85, 0), wood, Vector3(0.34, 1.7, 0.08))
+	_part(airship_prop, unit_box, Vector3(0, -0.85, 0), wood, Vector3(0.34, 1.7, 0.08))
+	_part(airship_prop, seg, Vector3.ZERO, red, Vector3(0.3, 0.3, 0.3))
+	# mooring mast + sign facing spawn
+	var mx := AIRSHIP_HOME.x - 2.4  # mast right at the nose
+	var mz := AIRSHIP_HOME.y - 6.6
+	var gy := height_at(mx, mz)
+	_static_box(Vector3(mx, gy + 2.4, mz), Vector3(0.32, 4.8, 0.32),
+		Color(0.42, 0.44, 0.47))
+	_static_box(Vector3(mx, gy + 4.95, mz), Vector3(0.9, 0.3, 0.9), red)
+	_static_box(Vector3(mx, gy + 0.5, mz + 1.7), Vector3(0.14, 1.0, 0.14),
+		Color(0.4, 0.3, 0.2))
+	_static_box(Vector3(mx, gy + 1.4, mz + 1.7), Vector3(3.4, 0.95, 0.12),
+		Color(0.45, 0.2, 0.16))
+	_sign("飛行船 ¥120,000\nそばでF：買って乗る Space上昇 C降下 タップで爆弾",
+		Vector3(mx, gy + 1.4, mz + 1.78), 0.0, 0.5)
 
 func _build_gas_station() -> void:
 	# small village gas station: concrete pad, canopy on four posts,
@@ -2777,7 +2993,7 @@ func _fund_add(amount: int) -> void:
 		_show_notice("屋台の売上で村に新しい街灯が立った！（%d本目）" \
 			% streetlamps.size())
 	# once every lamp spot is lit, a bigger fund builds a whole new
-	# house on an empty plot and a new villager moves in (v0.072);
+	# house on an empty plot and a new villager moves in (v0.071);
 	# the house is the same breakable, burnable, rebuildable blocks
 	while village_fund >= FUND_HOUSE_COST \
 			and fund_lamps_built >= FUND_LAMP_SPOTS.size() \
@@ -3961,11 +4177,17 @@ func _update_weather(delta: float) -> void:
 					Basis(Vector3(0, 0, 1), 0.13), base + d))
 
 func _use_jerrycan() -> void:
-	if riding_dozer or riding_tank:
+	if riding_dozer or riding_tank or riding_airship:
 		_show_notice("携行缶は降りてから使う（G）")
 		return
 	if carrying_can:
-		if tank and player.position.distance_to(tank.position) < 6.0 \
+		if airship and player.position.distance_to(airship.position) < 8.0 \
+				and not (dozer and player.position.distance_to(dozer.position) < 5.5):
+			var aadded := minf(CAN_LITRES, FUEL_MAX - airship_fuel)
+			airship_fuel += aadded
+			carrying_can = false
+			_show_notice("携行缶から%dL注いだ（飛行船の燃料%dL）" % [int(aadded), int(airship_fuel)])
+		elif tank and player.position.distance_to(tank.position) < 6.0 \
 				and not (dozer and player.position.distance_to(dozer.position) < 5.5):
 			var tadded := minf(CAN_LITRES, FUEL_MAX - tank_fuel)
 			tank_fuel += tadded
@@ -4039,10 +4261,14 @@ func _toggle_dozer() -> void:
 
 func _toggle_vehicle() -> void:
 	# F / ride button: whichever vehicle you are beside (or riding)
-	if riding_tank:
+	if riding_airship:
+		_toggle_airship()
+	elif riding_tank:
 		_toggle_tank()
 	elif riding_dozer:
 		_toggle_dozer()
+	elif airship and player.position.distance_to(airship.position) < 8.0:
+		_toggle_airship()
 	elif tank and player.position.distance_to(tank.position) < 6.0:
 		_toggle_tank()
 	else:
@@ -4114,7 +4340,7 @@ func _update_shells(delta: float) -> void:
 			shells.remove_at(i)
 			continue
 		var vel: Vector3 = sh["vel"]
-		vel.y -= 3.5 * delta
+		vel.y -= float(sh.get("grav", 3.5)) * delta
 		sh["vel"] = vel
 		sh["t"] = float(sh["t"]) + delta
 		var from := node.position
@@ -4124,11 +4350,13 @@ func _update_shells(delta: float) -> void:
 		query.exclude = [player.get_rid()]
 		var hit := space.intersect_ray(query)
 		if hit:
-			_explode(hit["position"], 2.6, 6)
+			_explode(hit["position"], float(sh.get("radius", 2.6)),
+				int(sh.get("power", 6)))
 			node.queue_free()
 			shells.remove_at(i)
-		elif float(sh["t"]) > 4.0 or to.y < height_at(to.x, to.z) - 0.1:
-			_explode(Vector3(to.x, maxf(to.y, height_at(to.x, to.z)), to.z), 2.6, 6)
+		elif float(sh["t"]) > 6.0 or to.y < height_at(to.x, to.z) - 0.1:
+			_explode(Vector3(to.x, maxf(to.y, height_at(to.x, to.z)), to.z),
+				float(sh.get("radius", 2.6)), int(sh.get("power", 6)))
 			node.queue_free()
 			shells.remove_at(i)
 		else:
@@ -4194,6 +4422,116 @@ func _update_tank(delta: float, throttle: float, steer: float) -> void:
 			var old: Node = track_marks.pop_front()
 			if is_instance_valid(old):
 				old.queue_free()
+
+
+func _toggle_airship() -> void:
+	if riding_airship:
+		var ground_y := height_at(airship.position.x, airship.position.z)
+		if airship.position.y > ground_y + 4.0:
+			_show_notice("高すぎて降りられない！C／降下ボタンで地面近くまで下ろそう（高度%.0fm）"
+				% (airship.position.y - ground_y))
+			return
+		riding_airship = false
+		airship_speed = 0.0
+		airship_vspeed = 0.0
+		var side := Vector3(cos(airship_yaw), 0, -sin(airship_yaw))
+		var exit_pos := airship.position + side * 3.2
+		player.position = Vector3(exit_pos.x,
+			height_at(exit_pos.x, exit_pos.z) + 0.4, exit_pos.z)
+		player.velocity = Vector3.ZERO
+		_set_hand_views_visible(true)
+		_show_notice("飛行船から降りた")
+		return
+	if airship == null or player.position.distance_to(airship.position) > 8.0:
+		_show_notice("飛行船のそばでFを押すと乗れる")
+		return
+	if not airship_owned:
+		if money < AIRSHIP_COST:
+			_show_notice("飛行船は¥%d（あと¥%d）" % [AIRSHIP_COST, AIRSHIP_COST - money])
+			return
+		money -= AIRSHIP_COST
+		airship_owned = true
+	riding_airship = true
+	yaw = airship_yaw
+	pitch = -0.22
+	_set_hand_views_visible(false)
+	_show_notice("飛行船操縦中：W/S前進・後退 A/D旋回 Space上昇 C降下、タップ／クリックで爆弾投下 Fで降りる（低空のみ）")
+	_update_hud()
+
+func _drop_bomb() -> void:
+	if not riding_airship or bomb_cooldown > 0.0:
+		return
+	bomb_cooldown = 1.6
+	bombs_dropped += 1
+	var fwd := Vector3(-sin(airship_yaw), 0, -cos(airship_yaw))
+	var bomb := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 0.34
+	sm.height = 0.68
+	sm.radial_segments = 12
+	sm.rings = 8
+	bomb.mesh = sm
+	bomb.scale = Vector3(1, 1.35, 1)
+	var bmat := _mat()
+	bmat.albedo_color = Color(0.18, 0.18, 0.2)
+	bomb.material_override = bmat
+	bomb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	bomb.position = airship.position + Vector3(0, -0.7, 0)
+	add_child(bomb)
+	# inherits the ship's motion, then gravity takes it (v0.075)
+	shells.append({"node": bomb, "vel": fwd * airship_speed * 0.85
+		+ Vector3(0, airship_vspeed - 1.0, 0), "t": 0.0,
+		"radius": 3.2, "power": 6, "grav": 15.0})
+	_update_hud()
+
+func _update_airship(delta: float, throttle: float, steer: float,
+		lift: float) -> void:
+	# buoyant flight: lift and thrust burn fuel; empty tanks sink.
+	# Altitude is absolute, floored by the real terrain under the ship
+	# (plus gondola clearance) and capped well above the village.
+	bomb_cooldown = maxf(0.0, bomb_cooldown - delta)
+	if airship_fuel <= 0.0:
+		throttle = 0.0
+		lift = -0.55  # buoyancy gone: settle back to the ground
+	elif absf(throttle) > 0.01 or absf(lift) > 0.01 or absf(steer) > 0.01:
+		airship_fuel = maxf(0.0, airship_fuel
+			- (0.05 + absf(airship_speed) * 0.03 + absf(lift) * 0.08) * delta)
+	# refuel landed beside a living pump, like the other vehicles
+	var ground_y := height_at(airship.position.x, airship.position.z)
+	if absf(airship_speed) < 0.6 and airship.position.y < ground_y + 2.2 \
+			and airship_fuel < FUEL_MAX and _pump_alive() \
+			and Vector2(airship.position.x, airship.position.z).distance_to(PUMP_POS) < 9.0:
+		if money > 0:
+			var litres := minf(12.0 * delta, FUEL_MAX - airship_fuel)
+			airship_fuel += litres
+			fuel_cost_accum += litres * FUEL_PRICE
+			var charge := int(fuel_cost_accum)
+			if charge > 0:
+				charge = mini(charge, money)
+				money -= charge
+				fuel_cost_accum -= charge
+	airship_yaw += steer * delta * 0.38
+	var target := throttle * (11.0 if throttle > 0.0 else 4.0)
+	airship_speed = move_toward(airship_speed, target, delta * 3.2)
+	airship_vspeed = move_toward(airship_vspeed, lift * 3.6, delta * 4.5)
+	var fwd := Vector3(-sin(airship_yaw), 0, -cos(airship_yaw))
+	airship.position += fwd * airship_speed * delta
+	airship.position.x = clampf(airship.position.x, -92.0, 92.0)
+	airship.position.z = clampf(airship.position.z, -92.0, 92.0)
+	ground_y = height_at(airship.position.x, airship.position.z)
+	airship.position.y = clampf(airship.position.y + airship_vspeed * delta,
+		ground_y + 1.15, 58.0)
+	if airship.position.y <= ground_y + 1.16 and airship_vspeed < 0.0:
+		airship_vspeed = 0.0
+	# gentle bank into turns and pitch with climb, like a real hull
+	airship.rotation = Vector3(clampf(-airship_vspeed * 0.035, -0.14, 0.14),
+		airship_yaw, clampf(steer * -0.12, -0.14, 0.14))
+	if airship_prop:
+		airship_prop.rotation.z += delta * (2.0 + absf(airship_speed) * 2.6
+			+ absf(throttle) * 9.0)
+	var aim_fwd := Vector3(-sin(yaw), 0, -cos(yaw))
+	player.position = airship.position - aim_fwd * 17.5 + Vector3(0, 5.2, 0)
+	player.velocity = Vector3.ZERO
 
 func _toggle_blade() -> void:
 	if not riding_dozer:
@@ -5102,6 +5440,8 @@ func _scatter(count: int, min_h := SEA_Y + 0.7) -> Array:
 			continue  # keep the river channel clear of vegetation
 		if Vector2(x, z).distance_to(Vector2(0, 27)) < 3.2:
 			continue  # nothing giant in the spawn foreground
+		if Vector2(x, z).distance_to(PORT_POS) < 13.0:
+			continue  # keep the harbour pad clear of vegetation
 		var slope := absf(height_at(x + 1.5, z) - h) + absf(height_at(x, z + 1.5) - h)
 		if slope > 1.1:
 			continue
@@ -5609,6 +5949,1482 @@ func _build_mobs() -> void:
 			"vel": Vector3.ZERO, "phase": rng.randf_range(0, TAU)})
 
 
+# ---------- police & wanted level (v0.073) ----------
+func _wanted_stars() -> int:
+	if crime_points >= 75.0:
+		return 4
+	if crime_points >= 45.0:
+		return 3
+	if crime_points >= 20.0:
+		return 2
+	if crime_points >= 6.0:
+		return 1
+	return 0
+
+func _add_crime(points: float) -> void:
+	var before := _wanted_stars()
+	crime_points = minf(crime_points + points, 110.0)
+	crime_cooldown = 0.0
+	var stars := _wanted_stars()
+	if stars > before:
+		if stars >= 4:
+			_show_notice("指名手配 ★★★★！軍隊が出動した。兵士は警察より速い")
+		else:
+			_show_notice("指名手配 %s！交番から警察が来る。逃げ切れば冷める" \
+				% "★".repeat(stars))
+		# reinforcements pour out of the koban as the stars rise
+		while officers.size() < 1 + stars and officers.size() < 4:
+			_add_officer(true)
+
+func _officer(uniform := Color(0.13, 0.18, 0.38),
+		helmet := false) -> Dictionary:
+	# navy uniform, peaked cap with a gold badge, white belt;
+	# arms pump while running, one arm up with a whistle at patrol.
+	# soldiers (v0.076) reuse the body in olive with a helmet
+	var node := Node3D.new()
+	var navy := uniform
+	var skin := Color(0.96, 0.76, 0.58)
+	var legs: Array = []
+	for sx in [-0.14, 0.14]:
+		var hip := Node3D.new()
+		hip.position = Vector3(sx, 0.78, 0)
+		node.add_child(hip)
+		var leg_mesh := BoxMesh.new()
+		leg_mesh.size = Vector3(0.2, 0.72, 0.24)
+		_part(hip, leg_mesh, Vector3(0, -0.36, 0), navy.darkened(0.25))
+		var shoe := BoxMesh.new()
+		shoe.size = Vector3(0.22, 0.12, 0.34)
+		_part(hip, shoe, Vector3(0, -0.72, 0.05), Color(0.08, 0.08, 0.1))
+		legs.append(hip)
+	var torso := CapsuleMesh.new()
+	torso.radius = 0.3
+	torso.height = 0.95
+	_part(node, torso, Vector3(0, 1.18, 0), navy)
+	var belt := CylinderMesh.new()
+	belt.top_radius = 0.31
+	belt.bottom_radius = 0.31
+	belt.height = 0.12
+	_part(node, belt, Vector3(0, 0.92, 0), Color(0.95, 0.95, 0.95))
+	var badge := SphereMesh.new()
+	badge.radius = 0.07
+	badge.height = 0.14
+	_part(node, badge, Vector3(-0.16, 1.38, 0.27), Color(0.95, 0.78, 0.25))
+	var arms: Array = []
+	for sx in [-0.4, 0.4]:
+		var shoulder := Node3D.new()
+		shoulder.position = Vector3(sx, 1.48, 0)
+		node.add_child(shoulder)
+		var arm_mesh := CapsuleMesh.new()
+		arm_mesh.radius = 0.11
+		arm_mesh.height = 0.62
+		_part(shoulder, arm_mesh, Vector3(0, -0.28, 0), navy.darkened(0.12))
+		var hand := SphereMesh.new()
+		hand.radius = 0.11
+		hand.height = 0.22
+		_part(shoulder, hand, Vector3(0, -0.58, 0), skin)
+		arms.append(shoulder)
+	var head := SphereMesh.new()
+	head.radius = 0.27
+	head.height = 0.54
+	_part(node, head, Vector3(0, 1.88, 0), skin)
+	for sx in [-0.1, 0.1]:
+		var eye := SphereMesh.new()
+		eye.radius = 0.04
+		eye.height = 0.08
+		_part(node, eye, Vector3(sx, 1.92, 0.24), Color(0.08, 0.07, 0.07))
+	if helmet:
+		var dome := SphereMesh.new()
+		dome.radius = 0.34
+		dome.height = 0.68
+		_part(node, dome, Vector3(0, 2.02, 0), navy.darkened(0.15),
+			Vector3(1.0, 0.72, 1.0))
+		var brim := CylinderMesh.new()
+		brim.top_radius = 0.38
+		brim.bottom_radius = 0.38
+		brim.height = 0.07
+		_part(node, brim, Vector3(0, 2.0, 0), navy.darkened(0.15))
+	else:
+		var cap := CylinderMesh.new()
+		cap.top_radius = 0.24
+		cap.bottom_radius = 0.3
+		cap.height = 0.2
+		_part(node, cap, Vector3(0, 2.16, 0), navy)
+		var peak := BoxMesh.new()
+		peak.size = Vector3(0.4, 0.05, 0.3)
+		_part(node, peak, Vector3(0, 2.07, 0.3), Color(0.08, 0.08, 0.12))
+		_part(node, badge, Vector3(0, 2.18, 0.28), Color(0.95, 0.78, 0.25))
+	return {"node": node, "legs": legs, "arms": arms}
+
+func _add_officer(extra: bool) -> void:
+	var built := _officer()
+	var node: Node3D = built["node"]
+	var home := KOBAN_POS + Vector2(rng.randf_range(-1.5, 1.5), 2.2)
+	node.position = Vector3(home.x, height_at(home.x, home.y), home.y)
+	add_child(node)
+	officers.append({"node": node, "legs": built["legs"],
+		"arms": built["arms"], "home": home, "extra": extra,
+		"phase": rng.randf_range(0, TAU), "dir": rng.randf_range(0, TAU),
+		"timer": rng.randf_range(1.0, 3.0)})
+
+func _build_police() -> void:
+	# small police box by spawn: white walls, blue roof, red lamp
+	# and a sign; two officers patrol the village from here
+	var gy := height_at(KOBAN_POS.x, KOBAN_POS.y)
+	var wall := Color(0.92, 0.92, 0.9)
+	var blue := Color(0.16, 0.28, 0.62)
+	_static_box(Vector3(KOBAN_POS.x, gy + 0.15, KOBAN_POS.y),
+		Vector3(3.4, 0.3, 3.0), Color(0.55, 0.55, 0.58))
+	_static_box(Vector3(KOBAN_POS.x, gy + 1.55, KOBAN_POS.y - 1.35),
+		Vector3(3.2, 2.8, 0.25), wall)
+	_static_box(Vector3(KOBAN_POS.x - 1.55, gy + 1.55, KOBAN_POS.y),
+		Vector3(0.25, 2.8, 2.7), wall)
+	_static_box(Vector3(KOBAN_POS.x + 1.55, gy + 1.55, KOBAN_POS.y),
+		Vector3(0.25, 2.8, 2.7), wall)
+	_static_box(Vector3(KOBAN_POS.x - 1.05, gy + 1.55, KOBAN_POS.y + 1.35),
+		Vector3(1.1, 2.8, 0.25), wall)
+	_static_box(Vector3(KOBAN_POS.x + 1.05, gy + 1.55, KOBAN_POS.y + 1.35),
+		Vector3(1.1, 2.8, 0.25), wall)
+	_static_box(Vector3(KOBAN_POS.x, gy + 2.65, KOBAN_POS.y + 1.35),
+		Vector3(1.0, 0.6, 0.25), wall)
+	# big front window so the inside reads as an office, not a shed
+	_static_box(Vector3(KOBAN_POS.x - 1.05, gy + 1.8, KOBAN_POS.y + 1.42),
+		Vector3(0.9, 1.0, 0.08), Color(0.55, 0.75, 0.9), 0.35)
+	var roof := _static_box(Vector3(KOBAN_POS.x, gy + 3.1, KOBAN_POS.y),
+		Vector3(3.8, 0.28, 3.5), blue)
+	roof.rotation.z = 0.06
+	_sign("交番\n壊しすぎると警察が追ってくる",
+		Vector3(KOBAN_POS.x, gy + 3.85, KOBAN_POS.y + 1.2), 0.0, 0.55)
+	# red lamp on a pole by the door; flashes while you are wanted
+	var pole := CylinderMesh.new()
+	pole.top_radius = 0.05
+	pole.bottom_radius = 0.05
+	pole.height = 2.6
+	_part(self, pole, Vector3(KOBAN_POS.x + 2.1, gy + 1.3,
+		KOBAN_POS.y + 1.6), Color(0.3, 0.3, 0.32))
+	koban_lamp_mat = _mat()
+	koban_lamp_mat.albedo_color = Color(0.85, 0.15, 0.12)
+	koban_lamp_mat.emission_enabled = true
+	koban_lamp_mat.emission = Color(1.0, 0.2, 0.15)
+	koban_lamp_mat.emission_energy_multiplier = 0.7
+	var lamp := MeshInstance3D.new()
+	var lamp_mesh := SphereMesh.new()
+	lamp_mesh.radius = 0.22
+	lamp_mesh.height = 0.44
+	lamp.mesh = lamp_mesh
+	lamp.material_override = koban_lamp_mat
+	lamp.position = Vector3(KOBAN_POS.x + 2.1, gy + 2.75,
+		KOBAN_POS.y + 1.6)
+	add_child(lamp)
+	koban_light = OmniLight3D.new()
+	koban_light.position = lamp.position
+	koban_light.light_color = Color(1.0, 0.3, 0.25)
+	koban_light.light_energy = 0.0
+	koban_light.omni_range = 7.0
+	add_child(koban_light)
+	_add_officer(false)
+	_add_officer(false)
+	_build_patrol_car()
+	_build_army_truck()
+
+func _build_patrol_car() -> void:
+	# white body, black stripe, dark glass cabin, red light bar;
+	# parked east of the koban where spawn can see it
+	patrol_car = Node3D.new()
+	var white := Color(0.94, 0.94, 0.95)
+	var black := Color(0.1, 0.1, 0.13)
+	var body := BoxMesh.new()
+	body.size = Vector3(1.8, 0.62, 4.3)
+	_part(patrol_car, body, Vector3(0, 0.62, 0), white)
+	var stripe := BoxMesh.new()
+	stripe.size = Vector3(1.84, 0.3, 4.34)
+	_part(patrol_car, stripe, Vector3(0, 0.52, 0), black)
+	var hood := BoxMesh.new()
+	hood.size = Vector3(1.66, 0.3, 1.1)
+	_part(patrol_car, hood, Vector3(0, 0.92, 1.45), white)
+	var cabin := BoxMesh.new()
+	cabin.size = Vector3(1.6, 0.62, 2.0)
+	_part(patrol_car, cabin, Vector3(0, 1.22, -0.25),
+		Color(0.16, 0.24, 0.36, 0.92))
+	var roof := BoxMesh.new()
+	roof.size = Vector3(1.66, 0.12, 2.1)
+	_part(patrol_car, roof, Vector3(0, 1.58, -0.25), white)
+	# red light bar on the roof; flashes while it is chasing
+	patrol_lamp_mat = _mat()
+	patrol_lamp_mat.albedo_color = Color(0.85, 0.15, 0.12)
+	patrol_lamp_mat.emission_enabled = true
+	patrol_lamp_mat.emission = Color(1.0, 0.2, 0.15)
+	patrol_lamp_mat.emission_energy_multiplier = 0.5
+	var bar := MeshInstance3D.new()
+	var bar_mesh := BoxMesh.new()
+	bar_mesh.size = Vector3(1.1, 0.2, 0.42)
+	bar.mesh = bar_mesh
+	bar.material_override = patrol_lamp_mat
+	bar.position = Vector3(0, 1.74, -0.25)
+	patrol_car.add_child(bar)
+	patrol_light = OmniLight3D.new()
+	patrol_light.position = Vector3(0, 1.95, -0.25)
+	patrol_light.light_color = Color(1.0, 0.3, 0.25)
+	patrol_light.light_energy = 0.0
+	patrol_light.omni_range = 9.0
+	patrol_car.add_child(patrol_light)
+	for sx in [-0.62, 0.62]:
+		var lamp := SphereMesh.new()
+		lamp.radius = 0.13
+		lamp.height = 0.26
+		_part(patrol_car, lamp, Vector3(sx, 0.72, 2.16),
+			Color(1.0, 0.92, 0.6))
+		var tail := BoxMesh.new()
+		tail.size = Vector3(0.34, 0.16, 0.08)
+		_part(patrol_car, tail, Vector3(sx, 0.72, -2.16),
+			Color(0.8, 0.16, 0.14))
+	patrol_wheels.clear()
+	for sx in [-0.88, 0.88]:
+		for sz in [-1.45, 1.45]:
+			var hub := Node3D.new()
+			hub.position = Vector3(sx, 0.37, sz)
+			patrol_car.add_child(hub)
+			var tyre := CylinderMesh.new()
+			tyre.top_radius = 0.37
+			tyre.bottom_radius = 0.37
+			tyre.height = 0.28
+			var wheel := _part(hub, tyre, Vector3.ZERO, black)
+			wheel.rotation_degrees.z = 90.0
+			var cap := CylinderMesh.new()
+			cap.top_radius = 0.17
+			cap.bottom_radius = 0.17
+			cap.height = 0.3
+			var cap_mi := _part(hub, cap, Vector3.ZERO,
+				Color(0.75, 0.76, 0.8))
+			cap_mi.rotation_degrees.z = 90.0
+			patrol_wheels.append(hub)
+	patrol_yaw = 0.0
+	patrol_car.position = Vector3(PATROL_HOME.x,
+		height_at(PATROL_HOME.x, PATROL_HOME.y), PATROL_HOME.y)
+	add_child(patrol_car)
+	_sign("パトカー\n指名手配★★で出動する",
+		Vector3(PATROL_HOME.x + 1.9,
+			height_at(PATROL_HOME.x + 1.9, PATROL_HOME.y + 2.4) + 1.7,
+			PATROL_HOME.y + 2.4), 0.0, 0.5)
+
+func _update_patrol_car(delta: float, stars: int) -> void:
+	if not patrol_car or not player:
+		return
+	var chasing := stars >= 2 and player.position.y > -2.0 \
+		and not (riding_airship and airship.position.y > height_at(airship.position.x, airship.position.z) + 6.0)
+	if chasing and not patrol_active:
+		patrol_active = true
+		patrol_warmup = 2.5
+		_show_notice("パトカーが出動した！★★では走って逃げ切れない")
+	if patrol_active and stars == 0:
+		patrol_active = false  # heat off: drive back and park
+	var target := PATROL_HOME
+	var top_speed := 6.0
+	if patrol_active:
+		target = Vector2(player.position.x, player.position.z)
+		top_speed = 10.5
+		patrol_warmup = maxf(0.0, patrol_warmup - delta)
+	var here := Vector2(patrol_car.position.x, patrol_car.position.z)
+	var to := target - here
+	var dist := to.length()
+	if patrol_active and patrol_warmup <= 0.0 and dist < 2.3:
+		# caught by the car: same fine as on foot, heat cleared
+		var fine := mini(money, 400 * stars + 200)
+		money -= fine
+		police_fines += fine
+		police_catches += 1
+		patrol_catches += 1
+		crime_points = 0.0
+		patrol_active = false
+		_show_notice("パトカーに捕まった！罰金¥%d。指名手配は解けた" % fine)
+		_update_hud()
+		return
+	var want_speed := 0.0
+	if patrol_active and patrol_warmup > 0.0:
+		want_speed = 0.0
+	elif dist > (0.4 if not patrol_active else 0.0):
+		want_speed = minf(top_speed, dist * 1.4)
+		if not patrol_active and dist < 2.0:
+			want_speed = minf(want_speed, 2.0)
+	# steer toward the target, turn rate grows with speed
+	if dist > 0.3 and (patrol_active or dist > 0.4):
+		var want_yaw := atan2(to.x, to.y)
+		var turn := clampf(wrapf(want_yaw - patrol_yaw, -PI, PI),
+			-1.7 * delta, 1.7 * delta)
+		patrol_yaw = wrapf(patrol_yaw + turn, -PI, PI)
+	patrol_speed = move_toward(patrol_speed, want_speed,
+		delta * (5.5 if want_speed > patrol_speed else 9.0))
+	if patrol_speed > 0.01:
+		patrol_car.position.x += sin(patrol_yaw) * patrol_speed * delta
+		patrol_car.position.z += cos(patrol_yaw) * patrol_speed * delta
+		for hub in patrol_wheels:
+			(hub as Node3D).rotation.x += patrol_speed * delta / 0.37
+	var px := patrol_car.position.x
+	var pz := patrol_car.position.z
+	patrol_car.position.y = height_at(px, pz)
+	# body pitch/roll from the ground under nose, tail and sides
+	var fwd := Vector2(sin(patrol_yaw), cos(patrol_yaw))
+	var side := Vector2(fwd.y, -fwd.x)
+	var nose := height_at(px + fwd.x * 1.8, pz + fwd.y * 1.8)
+	var tail_h := height_at(px - fwd.x * 1.8, pz - fwd.y * 1.8)
+	var left := height_at(px + side.x * 0.9, pz + side.y * 0.9)
+	var right := height_at(px - side.x * 0.9, pz - side.y * 0.9)
+	patrol_car.rotation = Vector3(
+		clampf(atan2(tail_h - nose, 3.6), -0.35, 0.35), patrol_yaw,
+		clampf(atan2(right - left, 1.8), -0.35, 0.35))
+	var flash := 0.5
+	if patrol_active:
+		flash = 1.8 + sin(Time.get_ticks_msec() / 1000.0 * 11.0) * 1.5
+	patrol_lamp_mat.emission_energy_multiplier = flash
+	patrol_light.light_energy = maxf(0.0, flash - 0.5) * 0.9
+
+func _build_army_truck() -> void:
+	# olive canvas-back truck waiting off the village edge; it only
+	# rolls in at four stars, with three helmeted soldiers in the bed
+	army_truck = Node3D.new()
+	var olive := Color(0.32, 0.38, 0.22)
+	var canvas_c := Color(0.42, 0.46, 0.3)
+	var bed := BoxMesh.new()
+	bed.size = Vector3(2.3, 0.5, 5.6)
+	_part(army_truck, bed, Vector3(0, 0.95, -0.4), olive.darkened(0.1))
+	var cab := BoxMesh.new()
+	cab.size = Vector3(2.1, 1.15, 1.7)
+	_part(army_truck, cab, Vector3(0, 1.55, 2.35), olive)
+	var glass := BoxMesh.new()
+	glass.size = Vector3(1.9, 0.55, 0.1)
+	_part(army_truck, glass, Vector3(0, 1.8, 3.22),
+		Color(0.16, 0.24, 0.36, 0.92))
+	var hood := BoxMesh.new()
+	hood.size = Vector3(2.0, 0.55, 0.9)
+	_part(army_truck, hood, Vector3(0, 1.05, 3.45), olive)
+	# canvas cover over the bed: half-cylinder look from a scaled sphere
+	var cover := SphereMesh.new()
+	cover.radius = 1.0
+	cover.height = 2.0
+	_part(army_truck, cover, Vector3(0, 1.25, -1.5), canvas_c,
+		Vector3(1.12, 1.05, 2.15))
+	var stripe := BoxMesh.new()
+	stripe.size = Vector3(2.34, 0.28, 0.5)
+	_part(army_truck, stripe, Vector3(0, 1.35, -3.55),
+		Color(0.85, 0.8, 0.55))
+	for sx in [-0.8, 0.8]:
+		var lamp := SphereMesh.new()
+		lamp.radius = 0.15
+		lamp.height = 0.3
+		_part(army_truck, lamp, Vector3(sx, 1.05, 3.92),
+			Color(1.0, 0.92, 0.6))
+	army_wheels.clear()
+	for sx in [-1.05, 1.05]:
+		for sz in [-2.3, 2.6]:
+			var hub := Node3D.new()
+			hub.position = Vector3(sx, 0.52, sz)
+			army_truck.add_child(hub)
+			var tyre := CylinderMesh.new()
+			tyre.top_radius = 0.52
+			tyre.bottom_radius = 0.52
+			tyre.height = 0.36
+			var wheel := _part(hub, tyre, Vector3.ZERO,
+				Color(0.1, 0.1, 0.12))
+			wheel.rotation_degrees.z = 90.0
+			var cap := CylinderMesh.new()
+			cap.top_radius = 0.24
+			cap.bottom_radius = 0.24
+			cap.height = 0.38
+			var cap_mi := _part(hub, cap, Vector3.ZERO, olive)
+			cap_mi.rotation_degrees.z = 90.0
+			army_wheels.append(hub)
+	army_truck.position = Vector3(ARMY_HOME.x,
+		height_at(ARMY_HOME.x, ARMY_HOME.y), ARMY_HOME.y)
+	army_truck.visible = false
+	add_child(army_truck)
+	# the squad rides in the bed until deployment
+	for i in 3:
+		var built := _officer(Color(0.36, 0.42, 0.24), true)
+		var node: Node3D = built["node"]
+		node.position = army_truck.position + Vector3(
+			-0.6 + float(i) * 0.6, 1.15, -3.3)
+		node.visible = false
+		add_child(node)
+		soldiers.append({"node": node, "legs": built["legs"],
+			"arms": built["arms"], "phase": rng.randf_range(0, TAU),
+			"seat": Vector3(-0.6 + float(i) * 0.6, 1.15, -3.3)})
+
+func _update_army(delta: float, stars: int) -> void:
+	if not army_truck or not player:
+		return
+	var reachable := player.position.y > -2.0 and not (riding_airship \
+		and airship.position.y > height_at(airship.position.x,
+			airship.position.z) + 6.0)
+	if stars >= 4 and reachable and not army_active:
+		army_active = true
+		army_deployed = false
+		army_truck.visible = true
+		army_truck.position = Vector3(ARMY_HOME.x,
+			height_at(ARMY_HOME.x, ARMY_HOME.y), ARMY_HOME.y)
+		army_yaw = atan2(player.position.x - ARMY_HOME.x,
+			player.position.z - ARMY_HOME.y)
+		for sd in soldiers:
+			(sd["node"] as Node3D).visible = true
+		_show_notice("軍用トラックが来た！兵士が降りてくる前に逃げろ")
+	if army_active and stars == 0:
+		army_active = false  # heat off: squad remounts, truck leaves
+		army_deployed = false
+	var here := Vector2(army_truck.position.x, army_truck.position.z)
+	var target := ARMY_HOME
+	var top_speed := 7.0
+	if army_active:
+		target = Vector2(player.position.x, player.position.z)
+		top_speed = 11.0
+	var to := target - here
+	var dist := to.length()
+	# deploy once the truck gets close; it then holds position
+	if army_active and not army_deployed and dist < 13.0:
+		army_deployed = true
+		# squad jumps off the bed: start beside the truck, not
+		# wherever the seat math last left them
+		for idx in soldiers.size():
+			var snode: Node3D = soldiers[idx]["node"]
+			var off := Vector3(-2.2 + float(idx) * 2.2, 0, -3.6)
+			var cs := cos(army_yaw)
+			var sn := sin(army_yaw)
+			snode.position = army_truck.position + Vector3(
+				off.x * cs + off.z * sn, 0,
+				-off.x * sn + off.z * cs)
+			snode.position.y = height_at(snode.position.x,
+				snode.position.z)
+		_show_notice("兵士が降りた！警察より速い。捕まれば罰金¥1,800")
+	var want_speed := 0.0
+	if army_active and army_deployed:
+		want_speed = 0.0
+	elif dist > 0.5:
+		want_speed = minf(top_speed, dist * 1.2)
+	if dist > 0.5 and want_speed > 0.0:
+		var want_yaw := atan2(to.x, to.y)
+		var turn := clampf(wrapf(want_yaw - army_yaw, -PI, PI),
+			-1.3 * delta, 1.3 * delta)
+		army_yaw = wrapf(army_yaw + turn, -PI, PI)
+	army_speed = move_toward(army_speed, want_speed,
+		delta * (4.5 if want_speed > army_speed else 8.0))
+	if army_speed > 0.01:
+		army_truck.position.x += sin(army_yaw) * army_speed * delta
+		army_truck.position.z += cos(army_yaw) * army_speed * delta
+		for hub in army_wheels:
+			(hub as Node3D).rotation.x += army_speed * delta / 0.52
+	var px := army_truck.position.x
+	var pz := army_truck.position.z
+	army_truck.position.y = height_at(px, pz)
+	var fwd := Vector2(sin(army_yaw), cos(army_yaw))
+	var side := Vector2(fwd.y, -fwd.x)
+	var nose := height_at(px + fwd.x * 3.0, pz + fwd.y * 3.0)
+	var tail_h := height_at(px - fwd.x * 3.0, pz - fwd.y * 3.0)
+	var left := height_at(px + side.x * 1.1, pz + side.y * 1.1)
+	var right := height_at(px - side.x * 1.1, pz - side.y * 1.1)
+	army_truck.rotation = Vector3(
+		clampf(atan2(tail_h - nose, 6.0), -0.3, 0.3), army_yaw,
+		clampf(atan2(right - left, 2.2), -0.3, 0.3))
+	if not army_active and dist < 1.0:
+		army_truck.visible = false
+		for sd in soldiers:
+			(sd["node"] as Node3D).visible = false
+	# soldiers: ride in the bed, chase once deployed, walk back after
+	for sd in soldiers:
+		var node: Node3D = sd["node"]
+		if not node.visible:
+			continue
+		var moving := false
+		if army_active and army_deployed and reachable:
+			var to_p := Vector2(player.position.x - node.position.x,
+				player.position.z - node.position.z)
+			if to_p.length() < 1.6:
+				var fine := mini(money, 1800)
+				money -= fine
+				police_fines += fine
+				police_catches += 1
+				army_catches += 1
+				crime_points = 0.0
+				army_active = false
+				army_deployed = false
+				_show_notice("兵士に捕まった！罰金¥%d。指名手配は解けた" % fine)
+				_update_hud()
+			else:
+				var step := to_p.normalized() * minf(delta * 8.3,
+					to_p.length())
+				node.position.x += step.x
+				node.position.z += step.y
+				node.rotation.y = atan2(step.x, step.y)
+				node.position.y = height_at(node.position.x,
+					node.position.z)
+				moving = true
+		elif not army_deployed:
+			# seated in the bed, following the truck
+			var seat: Vector3 = sd["seat"]
+			var cs := cos(army_yaw)
+			var sn := sin(army_yaw)
+			node.position = army_truck.position + Vector3(
+				seat.x * cs + seat.z * sn, seat.y,
+				-seat.x * sn + seat.z * cs)
+			node.rotation.y = army_yaw
+		else:
+			# deployed but heat is off / unreachable: walk to the truck
+			var to_t := Vector2(army_truck.position.x - node.position.x,
+				army_truck.position.z - node.position.z)
+			if to_t.length() > 2.6:
+				var step := to_t.normalized() * minf(delta * 4.0,
+					to_t.length())
+				node.position.x += step.x
+				node.position.z += step.y
+				node.rotation.y = atan2(step.x, step.y)
+				node.position.y = height_at(node.position.x,
+					node.position.z)
+				moving = true
+			else:
+				army_deployed = false
+		sd["phase"] = float(sd["phase"]) + delta * 12.0
+		var ph: float = sd["phase"]
+		var legs: Array = sd["legs"]
+		var arms: Array = sd["arms"]
+		if moving:
+			var sw := sin(ph) * 0.8
+			(legs[0] as Node3D).rotation.x = sw
+			(legs[1] as Node3D).rotation.x = -sw
+			(arms[0] as Node3D).rotation.x = -sw * 0.9
+			(arms[1] as Node3D).rotation.x = sw * 0.9
+		else:
+			(legs[0] as Node3D).rotation.x = 0.0
+			(legs[1] as Node3D).rotation.x = 0.0
+			(arms[0] as Node3D).rotation.x = -0.15
+			(arms[1] as Node3D).rotation.x = -0.15
+
+
+func _update_police(delta: float) -> void:
+	var stars := _wanted_stars()
+	# lying low cools the heat: no new crime for a while, faster
+	# when far from the village or hiding underground
+	crime_cooldown += delta
+	if crime_points > 0.0 and crime_cooldown > 6.0 and player:
+		var far := player.position.y < -2.0 or Vector2(
+			player.position.x, player.position.z).length() > 55.0
+		var was := stars
+		crime_points = maxf(0.0, crime_points
+			- delta * (6.0 if far else 2.2))
+		stars = _wanted_stars()
+		if was > 0 and stars == 0:
+			_show_notice("指名手配が解けた。警察は交番へ戻っていく")
+	# red lamp flashes while wanted
+	if koban_lamp_mat:
+		var flash := 0.7
+		if stars > 0:
+			flash = 1.6 + sin(Time.get_ticks_msec() / 1000.0 * 9.0) * 1.3
+		koban_lamp_mat.emission_energy_multiplier = flash
+		koban_light.light_energy = maxf(0.0, flash - 0.7) * 0.8
+	_update_patrol_car(delta, stars)
+	stars = _wanted_stars()  # the car may have caught you
+	_update_army(delta, stars)
+	stars = _wanted_stars()  # the soldiers may have caught you
+	var chasing := stars > 0 and player and player.position.y > -2.0 \
+		and not (riding_airship and airship.position.y > height_at(airship.position.x, airship.position.z) + 6.0)
+	var speed := 5.4 + float(stars) * 0.7  # 6.1 / 6.8 / 7.5 m/s
+	var i := officers.size() - 1
+	while i >= 0:
+		var o: Dictionary = officers[i]
+		var node: Node3D = o["node"]
+		var moving := false
+		if chasing:
+			var to := Vector2(player.position.x - node.position.x,
+				player.position.z - node.position.z)
+			if to.length() < 1.5:
+				# caught: fine by stars, heat cleared, officers
+				# walk back to the koban
+				var fine := mini(money, 400 * stars + 200)
+				money -= fine
+				police_fines += fine
+				police_catches += 1
+				crime_points = 0.0
+				stars = 0
+				chasing = false
+				_show_notice("警察に捕まった！罰金¥%d。指名手配は解けた" % fine)
+				_update_hud()
+			else:
+				var step := to.normalized() * minf(delta * speed,
+					to.length())
+				node.position.x += step.x
+				node.position.z += step.y
+				node.rotation.y = atan2(step.x, step.y)
+				moving = true
+		if not chasing:
+			# patrol around the koban; reinforcements head home
+			# and stand down once the heat is off
+			var home: Vector2 = o["home"]
+			var to_home := home - Vector2(node.position.x,
+				node.position.z)
+			if bool(o["extra"]) and to_home.length() < 1.0:
+				node.queue_free()
+				officers.remove_at(i)
+				i -= 1
+				continue
+			o["timer"] = float(o["timer"]) - delta
+			if float(o["timer"]) <= 0.0:
+				o["timer"] = rng.randf_range(2.0, 5.0)
+				var back := KOBAN_POS - Vector2(node.position.x,
+					node.position.z)
+				o["dir"] = atan2(back.x, back.y) \
+					+ rng.randf_range(-1.2, 1.2) if back.length() > 9.0 \
+					else rng.randf_range(0, TAU)
+			if bool(o["extra"]) or float(o["timer"]) > 1.2:
+				var d: float = o["dir"]
+				if bool(o["extra"]):
+					d = atan2(to_home.x, to_home.y)
+				var walk := 2.6 if bool(o["extra"]) else 1.3
+				node.position.x += sin(d) * delta * walk
+				node.position.z += cos(d) * delta * walk
+				node.rotation.y = d
+				moving = true
+		node.position.y = height_at(node.position.x, node.position.z)
+		o["phase"] = float(o["phase"]) + delta * (11.0 if chasing else 7.0)
+		var ph: float = o["phase"]
+		var legs: Array = o["legs"]
+		var arms: Array = o["arms"]
+		if moving:
+			var sw := sin(ph) * (0.75 if chasing else 0.5)
+			(legs[0] as Node3D).rotation.x = sw
+			(legs[1] as Node3D).rotation.x = -sw
+			(arms[0] as Node3D).rotation.x = -sw * 0.9
+			(arms[1] as Node3D).rotation.x = sw * 0.9
+		else:
+			(legs[0] as Node3D).rotation.x = 0.0
+			(legs[1] as Node3D).rotation.x = 0.0
+			(arms[0] as Node3D).rotation.x = -0.15
+			(arms[1] as Node3D).rotation.x = -0.15
+		i -= 1
+
+
+# ---------- lighthouse (v0.077): first giant structure ----------
+func _build_lighthouse() -> void:
+	# tapered octagonal tower of stacked ring segments on the NE
+	# coast, red/white bands, gallery, glass lamp room and a roof.
+	# Every piece is a real destructible block (hardness 3: the spoon
+	# and the kids' scoop cannot touch it, the iron shovel can).
+	var cx := LIGHTHOUSE_POS.x
+	var cz := LIGHTHOUSE_POS.y
+	var gy := height_at(cx, cz)
+	var stone := Color(0.45, 0.44, 0.42)
+	var red := Color(0.78, 0.16, 0.14)
+	var white := Color(0.94, 0.93, 0.9)
+	# stone foundation ring, half-buried so it sits on the headland
+	for i in 8:
+		var ang := float(i) / 8.0 * TAU
+		var fp := Vector3(cx + cos(ang) * 3.6, gy + 0.1, cz + sin(ang) * 3.6)
+		var fb := _block(fp, Vector3(2.9, 1.0, 1.1), stone, 6.0)
+		fb.rotation.y = -ang + PI / 2.0
+		fb.set_meta("hardness", 3)
+		fb.set_meta("value", 120)
+		fb.set_meta("lighthouse", true)
+		lighthouse_bodies.append(fb)
+	# tower: 10 levels of 8 segments, radius tapering 3.1 -> 1.95
+	for level in 10:
+		var t := float(level) / 9.0
+		var r := lerpf(3.1, 1.95, t)
+		var y := gy + 0.6 + level * 1.58 + 0.79
+		var col := red if (level / 2) % 2 == 0 else white
+		var seg_w := 2.0 * PI * r / 8.0 * 1.04
+		for i in 8:
+			var ang := float(i) / 8.0 * TAU
+			# doorway gap at ground level facing the village (west)
+			if level == 0 and i == 4:
+				continue
+			var bp := Vector3(cx + cos(ang) * r, y, cz + sin(ang) * r)
+			var b := _block(bp, Vector3(seg_w, 1.56, 0.72), col, 5.0)
+			b.rotation.y = -ang + PI / 2.0
+			b.set_meta("hardness", 3)
+			b.set_meta("value", 150)
+			b.set_meta("lighthouse", true)
+			lighthouse_bodies.append(b)
+	var top_y := gy + 0.6 + 10 * 1.58
+	# gallery platform: flat ring slabs wider than the tower top
+	for i in 8:
+		var ang := float(i) / 8.0 * TAU + PI / 8.0
+		var gp := Vector3(cx + cos(ang) * 2.15, top_y + 0.16, cz + sin(ang) * 2.15)
+		var g := _block(gp, Vector3(1.85, 0.32, 1.5), stone, 3.0)
+		g.rotation.y = -ang + PI / 2.0
+		g.set_meta("hardness", 3)
+		g.set_meta("value", 120)
+		g.set_meta("lighthouse", true)
+		lighthouse_bodies.append(g)
+	# lamp room: glass panes around the glowing lamp block itself
+	var glass := Color(0.55, 0.75, 0.85)
+	for i in 8:
+		var ang := float(i) / 8.0 * TAU
+		var pp := Vector3(cx + cos(ang) * 1.45, top_y + 1.15, cz + sin(ang) * 1.45)
+		var pane := _block(pp, Vector3(1.12, 1.6, 0.18), glass, 1.0)
+		pane.rotation.y = -ang + PI / 2.0
+		pane.set_meta("hardness", 2)
+		pane.set_meta("value", 200)
+		pane.set_meta("lighthouse", true)
+		lighthouse_bodies.append(pane)
+	lighthouse_lamp = _block(Vector3(cx, top_y + 1.15, cz),
+		Vector3(1.1, 1.3, 1.1), Color(1.0, 0.9, 0.55), 2.0)
+	lighthouse_lamp.set_meta("hardness", 2)
+	lighthouse_lamp.set_meta("value", 3000)
+	lighthouse_lamp.set_meta("lighthouse", true)
+	lighthouse_bodies.append(lighthouse_lamp)
+	# the lamp block glows for real (emission follows the night)
+	var lamp_mesh := lighthouse_lamp.get_child(1) as MeshInstance3D
+	lighthouse_lamp_mat = _mat()
+	lighthouse_lamp_mat.albedo_color = Color(1.0, 0.9, 0.55)
+	lighthouse_lamp_mat.emission_enabled = true
+	lighthouse_lamp_mat.emission = Color(1.0, 0.85, 0.45)
+	lighthouse_lamp_mat.emission_energy_multiplier = 0.4
+	lamp_mesh.material_override = lighthouse_lamp_mat
+	# roof: stacked shrinking slabs to a point, red like the bands
+	for i in 3:
+		var rw := 3.3 - i * 0.95
+		var rb := _block(Vector3(cx, top_y + 2.15 + i * 0.62, cz),
+			Vector3(rw, 0.6, rw), red, 3.0)
+		rb.rotation.y = PI / 4.0 if i == 1 else 0.0
+		rb.set_meta("hardness", 3)
+		rb.set_meta("value", 200)
+		rb.set_meta("lighthouse", true)
+		lighthouse_bodies.append(rb)
+	lighthouse_total = lighthouse_bodies.size()
+	# rotating beams: two translucent cones + real spotlights, in a
+	# pivot that follows the lamp block wherever physics takes it
+	lighthouse_pivot = Node3D.new()
+	lighthouse_pivot.position = lighthouse_lamp.position
+	add_child(lighthouse_pivot)
+	lighthouse_beam_mat = StandardMaterial3D.new()
+	lighthouse_beam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	lighthouse_beam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	lighthouse_beam_mat.albedo_color = Color(1.0, 0.92, 0.6, 0.0)
+	lighthouse_beam_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	for side in [1.0, -1.0]:
+		var cone := CylinderMesh.new()
+		cone.top_radius = 0.55
+		cone.bottom_radius = 3.4
+		cone.height = 34.0
+		cone.radial_segments = 14
+		var mi := MeshInstance3D.new()
+		mi.mesh = cone
+		mi.material_override = lighthouse_beam_mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		# cylinder axis is Y; lay it along +/-X, wide end outward,
+		# tilted a touch down toward the sea
+		mi.rotation_degrees = Vector3(0, 0, side * 93.0)
+		mi.position = Vector3(side * 17.0, -0.9, 0)
+		lighthouse_pivot.add_child(mi)
+		var spot := SpotLight3D.new()
+		spot.light_color = Color(1.0, 0.9, 0.6)
+		spot.light_energy = 0.0
+		spot.spot_range = 55.0
+		spot.spot_angle = 9.0
+		spot.rotation_degrees = Vector3(-3.0, side * 90.0, 0)
+		lighthouse_pivot.add_child(spot)
+		lighthouse_spots.append(spot)
+	# keeper's sign on the village side
+	var sy := height_at(cx - 6.5, cz)
+	_static_box(Vector3(cx - 6.5, sy + 0.75, cz), Vector3(0.18, 1.5, 0.18),
+		Color(0.4, 0.3, 0.2))
+	_sign("灯台\n夜は光が回る", Vector3(cx - 6.5, sy + 1.9, cz), -PI / 2.0, 1.15)
+
+func _topple_lighthouse() -> void:
+	# too much of the tower is gone: every remaining block unfreezes
+	# and the whole structure falls as physics bodies toward the sea
+	lighthouse_toppled = true
+	_show_notice("灯台が倒れる！！")
+	for b in lighthouse_bodies:
+		if is_instance_valid(b):
+			var body := b as RigidBody3D
+			body.freeze = false
+			var hgt := clampf((body.position.y
+				- height_at(LIGHTHOUSE_POS.x, LIGHTHOUSE_POS.y)) / 18.0,
+				0.0, 1.0)
+			body.apply_central_impulse(Vector3(0.55, 0.0, -0.2)
+				* body.mass * (0.6 + hgt * 1.6))
+
+func _update_lighthouse(delta: float) -> void:
+	if lighthouse_pivot == null:
+		return
+	# beams follow the lamp block; if it was smashed, the light dies
+	if lighthouse_lamp == null or not is_instance_valid(lighthouse_lamp):
+		lighthouse_pivot.visible = false
+		return
+	lighthouse_pivot.position = lighthouse_lamp.global_position
+	var night := 1.0 - day_factor(day_hour)
+	# a fallen lamp (toppled tower) flickers and goes out
+	var lamp_h := lighthouse_lamp.global_position.y \
+		- height_at(LIGHTHOUSE_POS.x, LIGHTHOUSE_POS.y)
+	var alive := 1.0
+	if lighthouse_toppled and lamp_h < 10.0:
+		alive = 0.0
+	lighthouse_angle += delta * 0.45
+	lighthouse_pivot.rotation.y = lighthouse_angle
+	lighthouse_beam_mat.albedo_color.a = 0.07 * night * alive
+	lighthouse_lamp_mat.emission_energy_multiplier = \
+		0.4 + 2.6 * night * alive
+	for spot in lighthouse_spots:
+		(spot as SpotLight3D).light_energy = 3.2 * night * alive
+
+
+# ---------- cargo ship (v0.078): guided by the lighthouse ----------
+func _ship_part(pos: Vector3, size: Vector3, color: Color,
+		rot := Vector3.ZERO, emission := 0.0) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = size
+	mi.mesh = box
+	var mat := _mat()
+	mat.albedo_color = color
+	mat.roughness = 0.8
+	if emission > 0.0:
+		mat.emission_enabled = true
+		mat.emission = color
+		mat.emission_energy_multiplier = emission
+	mi.material_override = mat
+	mi.position = pos
+	mi.rotation = rot
+	ship.add_child(mi)
+	return mi
+
+func _build_ship() -> void:
+	# a 17 m cargo ship: tapered hull, deck containers, white bridge,
+	# funnel and mast. It sails the deep lane east of the island.
+	ship = Node3D.new()
+	ship.position = ship_pos
+	add_child(ship)
+	var hull := Color(0.45, 0.12, 0.1)
+	var deck := Color(0.32, 0.3, 0.3)
+	_ship_part(Vector3(0, 0.55, 0), Vector3(4.6, 2.3, 13.0), hull)
+	_ship_part(Vector3(0, 0.55, -7.6), Vector3(3.3, 2.3, 3.3), hull,
+		Vector3(0, PI / 4.0, 0))
+	_ship_part(Vector3(0, 1.85, 0.4), Vector3(4.9, 0.35, 13.6), deck)
+	_ship_part(Vector3(0, 2.25, 5.6), Vector3(4.4, 0.9, 2.6), hull)
+	for sx in [-2.35, 2.35]:
+		_ship_part(Vector3(sx, 2.35, -0.6), Vector3(0.16, 0.7, 12.4),
+			Color(0.6, 0.16, 0.13))
+	var box_cols := [Color(0.85, 0.45, 0.12), Color(0.15, 0.45, 0.7),
+		Color(0.2, 0.6, 0.3), Color(0.75, 0.7, 0.2), Color(0.6, 0.25, 0.55)]
+	for i in 5:
+		var cz := -4.6 + float(i) * 2.05
+		_ship_part(Vector3(0, 2.85, cz), Vector3(3.6, 1.65, 1.9),
+			box_cols[i])
+		if i % 2 == 0:
+			_ship_part(Vector3(0, 4.5, cz), Vector3(3.6, 1.65, 1.9),
+				box_cols[(i + 2) % 5])
+	_ship_part(Vector3(0, 4.0, 5.9), Vector3(4.0, 3.4, 2.2),
+		Color(0.92, 0.92, 0.9))
+	_ship_part(Vector3(0, 5.15, 4.72), Vector3(3.6, 0.85, 0.12),
+		Color(0.55, 0.8, 0.95), Vector3.ZERO, 1.4)
+	_ship_part(Vector3(0, 6.6, 6.4), Vector3(1.5, 1.9, 1.5),
+		Color(0.12, 0.12, 0.14))
+	_ship_part(Vector3(0, 6.9, -6.2), Vector3(0.22, 7.6, 0.22),
+		Color(0.4, 0.32, 0.22))
+	_ship_part(Vector3(0, 10.55, -6.2), Vector3(0.55, 0.55, 0.55),
+		Color(1.0, 0.85, 0.45), Vector3.ZERO, 2.2)
+	ship_lantern = OmniLight3D.new()
+	ship_lantern.position = Vector3(0, 10.6, -6.2)
+	ship_lantern.light_color = Color(1.0, 0.85, 0.5)
+	ship_lantern.omni_range = 18.0
+	ship_lantern.light_energy = 0.0
+	ship.add_child(ship_lantern)
+	ship.rotation.y = ship_yaw
+
+func _lighthouse_dark() -> bool:
+	return lighthouse_toppled or lighthouse_lamp == null \
+		or not is_instance_valid(lighthouse_lamp)
+
+func _ground_ship() -> void:
+	ship_grounded = true
+	ship_speed = 0.0
+	_show_notice("灯台の光がなく貨物船が座礁した！積荷がこぼれている")
+	var cols := [Color(0.85, 0.45, 0.12), Color(0.15, 0.45, 0.7),
+		Color(0.2, 0.6, 0.3), Color(0.75, 0.7, 0.2)]
+	for i in 8:
+		var off := Vector3(rng.randf_range(-5.5, 1.5), 0.0,
+			rng.randf_range(-7.0, 7.0))
+		var wp := ship_pos + off
+		wp.y = maxf(height_at(wp.x, wp.z), SEA_Y - 0.6) + 0.85
+		var crate := _block(wp, Vector3(1.7, 1.7, 1.7), cols[i % 4], 4.0)
+		crate.rotation.y = rng.randf_range(0.0, PI)
+		crate.set_meta("hardness", 2)
+		crate.set_meta("value", 900)
+		crate.set_meta("ship_cargo", true)
+		crate.freeze = false
+		ship_cargo.append(crate)
+
+func _update_ship(delta: float) -> void:
+	if ship == null:
+		return
+	ship_time += delta
+	var night := 1.0 - day_factor(day_hour)
+	if ship_lantern:
+		ship_lantern.light_energy = 1.6 * night
+	for i in range(ship_wake.size() - 1, -1, -1):
+		var w: Dictionary = ship_wake[i]
+		w["t"] = float(w["t"]) + delta
+		var node := w["node"] as MeshInstance3D
+		if float(w["t"]) > 3.2 or not is_instance_valid(node):
+			if is_instance_valid(node):
+				node.queue_free()
+			ship_wake.remove_at(i)
+		else:
+			var sc := 1.0 + float(w["t"]) * 0.55
+			node.scale = Vector3(sc, 1.0, sc)
+	if ship_grounded:
+		ship_list = minf(ship_list + delta * 0.05, 0.32)
+		ship.position = ship_pos + Vector3(0,
+			sin(ship_time * 1.1) * 0.05, 0)
+		ship.rotation = Vector3(0.04, ship_yaw, ship_list)
+		return
+	if ship_state == "docked":
+		# alongside the pier (v0.079): bob at the berth while the
+		# crane unloads, then head back up the lane
+		ship_dock_timer -= delta
+		ship_speed = 0.0
+		ship.position = ship_pos + Vector3(0,
+			sin(ship_time * 0.9) * 0.1, 0)
+		ship.rotation = Vector3(sin(ship_time * 0.7) * 0.012,
+			ship_yaw, sin(ship_time * 0.9 + 1.2) * 0.02)
+		if ship_dock_timer <= 0.0:
+			ship_state = "sail"
+			ship_leg = 0
+			ship_target = Vector2(84.0, -62.0)
+			_show_notice("貨物船が出港した")
+		return
+	var target := ship_target
+	if night > 0.5 and _lighthouse_dark():
+		target = Vector2(LIGHTHOUSE_POS.x + 6.0, LIGHTHOUSE_POS.y)
+	var to := target - Vector2(ship_pos.x, ship_pos.z)
+	if target == ship_target:
+		if ship_leg == 2 and to.length() < 2.4:
+			ship_state = "docked"
+			ship_dock_timer = 80.0
+			ship_dock_crates = 0
+			crane_phase = 0
+			_show_notice("貨物船が港に着いた！クレーンが荷降ろしを始める")
+			return
+		if to.length() < 6.0 and ship_leg < 2:
+			ship_leg += 1
+			ship_target = Vector2(86.0, 38.0) if ship_leg == 1 \
+				else Vector2(83.0, 12.0)
+			to = ship_target - Vector2(ship_pos.x, ship_pos.z)
+	# slow right down for the final approach to the berth
+	ship_speed = 3.2
+	if ship_leg == 2 and target == ship_target:
+		ship_speed = clampf(to.length() * 0.22, 0.7, 3.2)
+	var want := atan2(to.x, to.y)
+	var turn := clampf(wrapf(want - ship_yaw, -PI, PI),
+		-delta * 0.45, delta * 0.45)
+	ship_yaw += turn
+	var fwd := Vector3(sin(ship_yaw), 0, cos(ship_yaw))
+	ship_pos += fwd * ship_speed * delta
+	ship_pos.y = SEA_Y
+	var bow := ship_pos + fwd * 8.0
+	if height_at(bow.x, bow.z) > SEA_Y - 1.0 \
+			and Vector2(bow.x, bow.z).length() < 92.0:
+		_ground_ship()
+		return
+	ship.position = ship_pos + Vector3(0,
+		sin(ship_time * 0.9) * 0.16, 0)
+	ship.rotation = Vector3(sin(ship_time * 0.7) * 0.018, ship_yaw,
+		sin(ship_time * 0.9 + 1.2) * 0.035)
+	ship_wake_timer -= delta
+	if ship_wake_timer <= 0.0:
+		ship_wake_timer = 0.4
+		var foam := MeshInstance3D.new()
+		var fm := BoxMesh.new()
+		fm.size = Vector3(3.6, 0.08, 2.2)
+		foam.mesh = fm
+		var fmat := StandardMaterial3D.new()
+		fmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		fmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		fmat.albedo_color = Color(0.95, 0.98, 1.0, 0.4)
+		foam.material_override = fmat
+		foam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		foam.position = ship_pos - fwd * 8.5 + Vector3(0, 0.12, 0)
+		foam.rotation.y = ship_yaw
+		add_child(foam)
+		ship_wake.append({"node": foam, "t": 0.0})
+		if ship_wake.size() > 26:
+			var old: Dictionary = ship_wake[0]
+			(old["node"] as MeshInstance3D).queue_free()
+			ship_wake.remove_at(0)
+
+# ---------- port & crane (v0.079): the ship docks and unloads ----------
+func _port_block(pos: Vector3, size: Vector3, color: Color,
+		hardness: int, value: int, wood := false) -> RigidBody3D:
+	var b := _block(pos, size, color, 4.0)
+	b.set_meta("hardness", hardness)
+	b.set_meta("value", value)
+	b.set_meta("port", true)
+	if wood:
+		b.set_meta("wood", true)
+	port_blocks.append(b)
+	return b
+
+func _build_port() -> void:
+	# concrete pier on piles reaching into deep water, a wooden
+	# warehouse on the flattened harbour pad, stacked containers,
+	# bollards, and an orange gantry crane whose beam cantilevers
+	# out over the berth where the cargo ship ties up (x=83, z=12)
+	var concrete := Color(0.55, 0.54, 0.5)
+	var concrete_dark := Color(0.42, 0.41, 0.38)
+	for i in 11:
+		var sx := 56.8 + float(i) * 2.35
+		_port_block(Vector3(sx, PORT_DECK_Y - 0.25, 12.0),
+			Vector3(2.3, 0.5, 14.0), concrete, 3, 100)
+	for px in [66.0, 71.0, 76.0, 79.5]:
+		for pz in [6.0, 18.0]:
+			var gy := height_at(px, pz)
+			var top := PORT_DECK_Y - 0.5
+			_port_block(Vector3(px, (top + gy - 1.0) / 2.0, pz),
+				Vector3(0.65, top - gy + 1.0, 0.65),
+				concrete_dark, 3, 80)
+	# warehouse: wooden walls (they burn like house walls), door on
+	# the pier side, two sloped roof slabs
+	var wall := Color(0.62, 0.45, 0.3)
+	var roof := Color(0.35, 0.38, 0.42)
+	var wy := PORT_DECK_Y + 1.8
+	for i in 4:
+		var wz := 8.9 + float(i) * 2.1
+		_port_block(Vector3(57.6, wy, wz), Vector3(0.5, 3.6, 2.05),
+			wall, 2, 120, true)
+		if i == 1 or i == 2:
+			continue  # doorway gap facing the pier
+		_port_block(Vector3(64.4, wy, wz), Vector3(0.5, 3.6, 2.05),
+			wall, 2, 120, true)
+	_port_block(Vector3(64.4, PORT_DECK_Y + 3.25, 12.0),
+		Vector3(0.5, 0.7, 4.2), wall, 2, 120, true)
+	for i in 3:
+		var wx := 59.3 + float(i) * 2.15
+		_port_block(Vector3(wx, wy, 7.9), Vector3(2.1, 3.6, 0.5),
+			wall, 2, 120, true)
+		_port_block(Vector3(wx, wy, 16.1), Vector3(2.1, 3.6, 0.5),
+			wall, 2, 120, true)
+	for side in [-1.0, 1.0]:
+		var slab := _port_block(Vector3(61.0, PORT_DECK_Y + 4.15,
+			12.0 + side * 2.05), Vector3(7.6, 0.3, 4.9), roof, 2, 150)
+		slab.rotation.x = side * 0.4
+	# containers already ashore + bollards along the berth edge
+	var box_cols := [Color(0.85, 0.45, 0.12), Color(0.15, 0.45, 0.7),
+		Color(0.2, 0.6, 0.3), Color(0.75, 0.7, 0.2)]
+	_port_block(Vector3(68.0, PORT_DECK_Y + 0.8, 8.2),
+		Vector3(3.4, 1.6, 1.8), box_cols[1], 2, 900)
+	_port_block(Vector3(68.0, PORT_DECK_Y + 0.8, 15.8),
+		Vector3(3.4, 1.6, 1.8), box_cols[2], 2, 900)
+	_port_block(Vector3(68.0, PORT_DECK_Y + 2.42, 15.8),
+		Vector3(3.4, 1.6, 1.8), box_cols[0], 2, 900)
+	for bz in [7.0, 12.0, 17.0]:
+		_port_block(Vector3(79.9, PORT_DECK_Y + 0.45, bz),
+			Vector3(0.55, 0.9, 0.55), Color(0.15, 0.15, 0.17), 3, 100)
+	# gantry crane: two legs on the pier, beam cantilevered over
+	# the ship, trolley + cable + hook that really carry containers
+	var orange := Color(0.9, 0.45, 0.1)
+	var unit := BoxMesh.new()
+	unit.size = Vector3.ONE
+	crane_frame = Node3D.new()
+	crane_frame.position = Vector3(0, 0, crane_z)
+	add_child(crane_frame)
+	for lx in [71.0, 78.0]:
+		_part(crane_frame, unit, Vector3(lx, (PORT_DECK_Y + 13.0) / 2.0, 0),
+			orange, Vector3(0.7, 13.0 - PORT_DECK_Y, 0.7))
+		_part(crane_frame, unit, Vector3(lx, PORT_DECK_Y + 0.3, 0),
+			Color(0.3, 0.3, 0.32), Vector3(1.6, 0.6, 1.6))
+	_part(crane_frame, unit, Vector3(77.5, 13.35, 0), orange,
+		Vector3(16.5, 0.8, 0.9))
+	var brace := _part(crane_frame, unit, Vector3(74.5, 10.6, 0),
+		orange, Vector3(8.6, 0.35, 0.35))
+	brace.rotation.z = 0.62
+	var cab := _part(crane_frame, unit, Vector3(79.6, 12.2, 0),
+		Color(0.55, 0.8, 0.95), Vector3(1.3, 1.3, 1.3))
+	cab.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	crane_trolley = Node3D.new()
+	crane_trolley.position = Vector3(crane_x, 12.85, crane_z)
+	add_child(crane_trolley)
+	_part(crane_trolley, unit, Vector3.ZERO, Color(0.25, 0.25, 0.28),
+		Vector3(1.1, 0.55, 1.1))
+	crane_hook = Node3D.new()
+	crane_hook.position = Vector3(crane_x, crane_hook_y, crane_z)
+	add_child(crane_hook)
+	crane_cable = _part(crane_hook, unit, Vector3(0, 1.0, 0),
+		Color(0.12, 0.12, 0.12), Vector3(0.09, 2.0, 0.09))
+	_part(crane_hook, unit, Vector3.ZERO, Color(0.3, 0.3, 0.32),
+		Vector3(1.8, 0.3, 1.0))
+	crane_load = _part(crane_hook, unit, Vector3(0, -0.95, 0),
+		box_cols[0], Vector3(3.4, 1.6, 1.8))
+	crane_load.visible = false
+	# sign at the pier root, facing the village
+	_static_box(Vector3(66.2, PORT_DECK_Y + 0.75, 12.0),
+		Vector3(0.18, 1.5, 0.18), Color(0.4, 0.3, 0.2))
+	port_sign_labels = _sign(_port_sign_text(),
+		Vector3(66.2, PORT_DECK_Y + 2.0, 12.0), -PI / 2.0, 0.95)
+	_build_forklift()
+
+func _port_sign_text() -> String:
+	return "港\n船が着くとクレーンが荷降ろし\n倉庫の積荷%d/6個 輸出収入¥%d\n輸出1個で発展基金に¥500" % [warehouse_crates.size(), export_income]
+
+func _update_port_sign() -> void:
+	for label in port_sign_labels:
+		if is_instance_valid(label):
+			label.text = _port_sign_text()
+
+func _build_forklift() -> void:
+	# yellow forklift parked on the pier facing the berth (+z local
+	# is forward): body, overhead guard, driver, telescopic mast
+	# and two long forks that slide under a container
+	forklift = Node3D.new()
+	forklift.position = Vector3(69.5, PORT_DECK_Y, 12.0)
+	forklift.rotation.y = PI / 2.0  # facing east, toward the ship
+	add_child(forklift)
+	var unit := BoxMesh.new()
+	unit.size = Vector3.ONE
+	var yellow := Color(0.95, 0.72, 0.1)
+	var dark := Color(0.16, 0.16, 0.18)
+	_part(forklift, unit, Vector3(0, 0.62, -0.25), yellow,
+		Vector3(1.1, 0.7, 2.1))
+	_part(forklift, unit, Vector3(0, 0.95, -1.05), yellow.darkened(0.12),
+		Vector3(1.05, 0.55, 0.55))  # counterweight
+	_part(forklift, unit, Vector3(0, 0.98, -0.15), dark,
+		Vector3(0.62, 0.16, 0.62))  # seat
+	for sx in [-0.5, 0.5]:
+		for sz in [-0.85, 0.55]:
+			_part(forklift, unit, Vector3(sx, 1.55, sz), dark,
+				Vector3(0.09, 1.25, 0.09))  # guard posts
+	_part(forklift, unit, Vector3(0, 2.2, -0.15), yellow,
+		Vector3(1.12, 0.1, 1.6))  # guard roof
+	# driver: torso, head, cap, arms to the wheel
+	var torso := CapsuleMesh.new()
+	torso.radius = 0.26
+	torso.height = 0.8
+	_part(forklift, torso, Vector3(0, 1.35, -0.25), Color(0.2, 0.45, 0.75))
+	var head := SphereMesh.new()
+	head.radius = 0.23
+	head.height = 0.46
+	_part(forklift, head, Vector3(0, 1.92, -0.25), Color(0.96, 0.76, 0.58))
+	_part(forklift, unit, Vector3(0, 2.1, -0.25), yellow,
+		Vector3(0.5, 0.12, 0.5))  # hard hat
+	for sx in [-0.34, 0.34]:
+		var arm := _part(forklift, unit, Vector3(sx, 1.42, 0.08),
+			Color(0.2, 0.45, 0.75), Vector3(0.13, 0.13, 0.62))
+		arm.rotation.x = -0.35
+	# mast rails at the front
+	for sx in [-0.48, 0.48]:
+		_part(forklift, unit, Vector3(sx, 1.8, 1.02), dark,
+			Vector3(0.14, 3.6, 0.16))
+	_part(forklift, unit, Vector3(0, 3.62, 1.02), dark,
+		Vector3(1.1, 0.16, 0.16))
+	# carriage + forks (rises with the load)
+	fork_carriage = Node3D.new()
+	fork_carriage.position = Vector3(0, 0.15, 1.14)
+	forklift.add_child(fork_carriage)
+	_part(fork_carriage, unit, Vector3(0, 0.55, 0), dark,
+		Vector3(1.05, 1.1, 0.1))  # backrest plate
+	for sx in [-0.42, 0.42]:
+		_part(fork_carriage, unit, Vector3(sx, 0.02, 1.3),
+			Color(0.45, 0.47, 0.5), Vector3(0.16, 0.07, 2.6))
+	# wheels on pivots so they really roll
+	for spec in [[-0.58, 0.72, 0.36], [0.58, 0.72, 0.36],
+			[-0.56, -0.88, 0.28], [0.56, -0.88, 0.28]]:
+		var pivot := Node3D.new()
+		pivot.position = Vector3(spec[0], spec[2], spec[1])
+		forklift.add_child(pivot)
+		var tyre := CylinderMesh.new()
+		tyre.top_radius = spec[2]
+		tyre.bottom_radius = spec[2]
+		tyre.height = 0.24
+		var wheel := _part(pivot, tyre, Vector3.ZERO, dark)
+		wheel.rotation.z = PI / 2.0
+		fork_wheels.append([pivot, spec[2]])
+
+func _warehouse_slot() -> Vector3:
+	# first free slot inside the warehouse: two rows either side of
+	# the door lane, stacking three high. ZERO when full (6 crates)
+	for lvl in 3:
+		for sz in [11.0, 13.0]:
+			var slot := Vector3(60.8, PORT_DECK_Y + 0.8 + float(lvl) * 1.65, sz)
+			var taken := false
+			for c in warehouse_crates:
+				if is_instance_valid(c) and (c as Node3D).position.distance_to(slot) < 1.2:
+					taken = true
+			if not taken:
+				return slot
+	return Vector3.ZERO
+
+func _fork_forward() -> Vector3:
+	return Vector3(sin(forklift.rotation.y), 0, cos(forklift.rotation.y))
+
+func _fork_drive(delta: float, target: Vector3, reverse := false) -> bool:
+	# steer toward the waypoint (or back toward it, load still in
+	# front); returns true on arrival
+	var to := Vector2(target.x - forklift.position.x,
+		target.z - forklift.position.z)
+	if to.length() < 0.18:
+		return true
+	var want := atan2(to.x, to.y) + (PI if reverse else 0.0)
+	var diff := angle_difference(forklift.rotation.y, want)
+	forklift.rotation.y += clampf(diff, -1.7 * delta, 1.7 * delta)
+	var speed := 2.2 if fork_crate else 3.1
+	speed *= clampf(cos(diff), 0.25, 1.0)
+	var step := _fork_forward() * speed * delta * (-1.0 if reverse else 1.0)
+	if step.length() > to.length():
+		step = Vector3(to.x, 0, to.y)
+	forklift.position += step
+	forklift.position.y = PORT_DECK_Y
+	for w in fork_wheels:
+		(w[0] as Node3D).rotation.x += speed * delta / float(w[1]) \
+			* (-1.0 if reverse else 1.0)
+	return false
+
+func _fork_follow_route(delta: float) -> bool:
+	while not fork_route.is_empty():
+		if _fork_drive(delta, fork_route[0]):
+			fork_route.pop_front()
+		else:
+			return false
+	return true
+
+func _update_forklift(delta: float) -> void:
+	if forklift == null:
+		return
+	port_crates = port_crates.filter(func(c): return is_instance_valid(c))
+	var stock0 := warehouse_crates.size()
+	warehouse_crates = warehouse_crates.filter(
+		func(c): return is_instance_valid(c))
+	if warehouse_crates.size() != stock0:
+		_update_port_sign()
+	if fork_crate and not is_instance_valid(fork_crate):
+		# the load was smashed off the forks: go back to work
+		fork_crate = null
+		fork_state = "idle"
+		fork_route.clear()
+	match fork_state:
+		"idle":
+			fork_carriage.position.y = move_toward(
+				fork_carriage.position.y, 0.15, 1.2 * delta)
+			if export_active and not warehouse_crates.is_empty() \
+					and not _export_crate_waiting():
+				# haul the topmost stored crate back out to the pier
+				var top: RigidBody3D = null
+				for c in warehouse_crates:
+					if top == null or c.position.y > top.position.y:
+						top = c
+				warehouse_crates.erase(top)
+				_update_port_sign()
+				fork_crate = top
+				fork_dest = "pier"
+				fork_slot = Vector3(74.5, PORT_DECK_Y + 0.8, 12.0)
+				fork_carry_y = top.position.y
+				fork_route = [Vector3(70.2, PORT_DECK_Y, 12.0),
+					Vector3(70.2, PORT_DECK_Y, top.position.z),
+					Vector3(top.position.x + 2.8, PORT_DECK_Y, top.position.z)]
+				fork_state = "to_crate"
+				return
+			var slot := _warehouse_slot()
+			if slot != Vector3.ZERO and not port_crates.is_empty() \
+					and not export_active:
+				# topmost crate first, so stacks come down in order
+				var best: RigidBody3D = null
+				for c in port_crates:
+					if c.has_meta("export_ready"):
+						continue
+					if best == null or c.position.y > best.position.y:
+						best = c
+				if best == null:
+					return
+				fork_crate = best
+				fork_dest = "warehouse"
+				fork_slot = slot
+				fork_carry_y = best.position.y
+				fork_route = [Vector3(70.2, PORT_DECK_Y, 12.0),
+					Vector3(70.2, PORT_DECK_Y, best.position.z),
+					Vector3(best.position.x - 2.8, PORT_DECK_Y, best.position.z)]
+				fork_state = "to_crate"
+			elif forklift.position.distance_to(
+					Vector3(69.5, PORT_DECK_Y, 12.0)) > 0.4:
+				fork_route = [Vector3(69.5, PORT_DECK_Y, 12.0)]
+				fork_state = "park"
+		"park":
+			if _fork_follow_route(delta):
+				fork_state = "idle"
+		"to_crate":
+			# forks slide in just under the crate bottom
+			fork_carriage.position.y = move_toward(fork_carriage.position.y,
+				maxf(fork_carry_y - 0.85 - PORT_DECK_Y, 0.05), 2.0 * delta)
+			if _fork_follow_route(delta):
+				port_crates.erase(fork_crate)
+				fork_lift_top = maxf(fork_carry_y, fork_slot.y) + 0.55
+				fork_state = "lift"
+		"lift":
+			fork_carry_y = move_toward(fork_carry_y, fork_lift_top, 1.1 * delta)
+			if absf(fork_carry_y - fork_lift_top) < 0.02:
+				fork_state = "back_out"
+		"back_out":
+			# reverse clear of the stack, load still in front
+			if _fork_drive(delta, Vector3(70.2, PORT_DECK_Y,
+					forklift.position.z), true):
+				if fork_dest == "pier":
+					fork_route = [Vector3(70.2, PORT_DECK_Y, 12.0),
+						Vector3(fork_slot.x - 2.8, PORT_DECK_Y, 12.0)]
+				else:
+					fork_route = [Vector3(70.2, PORT_DECK_Y, 12.0),
+						Vector3(70.2, PORT_DECK_Y, fork_slot.z),
+						Vector3(fork_slot.x + 2.8, PORT_DECK_Y, fork_slot.z)]
+				fork_state = "to_warehouse"
+		"to_warehouse":
+			if _fork_follow_route(delta):
+				fork_state = "lower"
+		"lower":
+			fork_carry_y = move_toward(fork_carry_y, fork_slot.y, 1.1 * delta)
+			if absf(fork_carry_y - fork_slot.y) < 0.02:
+				fork_crate.position = fork_slot
+				fork_crate.rotation.y = 0.0
+				if fork_dest == "pier":
+					fork_crate.set_meta("export_ready", true)
+					port_crates.append(fork_crate)
+					_show_notice("輸出の積荷を桟橋へ運んだ（クレーンが船へ積む）")
+				else:
+					warehouse_crates.append(fork_crate)
+					fork_delivered += 1
+					_update_port_sign()
+					_show_notice("フォークリフトが倉庫へ積荷を運んだ（倉庫に%d個）"
+						% warehouse_crates.size())
+				fork_crate = null
+				fork_state = "back_warehouse"
+		"back_warehouse":
+			if _fork_drive(delta, Vector3(67.5, PORT_DECK_Y,
+					forklift.position.z), true):
+				fork_state = "idle"
+	# the real container rides on the forks
+	if fork_crate:
+		var fwd := _fork_forward()
+		fork_crate.position = forklift.position + fwd * 2.8 \
+			+ Vector3(0, fork_carry_y - PORT_DECK_Y, 0)
+		fork_crate.rotation.y = forklift.rotation.y - PI / 2.0
+		fork_carriage.position.y = maxf(
+			fork_carry_y - 0.85 - PORT_DECK_Y, 0.05)
+
+func _crane_slot() -> Vector3:
+	# where the next unloaded crate lands on the pier: two stacks
+	# either side of the crane beam, growing upward
+	var slot := port_unloaded % 6
+	var sz := 8.6 if slot % 2 == 0 else 15.4
+	var lvl := slot / 2
+	return Vector3(74.5, PORT_DECK_Y + 0.8 + float(lvl) * 1.65, sz)
+
+func _export_crate_waiting() -> bool:
+	for c in port_crates:
+		if is_instance_valid(c) and c.has_meta("export_ready"):
+			return true
+	return false
+
+func _update_port(delta: float) -> void:
+	if crane_frame == null:
+		return
+	if ship_state == "docked" and not ship_grounded \
+			and not export_active and warehouse_crates.size() >= 6:
+		export_active = true
+		export_loaded = 0
+		crane_phase = 0
+		crane_load.visible = false
+		ship_dock_timer = maxf(ship_dock_timer, 240.0)
+		_show_notice("倉庫が満杯！貨物船へ輸出を始める（1個¥1,500）")
+	var exporting := export_active and ship_state == "docked" \
+			and not ship_grounded and _export_crate_waiting()
+	var working := ship_state == "docked" and not ship_grounded \
+		and ship_dock_crates < 3 and not export_active
+	var tx := 76.0
+	var tz := 12.0
+	var ty := 11.5
+	if exporting:
+		match crane_phase:
+			0: tx = 74.5; tz = 12.0; ty = 11.5
+			1: tx = 74.5; tz = 12.0; ty = PORT_DECK_Y + 2.55
+			2: tx = 74.5; tz = 12.0; ty = 11.5
+			3: tx = 83.0; tz = 12.0; ty = 11.5
+			4: tx = 83.0; tz = 12.0; ty = 7.45
+			5: tx = 83.0; tz = 12.0; ty = 11.5
+	elif working:
+		var slot := _crane_slot()
+		match crane_phase:
+			0:  # trolley out over the ship
+				tx = 83.0; tz = 12.0; ty = 11.5
+			1:  # hook down to the deck container
+				tx = 83.0; tz = 12.0; ty = 7.45
+			2:  # lift clear of the ship
+				tx = 83.0; tz = 12.0; ty = 11.5
+			3:  # travel in over the pier stack
+				tx = slot.x; tz = slot.z; ty = 11.5
+			4:  # lower onto the stack
+				tx = slot.x; tz = slot.z; ty = slot.y + 1.75
+			5:  # hook back up empty
+				tx = slot.x; tz = slot.z; ty = 11.5
+	var step_x := 2.4 * delta
+	var step_y := 1.7 * delta
+	crane_x = move_toward(crane_x, tx, step_x)
+	crane_z = move_toward(crane_z, tz, step_x)
+	crane_hook_y = move_toward(crane_hook_y, ty, step_y)
+	if (working or exporting) and absf(crane_x - tx) < 0.05 \
+			and absf(crane_z - tz) < 0.05 \
+			and absf(crane_hook_y - ty) < 0.05:
+		if exporting and crane_phase == 1:
+			# the real warehouse crate leaves the pier on the hook
+			for c in port_crates:
+				if is_instance_valid(c) and c.has_meta("export_ready"):
+					port_crates.erase(c)
+					c.queue_free()
+					break
+			crane_load.visible = true
+		elif exporting and crane_phase == 4:
+			crane_load.visible = false
+			export_loaded += 1
+			export_income += 1500
+			money += 1500
+			# v0.082: the port pays the village too - ¥500 of each
+			# exported crate goes into the development fund, so
+			# shipping six crates funds a street lamp by itself
+			export_fund_total += 500
+			_fund_add(500)
+			_update_port_sign()
+			_update_hud()
+			_show_notice("輸出した！¥1,500＋発展基金¥500（今回%d個・倉庫に残り%d個）"
+				% [export_loaded, warehouse_crates.size()])
+			if warehouse_crates.is_empty() and not _export_crate_waiting() \
+					and fork_crate == null:
+				export_active = false
+				ship_dock_timer = minf(ship_dock_timer, 5.0)
+				_show_notice("輸出完了！貨物船が出港する")
+		elif crane_phase == 1:
+			var cols := [Color(0.85, 0.45, 0.12), Color(0.15, 0.45, 0.7),
+				Color(0.2, 0.6, 0.3), Color(0.75, 0.7, 0.2),
+				Color(0.6, 0.25, 0.55)]
+			var mat := _mat()
+			mat.albedo_color = cols[port_unloaded % 5]
+			mat.roughness = 0.8
+			crane_load.material_override = mat
+			crane_load.visible = true
+		elif not exporting and crane_phase == 4:
+			# the container becomes a real block on the pier:
+			# smashable, and its rubble goes in the bag like cargo
+			crane_load.visible = false
+			var slot := _crane_slot()
+			var cols := [Color(0.85, 0.45, 0.12), Color(0.15, 0.45, 0.7),
+				Color(0.2, 0.6, 0.3), Color(0.75, 0.7, 0.2),
+				Color(0.6, 0.25, 0.55)]
+			var crate := _port_block(slot, Vector3(3.4, 1.6, 1.8),
+				cols[port_unloaded % 5], 2, 900)
+			crate.set_meta("port_cargo", true)
+			port_crates.append(crate)
+			port_unloaded += 1
+			ship_dock_crates += 1
+			_show_notice("クレーンが積荷を降ろした（%d個目）" % ship_dock_crates)
+			if ship_dock_crates >= 3:
+				ship_dock_timer = minf(ship_dock_timer, 5.0)
+		crane_phase = (crane_phase + 1) % 6
+	crane_frame.position.z = crane_z
+	crane_trolley.position = Vector3(crane_x, 12.85, crane_z)
+	crane_hook.position = Vector3(crane_x, crane_hook_y, crane_z)
+	var cable_len := maxf(12.85 - crane_hook_y, 0.2)
+	crane_cable.scale = Vector3(0.09, cable_len, 0.09)
+	crane_cable.position.y = cable_len / 2.0
+	_update_forklift(delta)
+
 # ---------- villagers & rebuilding (v0.045) ----------
 func _villager(shirt: Color, hat: Color) -> Dictionary:
 	# a small builder: straw hat, shirt, swinging arms and legs,
@@ -5929,7 +7745,7 @@ func _build_hud() -> void:
 	help.offset_right = -16
 	help.offset_top = 172
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	help.text = "WASD移動 / マウス視点 / クリックで壊す / Eで装備アップグレード\nB:バケツ（池で汲むと池が減り、穴に注ぐとたまる） P:ポンプ¥8,000（池のそばで購入、吸水口→放水口で400L/秒移送、放水で消火もできる） R:松明を置く T:松明10本¥100 H:ヘッドランプ¥15,000（中盤） F:乗り物（ブルドーザー¥30,000・戦車¥80,000、村に駐車。戦車はタップで主砲） Q:ブレード上げ下げ\n地下世界は南東の竪穴から。大洞窟北の岩壁は鉄シャベル、その奥の硬い岩壁はハンマー、玉座裏の岩盤はダイナマイトで掘れる。西の川・滝・ダム（壊すと決壊。ダム湖をポンプで抜くと決壊が弱まり、注ぎ足すと強くなる。池・ダム湖・川の岸を水面より下まで掘り切ると水が溝へ流れ出して川・用水路になり、出口の火を消し魚も泳いで移る）。大洞窟の地下湖もバケツ／ポンプで干上がらせると底の宝が取れる。ダム湖を抜き切ると底の沈んだ宝箱と取り残された魚が出てくる（水入りバケツで魚を救って池・川へ戻せる）。時々雷雨が来て火が消え川が増水し、稲妻が木や給油所に落ちる。雨上がりには虹。V:瓦礫袋（壊した破片は近づくと袋に吸い込まれ、村の瓦礫買取所で売れる。最初は落ちてたビニール袋、空のときに買取所でVを押すと大きい袋が買える。買取相場は素材ごとに変動し、買取所の看板に今日の相場・高値・次の高値が出て、高値の素材は村の噂でも知らされる）。夜に水車の電灯がつけば村に夜市場が開き、村人が集まって踊る（M:屋台で祭り飯、電灯が消えると閉まって村人は家にこもる）。スマホ: 左ドラッグ移動・右ドラッグ視点・右タップで真ん中を壊す"
+	help.text = "WASD移動 / マウス視点 / タップ・クリックで真ん中を壊す / E:装備アップグレード\nB:バケツ P:ポンプ R:松明 T:松明10本¥100 H:ヘッドランプ F:乗り物（ブルドーザー・戦車・飛行船） Q:ブレード V:瓦礫袋 M:祭り飯\n飛行船はSpace上昇・C降下・タップで爆弾。地下は南東の竪穴から。詳しくは村の看板を見よう。スマホ: 左ドラッグ移動・右ドラッグ視点・右タップで壊す"
 	help.add_theme_font_size_override("font_size", 17)
 	help.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
 	help.add_theme_constant_override("shadow_offset_x", 1)
@@ -5958,7 +7774,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.072 起動中…"
+	debug_label.text = "DEBUG v0.082 起動中…"
 	layer.add_child(debug_label)
 	# crosshair: attacks hit the centre of the screen
 	var cross := Label.new()
@@ -6006,6 +7822,26 @@ func _build_hud() -> void:
 	if jp_font: blade_btn.add_theme_font_override("font", jp_font)
 	blade_btn.visible = false
 	layer.add_child(blade_btn)
+	air_up_btn = Button.new()
+	air_up_btn.text = "上昇↑"
+	air_up_btn.custom_minimum_size = Vector2(130, 64)
+	air_up_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	air_up_btn.position = Vector2(-170, -450)
+	air_up_btn.button_down.connect(func() -> void: air_touch_lift = 1.0)
+	air_up_btn.button_up.connect(func() -> void: air_touch_lift = 0.0)
+	if jp_font: air_up_btn.add_theme_font_override("font", jp_font)
+	air_up_btn.visible = false
+	layer.add_child(air_up_btn)
+	air_down_btn = Button.new()
+	air_down_btn.text = "降下↓"
+	air_down_btn.custom_minimum_size = Vector2(130, 64)
+	air_down_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	air_down_btn.position = Vector2(-170, -530)
+	air_down_btn.button_down.connect(func() -> void: air_touch_lift = -1.0)
+	air_down_btn.button_up.connect(func() -> void: air_touch_lift = 0.0)
+	if jp_font: air_down_btn.add_theme_font_override("font", jp_font)
+	air_down_btn.visible = false
+	layer.add_child(air_down_btn)
 	can_btn = Button.new()
 	can_btn.text = "携行缶"
 	can_btn.custom_minimum_size = Vector2(130, 64)
@@ -6063,8 +7899,11 @@ func _update_hud() -> void:
 		torches, place, lamp]
 	if blade_btn:
 		blade_btn.visible = riding_dozer
+	if air_up_btn:
+		air_up_btn.visible = riding_airship
+		air_down_btn.visible = riding_airship
 	if can_btn and player:
-		can_btn.visible = carrying_can or (not riding_dozer and not riding_tank and \
+		can_btn.visible = carrying_can or (not riding_dozer and not riding_tank and not riding_airship and \
 			(Vector2(player.position.x, player.position.z).distance_to(PUMP_POS) < 7.0 \
 			or (dozer != null and player.position.distance_to(dozer.position) < 5.5)))
 	hud_label.text += "\nバケツ %d/%dL%s（Bで汲む／注ぐ）" % [int(bucket_litres), int(BUCKET_MAX), "・魚入り！" if bucket_fish else ""]
@@ -6084,6 +7923,8 @@ func _update_hud() -> void:
 		hud_label.text += "\nポンプ %s" % pstate
 	if carrying_can:
 		hud_label.text += "\n携行缶20L所持：ブルドーザーのそばでGで注ぐ" 
+	if riding_airship:
+		hud_label.text += "\n飛行船操縦中 %.1fm/s 高度%.0fm 爆弾%s 燃料%dL（Space上昇 C降下 タップで爆弾）" % [airship_speed, airship.position.y - height_at(airship.position.x, airship.position.z), "装填中" if bomb_cooldown > 0.0 else "投下可", int(airship_fuel)]
 	if riding_tank:
 		hud_label.text += "\n戦車運転中 %.1fm/s 主砲%s 燃料%dL（タップで発射）" % [tank_speed, "装填中" if cannon_cooldown > 0.0 else "発射可", int(tank_fuel)]
 	if riding_dozer:
@@ -6093,12 +7934,17 @@ func _update_hud() -> void:
 		elif fuel < 20.0:
 			fuel_warn = " 燃料わずか！給油所へ"
 		hud_label.text += "\nブルドーザー運転中 %.1fm/s ブレード%s（Q） 燃料%dL%s" % [dozer_speed, "下" if blade_down else "上", int(fuel), fuel_warn]
+	if _wanted_stars() > 0:
+		hud_label.text += "\n指名手配 %s %s逃げ切れば冷める" % \
+			["★".repeat(_wanted_stars()),
+			"軍隊が追ってくる！" if _wanted_stars() >= 4 \
+			else "警察が追ってくる！"]
 	if notice_timer > 0.0 and notice != "":
 		hud_label.text += "\n" + notice
 	if help_label:
 		# help sits below however many HUD lines are showing (driving and
 		# notice lines used to overlap it)
-		help_label.offset_top = 24.0 + (hud_label.text.count("\n") + 1) * 40.0
+		help_label.offset_top = 28.0 + (hud_label.text.count("\n") + 1) * 46.0
 		# on phone widths the long help wraps down over the left-side
 		# bucket/pump buttons; indent it past them there (v0.052)
 		help_label.offset_left = 154.0 if DisplayServer.window_get_size().x < 620 else 16.0
@@ -6217,6 +8063,9 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 
 
 func smash() -> void:
+	if riding_airship:
+		_drop_bomb()
+		return
 	if riding_tank:
 		_fire_cannon()
 		return
@@ -6337,7 +8186,7 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
 	var ignitions: Array = []  # [pos, big] fuel sources broken (v0.040)
 	for r in results:
 		var body: Object = r["collider"]
-		if body is RigidBody3D and body.has_meta("destructible") and power >= int(body.get_meta("hardness", 2)):
+		if body is RigidBody3D and not body.is_queued_for_deletion() and body.has_meta("destructible") and power >= int(body.get_meta("hardness", 2)):
 			if body.has_meta("dam"):
 				dam_broken += 1
 				if dam_broken * 2 >= dam_total:
@@ -6362,6 +8211,12 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
 						_show_notice("花火の筒が全部壊れた…花火は上がらない")
 					else:
 						_show_notice("花火の筒が壊れた（残り%d本）" % _mortars_alive())
+			if body.has_meta("lighthouse"):
+				lighthouse_broken += 1
+				if lighthouse_broken == 6:
+					_show_notice("灯台がきしんでいる…あと少し壊すと倒れる")
+				elif lighthouse_broken >= 14 and not lighthouse_toppled:
+					_topple_lighthouse()
 			if body.has_meta("barrel"):
 				barrels.append(body.global_position)
 			if body.has_meta("pump"):
@@ -6394,6 +8249,10 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
 	if destroyed == destroyed_before:
 		_update_hud()
 		return
+	# the village notices: blocks broken on the surface near the
+	# village raise the wanted level (digging soil does not)
+	if center.y > -2.0 and Vector2(center.x, center.z).length() < 48.0:
+		_add_crime(float(destroyed - destroyed_before))
 	var big := PhysicsShapeQueryParameters3D.new()
 	var big_sphere := SphereShape3D.new()
 	big_sphere.radius = radius + 7.0
@@ -6636,8 +8495,21 @@ func _physics_process(delta: float) -> void:
 	_update_rubble_bag(delta)
 	_update_fires(delta)
 	_update_villagers(delta)
+	_update_police(delta)
+	_update_lighthouse(delta)
+	_update_ship(delta)
+	_update_port(delta)
 	_update_shells(delta)
-	if riding_tank:
+	if riding_airship:
+		var lift := air_touch_lift
+		if Input.is_key_pressed(KEY_SPACE): lift += 1.0
+		if Input.is_key_pressed(KEY_C) or Input.is_key_pressed(KEY_SHIFT):
+			lift -= 1.0
+		_update_airship(delta, -input_dir.y, -input_dir.x,
+			clampf(lift, -1.0, 1.0))
+		player.rotation.y = yaw
+		camera.rotation.x = pitch
+	elif riding_tank:
 		_update_tank(delta, -input_dir.y, -input_dir.x)
 		player.rotation.y = yaw
 		camera.rotation.x = pitch
@@ -6648,7 +8520,7 @@ func _physics_process(delta: float) -> void:
 	else:
 		_walk(delta, input_dir)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.072 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.082 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -7782,6 +9654,305 @@ func _run_selftest() -> void:
 	check.call("new house opens a fourth stall (%d stalls)" % market_stalls.size(),
 		fund_stalls_built == 1 and market_stalls.size() == 4
 		and int(market_stalls[3]["price"]) == 250)
+	# police & wanted level (v0.073): breaking village blocks
+	# raises stars and calls reinforcements, officers chase and
+	# catch for a fine, lying low cools the heat off
+	# earlier tests smashed half the village, so reset the heat
+	# and send reinforcements home before checking the patrol
+	crime_points = 0.0
+	crime_cooldown = 0.0
+	while officers.size() > 2:
+		(officers[officers.size() - 1]["node"] as Node3D).queue_free()
+		officers.remove_at(officers.size() - 1)
+	for o in officers:
+		var onode: Node3D = o["node"]
+		onode.position = Vector3(KOBAN_POS.x,
+			height_at(KOBAN_POS.x, KOBAN_POS.y + 2.2), KOBAN_POS.y + 2.2)
+	check.call("two officers patrol from the koban (%d)" % officers.size(),
+		officers.size() == 2)
+	_add_crime(8.0)
+	check.call("crime raises one star (%d)" % _wanted_stars(),
+		_wanted_stars() == 1)
+	_add_crime(40.0)
+	check.call("more crime, three stars + reinforcements (%d stars, %d officers)"
+		% [_wanted_stars(), officers.size()],
+		_wanted_stars() == 3 and officers.size() == 4)
+	player.position = Vector3(KOBAN_POS.x + 9.0,
+		height_at(KOBAN_POS.x + 9.0, KOBAN_POS.y + 3.0) + 0.2,
+		KOBAN_POS.y + 3.0)
+	var officer0: Node3D = officers[0]["node"]
+	patrol_active = true
+	patrol_warmup = 99.0  # car still warming up; officers only
+	var chase_d0 := Vector2(officer0.position.x - player.position.x,
+		officer0.position.z - player.position.z).length()
+	for i in 10:
+		_update_police(0.1)
+	var chase_d1 := Vector2(officer0.position.x - player.position.x,
+		officer0.position.z - player.position.z).length()
+	check.call("officers chase the player (%.1f->%.1fm)" % [chase_d0, chase_d1],
+		chase_d1 < chase_d0 - 2.0)
+	money = 5000
+	crime_points = 45.0  # another officer may have caught us mid-chase
+	officer0.position = player.position + Vector3(1.0, 0, 0)
+	_update_police(0.1)
+	check.call("caught: fine paid, heat cleared (¥%d left)" % money,
+		police_catches >= 1 and money == 5000 - 1400
+		and _wanted_stars() == 0)
+	patrol_active = false
+	patrol_speed = 0.0
+	patrol_car.position = Vector3(PATROL_HOME.x,
+		height_at(PATROL_HOME.x, PATROL_HOME.y), PATROL_HOME.y)
+	_add_crime(30.0)
+	crime_cooldown = 10.0
+	player.position = Vector3(0, UNDER_Y + 0.2, 26)
+	for i in 20:
+		_update_police(0.5)
+	check.call("hiding underground cools the heat (%.0f pts)" % crime_points,
+		crime_points == 0.0)
+	# patrol car (v0.074): parked at the koban, rolls out at
+	# two stars, chases faster than officers, catches for a fine
+	check.call("patrol car parked at the koban",
+		patrol_car != null and not patrol_active
+		and Vector2(patrol_car.position.x - PATROL_HOME.x,
+			patrol_car.position.z - PATROL_HOME.y).length() < 1.5)
+	player.position = Vector3(PATROL_HOME.x,
+		height_at(PATROL_HOME.x, PATROL_HOME.y + 18.0) + 0.2,
+		PATROL_HOME.y + 18.0)
+	_add_crime(25.0)
+	var car_d0 := Vector2(patrol_car.position.x - player.position.x,
+		patrol_car.position.z - player.position.z).length()
+	for i in 40:
+		for o in officers:  # keep foot officers out of this check
+			(o["node"] as Node3D).position = Vector3(KOBAN_POS.x - 6.0,
+				height_at(KOBAN_POS.x - 6.0, KOBAN_POS.y), KOBAN_POS.y)
+		_update_police(0.1)
+	var car_d1 := Vector2(patrol_car.position.x - player.position.x,
+		patrol_car.position.z - player.position.z).length()
+	check.call("patrol car rolls out at two stars (%.1f->%.1fm, %.1fm/s)"
+		% [car_d0, car_d1, patrol_speed],
+		patrol_active and car_d1 < car_d0 - 3.0 and patrol_speed > 7.5)
+	money = 5000
+	patrol_car.position = player.position + Vector3(1.6, 0, 0)
+	_update_police(0.1)
+	check.call("patrol car catch: fine paid, heat cleared (¥%d left)"
+		% money,
+		patrol_catches >= 1 and money == 5000 - 1000
+		and _wanted_stars() == 0 and not patrol_active)
+	crime_points = 0.0
+	# army (v0.076): a fourth star brings the truck and soldiers
+	player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+	_add_crime(80.0)
+	check.call("four stars call the army (%d stars)" % _wanted_stars(),
+		_wanted_stars() == 4)
+	for o in officers:  # keep foot officers out of this check
+		(o["node"] as Node3D).position = Vector3(KOBAN_POS.x - 6.0,
+			height_at(KOBAN_POS.x - 6.0, KOBAN_POS.y), KOBAN_POS.y)
+	patrol_active = true
+	patrol_warmup = 99.0  # patrol car held back; army only
+	var truck_d0 := Vector2(army_truck.position.x - player.position.x,
+		army_truck.position.z - player.position.z).length()
+	for i in 30:
+		for o in officers:
+			(o["node"] as Node3D).position = Vector3(KOBAN_POS.x - 6.0,
+				height_at(KOBAN_POS.x - 6.0, KOBAN_POS.y), KOBAN_POS.y)
+		_update_police(0.1)
+	var truck_d1 := Vector2(army_truck.position.x - player.position.x,
+		army_truck.position.z - player.position.z).length()
+	check.call("army truck rolls in at four stars (%.1f->%.1fm)"
+		% [truck_d0, truck_d1],
+		army_active and army_truck.visible and truck_d1 < truck_d0 - 5.0)
+	# stage the deployment: truck close, soldiers jump off and chase
+	army_truck.position = player.position + Vector3(11.0, 0, 0)
+	army_truck.position.y = height_at(army_truck.position.x,
+		army_truck.position.z)
+	army_speed = 0.0
+	for i in 5:
+		for o in officers:
+			(o["node"] as Node3D).position = Vector3(KOBAN_POS.x - 6.0,
+				height_at(KOBAN_POS.x - 6.0, KOBAN_POS.y), KOBAN_POS.y)
+		_update_police(0.1)
+	var soldier0: Node3D = soldiers[0]["node"]
+	var sol_d0 := Vector2(soldier0.position.x - player.position.x,
+		soldier0.position.z - player.position.z).length()
+	for i in 10:
+		for o in officers:
+			(o["node"] as Node3D).position = Vector3(KOBAN_POS.x - 6.0,
+				height_at(KOBAN_POS.x - 6.0, KOBAN_POS.y), KOBAN_POS.y)
+		_update_police(0.1)
+	var sol_d1 := Vector2(soldier0.position.x - player.position.x,
+		soldier0.position.z - player.position.z).length()
+	check.call("soldiers deploy and chase (%.1f->%.1fm)"
+		% [sol_d0, sol_d1],
+		army_deployed and soldiers.size() == 3 and sol_d1 < sol_d0 - 3.0)
+	money = 5000
+	soldier0.position = player.position + Vector3(1.0, 0, 0)
+	for o in officers:
+		(o["node"] as Node3D).position = Vector3(KOBAN_POS.x - 6.0,
+			height_at(KOBAN_POS.x - 6.0, KOBAN_POS.y), KOBAN_POS.y)
+	_update_police(0.1)
+	check.call("soldier catch: heavy fine, heat cleared (¥%d left)" % money,
+		army_catches >= 1 and money == 5000 - 1800
+		and _wanted_stars() == 0 and not army_active)
+	patrol_active = false
+	patrol_speed = 0.0
+	# airship (v0.075): bought at the mooring, rises, flies forward,
+	# drops a bomb that falls and explodes, refuses exit at altitude
+	player.position = airship.position + Vector3(3.0, 0.0, 3.0)
+	money = AIRSHIP_COST - 1
+	_toggle_airship()
+	check.call("airship not bought when short of money",
+		not airship_owned and not riding_airship and money == AIRSHIP_COST - 1)
+	money = AIRSHIP_COST + 5000
+	_toggle_airship()
+	check.call("airship bought and boarded",
+		airship_owned and riding_airship and money == 5000)
+	var ship_y0 := airship.position.y
+	for i in 10:
+		_update_airship(0.2, 0.0, 0.0, 1.0)
+	check.call("airship rises under lift (%.1f->%.1fm)" % [ship_y0, airship.position.y],
+		airship.position.y > ship_y0 + 3.0)
+	var ship_pos0 := airship.position
+	for i in 15:
+		_update_airship(0.2, 1.0, 0.0, 0.0)
+	check.call("airship flies forward (%.1fm, %.1fm/s)"
+		% [airship.position.distance_to(ship_pos0), airship_speed],
+		airship.position.distance_to(ship_pos0) > 8.0 and airship_speed > 6.0)
+	var bomb_destroyed0 := destroyed
+	_drop_bomb()
+	check.call("bomb dropped from the gondola", bombs_dropped == 1 and shells.size() >= 1)
+	for i in 60:
+		if shells.is_empty():
+			break
+		_update_shells(0.1)
+	check.call("bomb falls and explodes on the ground (%d->%d)"
+		% [bomb_destroyed0, destroyed], destroyed > bomb_destroyed0)
+	_toggle_airship()
+	check.call("cannot exit the airship at altitude", riding_airship)
+	for i in 40:
+		_update_airship(0.2, 0.0, 0.0, -1.0)
+	_toggle_airship()
+	check.call("lands and exits on foot", not riding_airship)
+	# cargo ship (v0.078): sails the offshore lane by day / lit night
+	check.call("cargo ship built and afloat", ship != null
+		and not ship_grounded and ship_pos.x > 78.0)
+	var ship_z0 := ship_pos.z
+	for i in 20:
+		_update_ship(0.25)
+	check.call("ship sails the lane (z %.0f->%.0f)" % [ship_z0, ship_pos.z],
+		absi(ship_pos.z - ship_z0) > 8.0 and not ship_grounded
+		and ship_wake.size() > 3)
+	# port (v0.079): the ship docks and the crane unloads crates
+	check.call("port built (%d blocks)" % port_blocks.size(),
+		port_blocks.size() >= 30 and crane_trolley != null)
+	day_hour = 9.0
+	_update_daynight(0.0)
+	ship_state = "sail"
+	ship_leg = 2
+	ship_target = Vector2(83.0, 12.0)
+	ship_pos = Vector3(83.0, SEA_Y, 30.0)
+	ship_yaw = PI
+	for i in 240:
+		_update_ship(0.25)
+		if ship_state == "docked":
+			break
+	check.call("ship docks at the port (z=%.1f)" % ship_pos.z,
+		ship_state == "docked" and absf(ship_pos.z - 12.0) < 3.0)
+	var unloaded0 := port_unloaded
+	for i in 600:
+		_update_ship(0.25)
+		_update_port(0.25)
+		if port_unloaded > unloaded0:
+			break
+	check.call("crane unloads a crate onto the pier (%d)" % port_unloaded,
+		port_unloaded > unloaded0 and (port_crates.size() > 0
+		or fork_crate != null or fork_delivered > 0))
+	ship_dock_timer = 0.01
+	_update_ship(0.25)
+	check.call("ship departs after unloading",
+		ship_state == "sail" and ship_leg == 0)
+	# forklift (v0.080): carries the unloaded crate into the warehouse
+	check.call("forklift built on the pier", forklift != null
+		and fork_carriage != null)
+	for i in 900:
+		_update_forklift(0.25)
+		if fork_delivered > 0:
+			break
+	check.call("forklift stores crate in warehouse (delivered %d stock %d)"
+		% [fork_delivered, warehouse_crates.size()],
+		fork_delivered > 0 and warehouse_crates.size() >= 1
+		and (warehouse_crates[0] as Node3D).position.x < 64.0)
+	# export (v0.081): fill the warehouse to 6, dock the ship, and
+	# the forklift + crane ship the stock out for ¥1,500 a crate
+	while warehouse_crates.size() < 6:
+		var eslot := _warehouse_slot()
+		if eslot == Vector3.ZERO:
+			break
+		var ecrate := _port_block(eslot, Vector3(3.4, 1.6, 1.8),
+			Color(0.15, 0.45, 0.7), 2, 900)
+		ecrate.set_meta("port_cargo", true)
+		warehouse_crates.append(ecrate)
+	ship_state = "docked"
+	ship_grounded = false
+	ship_dock_crates = 0
+	ship_dock_timer = 999.0
+	crane_phase = 0
+	money = 0
+	for i in 6000:
+		_update_port(0.25)
+		if export_loaded >= 2:
+			break
+	check.call("full warehouse exports by ship (loaded %d income ¥%d stock %d)"
+		% [export_loaded, export_income, warehouse_crates.size()],
+		export_loaded >= 2 and export_income >= 3000 and money >= 3000
+		and warehouse_crates.size() < 6)
+	check.call("export pays village fund (¥%d for %d crates)"
+		% [export_fund_total, export_loaded],
+		export_fund_total == export_loaded * 500
+		and export_fund_total >= 1000)
+	export_active = false
+	ship_state = "sail"
+	# lighthouse (v0.077): giant tower on the coast, beams at night,
+	# and breaking enough of it topples the whole structure
+	check.call("lighthouse tower built (%d blocks)" % lighthouse_total,
+		lighthouse_total >= 100 and lighthouse_lamp != null)
+	day_hour = 22.0
+	_update_daynight(0.0)
+	_update_lighthouse(0.5)
+	check.call("lighthouse beams sweep at night (a=%.2f angle=%.2f)"
+		% [lighthouse_beam_mat.albedo_color.a, lighthouse_angle],
+		lighthouse_beam_mat.albedo_color.a > 0.04
+		and lighthouse_angle > 0.1
+		and (lighthouse_spots[0] as SpotLight3D).light_energy > 1.0)
+	var lamp_y0 := lighthouse_lamp.global_position.y
+	var lh_base := Vector3(LIGHTHOUSE_POS.x,
+		height_at(LIGHTHOUSE_POS.x, LIGHTHOUSE_POS.y) + 1.4,
+		LIGHTHOUSE_POS.y)
+	for i in 6:
+		_explode_blocks(lh_base + Vector3(0, float(i) * 1.58, 0), 3.4, 99)
+	check.call("lighthouse topples when gutted (broken %d)" % lighthouse_broken,
+		lighthouse_toppled and lighthouse_broken >= 14)
+	for i in 90:
+		await get_tree().physics_frame
+	check.call("lamp falls with the tower (%.1f->%.1fm)"
+		% [lamp_y0, lighthouse_lamp.global_position.y],
+		not is_instance_valid(lighthouse_lamp)
+		or lighthouse_lamp.global_position.y < lamp_y0 - 4.0)
+	# tower down + night: ship loses the channel and grounds
+	day_hour = 22.0
+	_update_daynight(0.0)
+	ship_pos = Vector3(84.0, SEA_Y, -28.0)
+	ship_yaw = -PI / 2.0
+	for i in 240:
+		_update_ship(0.25)
+		if ship_grounded:
+			break
+	check.call("dark lighthouse grounds the ship (x=%.0f cargo=%d)"
+		% [ship_pos.x, ship_cargo.size()],
+		ship_grounded and ship_cargo.size() == 8)
+	for i in 30:
+		_update_ship(0.25)
+	check.call("grounded ship lists on the shoal (%.2f rad)" % ship_list,
+		ship_list > 0.2 and ship_speed == 0.0)
 	day_hour = 9.0
 	_update_daynight(0.0)
 	print("SELFTEST DONE fails=%d" % fails.size())
@@ -8267,6 +10438,181 @@ func _take_shot(place: String) -> void:
 			yaw = atan2(-(ww_target.x - player.position.x),
 				-(ww_target.z - player.position.z))
 			pitch = -0.18
+		"police":
+			# wanted two stars: officers running at the player in
+			# front of the koban, red lamp flashing, stars in HUD
+			player.position = Vector3(KOBAN_POS.x - 2.0,
+				height_at(KOBAN_POS.x - 2.0, KOBAN_POS.y + 13.0) + 2.8,
+				KOBAN_POS.y + 13.0)
+			yaw = atan2(-(KOBAN_POS.x - player.position.x),
+				-(KOBAN_POS.y - player.position.z))
+			pitch = -0.3
+			_add_crime(25.0)
+			for i in 7:
+				_update_police(0.12)
+		"airship":
+			# bought, risen above the village, gondola + stripes in frame
+			airship_owned = true
+			player.position = airship.position + Vector3(3.0, 0.0, 3.0)
+			_toggle_airship()
+			yaw = airship_yaw + 0.85
+			pitch = -0.24
+			for i in 12:
+				_update_airship(0.25, 0.6, 0.0, 1.0)
+			player.rotation.y = yaw
+			camera.rotation.x = pitch
+		"airshippark":
+			player.position = Vector3(24.0, height_at(24.0, -7.0) + 3.5, -7.0)
+			yaw = atan2(-(airship.position.x - player.position.x),
+				-(airship.position.z - player.position.z))
+			pitch = -0.1
+		"patrol":
+			# two stars: patrol car mid-chase with its light bar
+			# flashing, officers running behind it, koban behind
+			player.position = Vector3(KOBAN_POS.x + 1.0,
+				height_at(KOBAN_POS.x + 1.0, KOBAN_POS.y + 21.0) + 5.5,
+				KOBAN_POS.y + 21.0)
+			yaw = atan2(-(KOBAN_POS.x + 2.0 - player.position.x),
+				-(KOBAN_POS.y - player.position.z))
+			pitch = -0.3
+			_add_crime(25.0)
+			patrol_car.position = Vector3(PATROL_HOME.x - 1.0,
+				height_at(PATROL_HOME.x - 1.0, PATROL_HOME.y + 6.5),
+				PATROL_HOME.y + 6.5)
+			patrol_yaw = atan2(player.position.x - patrol_car.position.x,
+				player.position.z - patrol_car.position.z)
+			patrol_warmup = 0.0
+			patrol_speed = 8.0
+			for i in 3:
+				_update_police(0.12)
+		"army":
+			# four stars: truck stopped in the village, soldiers
+			# running at the camera, stars in the HUD
+			player.position = Vector3(0, height_at(0, 27) + 3.2, 27)
+			yaw = atan2(-(-10.0 - player.position.x),
+				-(16.0 - player.position.z))
+			pitch = -0.26
+			_add_crime(80.0)
+			army_truck.position = Vector3(-10.0,
+				height_at(-10.0, 16.0), 16.0)
+			army_yaw = atan2(player.position.x + 10.0,
+				player.position.z - 16.0)
+			army_speed = 0.0
+			army_active = true  # already rolled in for the shot
+			army_truck.visible = true
+			for sd in soldiers:
+				(sd["node"] as Node3D).visible = true
+			for i in 14:
+				for o in officers:  # police held back for the shot
+					(o["node"] as Node3D).position = Vector3(
+						KOBAN_POS.x - 6.0,
+						height_at(KOBAN_POS.x - 6.0, KOBAN_POS.y),
+						KOBAN_POS.y)
+				patrol_warmup = 99.0
+				_update_police(0.12)
+		"lighthouse":
+			# night on the headland: red/white tower, beams sweeping
+			day_hour = 22.0
+			lighthouse_angle = -0.87  # beams across the frame
+			_update_lighthouse(0.01)
+			player.position = Vector3(LIGHTHOUSE_POS.x - 26.0,
+				height_at(LIGHTHOUSE_POS.x - 26.0, LIGHTHOUSE_POS.y + 14.0) + 6.0,
+				LIGHTHOUSE_POS.y + 14.0)
+			yaw = atan2(-(LIGHTHOUSE_POS.x - player.position.x),
+				-(LIGHTHOUSE_POS.y - player.position.z))
+			pitch = 0.12
+			_update_daynight(0.0)
+		"lighthouseday":
+			player.position = Vector3(LIGHTHOUSE_POS.x - 24.0,
+				height_at(LIGHTHOUSE_POS.x - 24.0, LIGHTHOUSE_POS.y + 12.0) + 5.0,
+				LIGHTHOUSE_POS.y + 12.0)
+			yaw = atan2(-(LIGHTHOUSE_POS.x - player.position.x),
+				-(LIGHTHOUSE_POS.y - player.position.z))
+			pitch = 0.1
+		"ship":
+			day_hour = 22.0
+			lighthouse_angle = 0.5
+			_update_lighthouse(0.01)
+			ship_pos = Vector3(82.0, SEA_Y, -34.0)
+			ship_yaw = PI
+			for i in 6:
+				_update_ship(0.3)
+			player.position = Vector3(58.0, 17.0, -6.0)
+			yaw = atan2(-(ship_pos.x - player.position.x),
+				-(ship_pos.z - player.position.z))
+			pitch = -0.22
+			_update_daynight(0.0)
+		"shipwreck":
+			ship_pos = Vector3(78.0, SEA_Y, -28.0)
+			ship_yaw = -PI / 2.0 + 0.25
+			_ground_ship()
+			for i in 40:
+				_update_ship(0.25)
+			player.position = Vector3(58.0, 15.0, -52.0)
+			yaw = atan2(-(ship_pos.x - player.position.x),
+				-(ship_pos.z - player.position.z))
+			pitch = -0.24
+		"port":
+			# ship alongside, crane mid-cycle with a container
+			# hanging over the pier, warehouse behind
+			ship_state = "docked"
+			ship_dock_timer = 999.0
+			ship_pos = Vector3(83.0, SEA_Y, 12.0)
+			ship_yaw = PI
+			ship.position = ship_pos
+			ship.rotation.y = PI
+			crane_phase = 0
+			for i in 52:
+				_update_port(0.25)
+			player.position = Vector3(54.0, 13.0, 34.0)
+			yaw = atan2(-(74.0 - player.position.x),
+				-(12.0 - player.position.z))
+			pitch = -0.16
+		"export":
+			# warehouse full, ship docked: forklift hauling a crate
+			# back to the pier for the crane to load aboard
+			while warehouse_crates.size() < 6:
+				var eslot2 := _warehouse_slot()
+				if eslot2 == Vector3.ZERO:
+					break
+				var ec2 := _port_block(eslot2, Vector3(3.4, 1.6, 1.8),
+					Color(0.2, 0.6, 0.3), 2, 900)
+				ec2.set_meta("port_cargo", true)
+				warehouse_crates.append(ec2)
+			ship_state = "docked"
+			ship_dock_timer = 999.0
+			ship_pos = Vector3(83.0, SEA_Y, 12.0)
+			ship_yaw = PI
+			ship.position = ship_pos
+			ship.rotation.y = PI
+			crane_phase = 0
+			for i in 900:
+				_update_port(0.25)
+				if export_loaded >= 1 and fork_crate != null \
+						and fork_dest == "pier" and forklift.position.x > 68.0:
+					break
+			player.position = Vector3(54.0, 13.0, 34.0)
+			yaw = atan2(-(74.0 - player.position.x),
+				-(12.0 - player.position.z))
+			pitch = -0.16
+		"forklift":
+			# a fresh crate on the pier stack; run the forklift until
+			# it is carrying it west toward the warehouse
+			var fc := _port_block(Vector3(74.5, PORT_DECK_Y + 0.8, 8.6),
+				Vector3(3.4, 1.6, 1.8), Color(0.85, 0.45, 0.12), 2, 900)
+			fc.set_meta("port_cargo", true)
+			port_crates.append(fc)
+			for i in 500:
+				_update_forklift(0.25)
+				if fork_state == "to_warehouse" \
+						and forklift.position.x < 70.6:
+					break
+			ship_pos = Vector3(84.0, SEA_Y, -50.0)
+			ship.position = ship_pos
+			player.position = Vector3(79.0, 9.5, 25.0)
+			yaw = atan2(-(68.5 - player.position.x),
+				-(11.0 - player.position.z))
+			pitch = -0.18
 		"vault":
 			player.position = Vector3(-54.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
@@ -8280,7 +10626,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v0.072 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.082 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
