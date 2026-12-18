@@ -18,6 +18,7 @@ const RIVER_PATH := [Vector2(-34, -54), Vector2(-40, -42), Vector2(-36, -30),
 const RIVER_Y := [10.8, 9.2, 6.2, 4.9, 3.8, 3.55, 3.15, 2.85, 2.2, 1.25]
 
 var heights: PackedFloat32Array
+var original_heights: PackedFloat32Array  # undug terrain (v0.054 channel flow)
 var terrain_mesh_instance: MeshInstance3D
 var terrain_body: StaticBody3D
 var terrain_shape: CollisionShape3D
@@ -114,8 +115,8 @@ var river_mi: MeshInstance3D       # raised by rain_level while it rains
 var river_mis: Array = []          # upstream + downstream ribbons (v0.050)
 var dam_lake: Dictionary = {}      # bounded pool behind the dam (v0.050)
 var dam_lake_mi: MeshInstance3D    # its ribbon, lowered as volume drops
-var dam_bed_fish: Array = []       # fish stranded when the lake drains (v0.051)
-var dam_chest: RigidBody3D         # sunken chest on the lake bed (v0.051)
+var dam_bed_fish: Array = []       # fish stranded when the lake drains (v0.052)
+var dam_chest: RigidBody3D         # sunken chest on the lake bed (v0.052)
 var dam_bed_exposed := false       # bed treasure reachable right now
 var flop_time := 0.0               # stranded-fish flop animation clock
 var dam_lake_s0 := 0.0             # arc range of the lake reach
@@ -136,6 +137,18 @@ var pools: Array = []              # bounded water bodies (v0.046): {center,radi
 var bucket_litres := 0.0           # water carried in the bucket (v0.046)
 var bucket_btn: Button
 var bucket_water_view: MeshInstance3D
+var bucket_fish_view: MeshInstance3D  # orange fish riding in the bucket (v0.053)
+var bucket_fish := false              # carrying a rescued stranded fish (v0.053)
+var fish_rescued := 0                 # stranded fish returned to water (v0.053)
+var channel_flow_total := 0.0          # litres moved through dug channels (v0.054)
+var channel_timer := 0.0
+var channel_notice_shown := false
+var river_divert_total := 0.0       # litres diverted from the river (v0.056)
+var river_stream: MeshInstance3D    # visible flow through a river cut
+var channel_doused := 0              # fires put out by channel water (v0.059)
+var fish_migrated := 0               # fish that swam down a dug channel (v0.059)
+var fish_migrate_cooldown := 0.0
+var river_notice_shown := false
 const BUCKET_MAX := 50.0           # one big bucket = 50 litres
 var pump_owned := false            # portable pump, bucket's big brother (v0.047)
 var pump_state := 0                # 0 idle, 1 intake set, 2 running
@@ -149,6 +162,35 @@ var pump_root: Node3D              # unit + hoses, shown while set up
 var pump_btn: Button
 var fires_doused := 0              # fires put out with bucket/pump water (v0.049)
 var steam_puffs: Array = []        # {mi, t} white steam where water hits fire
+# rubble bag (v0.057): broken pieces are sucked into the bag you carry
+# and sold at the village buy-back yard. Start: a found plastic bag.
+const BAGS := [
+	{"name": "ビニール袋", "cap": 40.0, "range": 2.4, "speed": 3.2, "cost": 0, "load": 0.35},
+	{"name": "エコバッグ", "cap": 90.0, "range": 3.0, "speed": 4.5, "cost": 200, "load": 0.32},
+	{"name": "リュック", "cap": 350.0, "range": 3.8, "speed": 6.0, "cost": 1000, "load": 0.28},
+	{"name": "大型回収バッグ", "cap": 1000.0, "range": 4.8, "speed": 8.0, "cost": 3500, "load": 0.24},
+	{"name": "コンテナバッグ", "cap": 3000.0, "range": 6.2, "speed": 11.0, "cost": 12000, "load": 0.18},
+	{"name": "吸引トレーラー", "cap": 9000.0, "range": 8.0, "speed": 15.0, "cost": 45000, "load": 0.12},
+	{"name": "惑星回収バキューム", "cap": 30000.0, "range": 11.0, "speed": 22.0, "cost": 200000, "load": 0.06},
+]
+const RUBBLE_SHOP_POS := Vector2(-5.2, 24.6)  # buy-back yard by spawn
+var bag_level := 0
+var bag_kg := 0.0              # rubble weight inside the bag right now
+var bag_value := 0             # base yen of contents, before market
+# v0.058: contents tracked per material; buy-back prices drift per
+# material over a ~4 minute cycle, so when you sell matters
+const RUBBLE_MATERIALS := ["土", "木", "石", "金属・鉱石"]
+var bag_contents := {}         # material -> {"kg": float, "yen": int}
+var market_phase := 0.0        # advances in real time, drives prices
+var market_sign_labels: Array = []  # v0.061 live price board at the yard
+var market_sign_timer := 0.0
+var market_rumor_material := ""    # material last announced as high
+var rubble_collected := 0      # pieces sucked up, selftest
+var rubble_sold_yen := 0       # lifetime rubble income, selftest
+var bag_btn: Button
+var bag_body_mat: StandardMaterial3D
+var bag_fill_view: MeshInstance3D
+var bag_root: Node3D
 const PUMP_COST := 8000
 const PUMP_RATE := 400.0           # litres per second = 8 buckets a second
 const POND_POS := Vector2(-7.0, 20.0)  # village pond, in sight of spawn
@@ -208,6 +250,7 @@ func _ready() -> void:
 	_build_pond()
 	_build_dam_lake()
 	_build_pump_sale()
+	_build_rubble_shop()
 	_build_bulldozer()
 	_build_gas_station()
 	_build_trees()
@@ -379,6 +422,23 @@ func _build_bucket_view() -> void:
 	bucket_water_view.visible = false
 	bucket_water_view.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(bucket_water_view)
+	bucket_fish_view = MeshInstance3D.new()
+	var fb := SphereMesh.new()
+	fb.radius = 0.09
+	fb.height = 0.18
+	fb.radial_segments = 10
+	fb.rings = 6
+	bucket_fish_view.mesh = fb
+	bucket_fish_view.scale = Vector3(0.7, 0.8, 1.9)
+	var ffmat := _mat()
+	ffmat.albedo_color = Color(0.98, 0.55, 0.15)
+	ffmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bucket_fish_view.material_override = ffmat
+	bucket_fish_view.position = Vector3(0, 0.14, 0)
+	bucket_fish_view.rotation_degrees = Vector3(-18, 25, 0)
+	bucket_fish_view.visible = false
+	bucket_fish_view.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(bucket_fish_view)
 
 func _build_clouds() -> void:
 	# Fluffy drifting clouds: clusters of flattened white puffs.
@@ -546,6 +606,7 @@ func _generate_heights() -> void:
 				var t := clampf((sd - 2.6) / 4.9, 0.0, 1.0)
 				h = minf(h, lerpf(UNDER_Y, h, t * t))
 			heights[iz * (GRID + 1) + ix] = h
+	original_heights = heights.duplicate()
 
 func height_at(x: float, z: float) -> float:
 	var fx := clampf((x / WORLD + 0.5) * GRID, 0.0, GRID - 0.001)
@@ -869,12 +930,14 @@ func _build_river() -> void:
 			b.set_meta("dam", true)
 			b.set_meta("wood", true)  # dam timbers can catch fire (v0.040)
 			b.set_meta("hardness", 2)
+			_register_rebuild(b, bp, Vector3(0.8, 0.82, 0.55), wood.darkened(row * 0.08))
 			dam_total += 1
 	for k in [-3.4, 3.4]:  # support posts on both banks
 		var post := _block(dam_pos + dam_side * k + Vector3(0, 0.9, 0),
 			Vector3(0.55, 3.4, 0.55), wood.darkened(0.25), 2.5)
 		post.set_meta("dam", true)
 		post.set_meta("wood", true)
+		_register_rebuild(post, post.position, Vector3(0.55, 3.4, 0.55), wood.darkened(0.25))
 		dam_total += 1
 	_sign("地下世界への竪穴\n鉱脈・マグマ・大帝国", Vector3(SHAFT_POS.x - 4.5, height_at(SHAFT_POS.x - 4.5, SHAFT_POS.y) + 1.6, SHAFT_POS.y), -PI / 2)
 	_sign("ダム\n壊すと決壊して濁流！", dam_pos - dam_side * 4.6 + Vector3(0, 2.2, 0),
@@ -984,11 +1047,18 @@ func _block(pos: Vector3, size: Vector3, color: Color, mass := 2.0) -> RigidBody
 	return body
 
 func _register_rebuild(body: RigidBody3D, pos: Vector3, size: Vector3, color: Color) -> void:
-	# remember a house part's exact place so a villager can put it back
-	# after it is smashed or burned through (v0.045)
+	# remember a part's exact place so a villager can put it back
+	# after it is smashed or burned through (v0.045 houses; v0.052
+	# dam timbers and gas-station pumps/cans too, with their roles)
+	var kind := "house"
+	if body.has_meta("dam"): kind = "dam"
+	elif body.has_meta("pump"): kind = "pump"
+	elif body.has_meta("jerrycan"): kind = "jerrycan"
 	body.set_meta("rebuild", {"pos": pos, "size": size, "color": color,
 		"hardness": int(body.get_meta("hardness", 2)),
-		"wood": body.has_meta("wood")})
+		"wood": body.has_meta("wood"), "kind": kind,
+		"rot_y": body.rotation.y,
+		"value": int(body.get_meta("value", 45))})
 
 func _house(cx: float, cz: float, wall: Color, roof: Color) -> void:
 	var gy := height_at(cx, cz)
@@ -1175,6 +1245,7 @@ func _build_gas_station() -> void:
 		pump.set_meta("hardness", 2)
 		pump.set_meta("value", 200)
 		pump.set_meta("pump", true)  # breaking it starts a fire (v0.040)
+		_register_rebuild(pump, pump.position, Vector3(0.75, 1.5, 0.55), white)
 		fuel_pumps.append(pump)
 		_static_box(Vector3(px, gy + 1.72, cz), Vector3(0.85, 0.24, 0.62), red)
 		_static_box(Vector3(px, gy + 1.15, cz + 0.3), Vector3(0.5, 0.42, 0.06),
@@ -1190,6 +1261,7 @@ func _build_gas_station() -> void:
 		can.set_meta("hardness", 2)
 		can.set_meta("value", 100)
 		can.set_meta("jerrycan", true)  # flammable: fire reaches it (v0.040)
+		_register_rebuild(can, can.position, Vector3(0.64, 0.95, 0.3), red)
 		for part in [[Vector3(0, 0.56, 0), Vector3(0.52, 0.14, 0.2), Color(0.55, 0.1, 0.09)],
 				[Vector3(0, 0.08, 0.17), Vector3(0.38, 0.38, 0.04), Color(0.95, 0.85, 0.3)]]:
 			var pm := MeshInstance3D.new()
@@ -1243,7 +1315,7 @@ func _refresh_pool(pool: Dictionary) -> void:
 		var frac := clampf(float(pool["volume"]) / _dam_lake_full(), 0.0, 1.0)
 		mi.position.y = -(1.0 - frac) * 0.9
 		# under 20% full the bed treasure stands dry and the fish are
-		# stranded flopping on it (v0.051); refilling hides them again
+		# stranded flopping on it (v0.052); refilling hides them again
 		var exposed := float(pool["volume"]) < _dam_lake_full() * 0.2
 		if exposed != dam_bed_exposed:
 			dam_bed_exposed = exposed
@@ -1320,7 +1392,7 @@ func _build_dam_lake() -> void:
 		"name": "ダム湖", "ribbon": true}
 	pools.append(dam_lake)
 	_refresh_pool(dam_lake)
-	# sunken treasure on the channel bed (v0.051): bed is water_y-0.95,
+	# sunken treasure on the channel bed (v0.052): bed is water_y-0.95,
 	# so the chest lid sits just under the full surface. Drain the lake
 	# with bucket/pump (or break the dam) and it stands dry and reachable;
 	# three fish are left flopping on the exposed bed.
@@ -1420,6 +1492,342 @@ func _pool_take(pool: Dictionary, litres: float) -> float:
 		(pool["mi"] as MeshInstance3D).visible = false
 	return taken
 
+func _original_height_at(x: float, z: float) -> float:
+	if original_heights.is_empty():
+		return height_at(x, z)
+	var fx := clampf((x / WORLD + 0.5) * GRID, 0.0, GRID - 0.001)
+	var fz := clampf((z / WORLD + 0.5) * GRID, 0.0, GRID - 0.001)
+	var ix := int(fx)
+	var iz := int(fz)
+	var tx := fx - ix
+	var tz := fz - iz
+	var a := original_heights[iz * (GRID + 1) + ix]
+	var b := original_heights[iz * (GRID + 1) + ix + 1]
+	var c := original_heights[(iz + 1) * (GRID + 1) + ix]
+	var d := original_heights[(iz + 1) * (GRID + 1) + ix + 1]
+	return lerpf(lerpf(a, b, tx), lerpf(c, d, tx), tz)
+
+func _channel_water_arrives(dest: Dictionary, source_center: Vector2,
+		source_radius: float) -> void:
+	# v0.059: water arriving through a dug channel is real water where
+	# it lands: it puts out fires at the outlet / new pool edge, and
+	# once the pool holds enough, a fish from the source water swims
+	# down the channel and lives in the new pool instead.
+	var dc: Vector2 = dest["center"]
+	var at := Vector3(dc.x, _pool_surface_y(dest), dc.y)
+	var doused := _douse_at(at, float(dest["radius"]) + 2.2)
+	if doused > 0:
+		channel_doused += doused
+		_show_notice("水路の水が火を消した！")
+	if float(dest["volume"]) < 80.0 or fish_migrate_cooldown > 0.0:
+		return
+	for f in fish:
+		var c: Vector3 = f["center"]
+		if Vector2(c.x, c.z).distance_to(source_center) <= source_radius + 0.6 \
+				and Vector2(c.x, c.z).distance_to(dc) > float(dest["radius"]):
+			f["center"] = Vector3(dc.x, _pool_surface_y(dest) - 0.08, dc.y)
+			f["radius"] = minf(0.75, float(dest["radius"]) * 0.7)
+			fish_migrated += 1
+			fish_migrate_cooldown = 4.0
+			_show_notice("魚が水路を泳いでため水へ移った！")
+			break
+
+func _update_channel_flow(delta: float) -> void:
+	# sand-play river making (v0.054): dig a channel through a pool's
+	# rim down below its surface and real litres flow out along it,
+	# pooling in the dug ground beyond. Volume is conserved exactly:
+	# what leaves the source arrives in the channel pool, and that
+	# pool can itself leak further downhill, so a dug river lengthens.
+	# Undug ground never leaks: both the sill and the outlet must be
+	# dug below the original terrain, so inland water still only
+	# exists where a real source feeds it.
+	channel_timer += delta
+	if channel_timer < 0.25:
+		return
+	var dt := channel_timer
+	channel_timer = 0.0
+	fish_migrate_cooldown = maxf(0.0, fish_migrate_cooldown - dt)
+	for pool in pools:
+		if pool.has("stream"):
+			(pool["stream"] as MeshInstance3D).visible = false
+	for pool in pools.duplicate():
+		if float(pool["volume"]) < 20.0:
+			continue
+		if float(pool["bottom_y"]) < -2.0:
+			continue  # underground lake: no terrain channel yet
+		var surface := _pool_surface_y(pool)
+		var center: Vector2 = pool["center"]
+		var radius := float(pool["radius"])
+		var best_out := Vector2.ZERO
+		var best_sill := 1e9
+		var best_out_h := 1e9
+		var anchor := center  # point inside the source, for the stream
+		var area := PI * radius * radius
+		var rate := 140.0  # litres/s through a dug channel
+		if pool.has("ribbon"):
+			# dam lake (v0.055): sample both banks along the held
+			# reach; dig through either bank below the lake surface
+			# and the lake itself drains into the channel, on top of
+			# the river's 60L/s inflow, so a dug outlet wins slowly
+			area = DAM_LAKE_LEN * 3.7
+			rate = 260.0
+			var frac := clampf(float(pool["volume"]) / _dam_lake_full(),
+				0.0, 1.0)
+			for k in 9:
+				var s_pos := lerpf(dam_lake_s0 + 1.0, dam_lake_s1 - 1.0,
+					float(k) / 8.0)
+				var rp := river_point_at(s_pos)
+				var rpos: Vector3 = rp["pos"]
+				var rdir: Vector2 = rp["dir"]
+				var local_surface := rpos.y \
+					- (1.0 - frac) * DAM_LAKE_DEPTH
+				for side_sign in [-1.0, 1.0]:
+					var side: Vector2 = Vector2(-rdir.y, rdir.x) * side_sign
+					var c2 := Vector2(rpos.x, rpos.z)
+					var sill_p: Vector2 = c2 + side * 3.2
+					var out_p: Vector2 = c2 + side * 4.6
+					var sill_h := height_at(sill_p.x, sill_p.y)
+					var out_h := height_at(out_p.x, out_p.y)
+					if sill_h >= local_surface - 0.06 \
+							or out_h >= local_surface - 0.08:
+						continue
+					if sill_h > _original_height_at(sill_p.x, sill_p.y) - 0.12:
+						continue  # bank not dug through here
+					if out_h > _original_height_at(out_p.x, out_p.y) - 0.15:
+						continue  # outlet not dug ground
+					if out_h < best_out_h:
+						best_out_h = out_h
+						best_sill = sill_h
+						best_out = out_p
+						surface = local_surface
+						anchor = c2 + side * 1.3
+		else:
+			for i in 24:
+				var ang := TAU * float(i) / 24.0
+				var dir := Vector2(cos(ang), sin(ang))
+				var sill_p := center + dir * (radius + 0.45)
+				var out_p := center + dir * (radius + 1.5)
+				var sill_h := height_at(sill_p.x, sill_p.y)
+				var out_h := height_at(out_p.x, out_p.y)
+				if sill_h >= surface - 0.06 or out_h >= surface - 0.08:
+					continue
+				if sill_h > _original_height_at(sill_p.x, sill_p.y) - 0.12:
+					continue  # rim not dug through here
+				if out_h > _original_height_at(out_p.x, out_p.y) - 0.15:
+					continue  # outlet not dug ground
+				if out_h < best_out_h:
+					best_out_h = out_h
+					best_sill = sill_h
+					best_out = out_p
+					anchor = center + dir * (radius - 0.2)
+		if best_out_h > 1e8:
+			continue
+		var dest := _pool_at(best_out, 0.0, surface, true)
+		if dest == pool:
+			continue
+		if dest.is_empty():
+			if pools.size() >= 48:
+				continue
+			dest = _make_pool(best_out, 0.9, best_out_h + 0.02, 0.0,
+				"水路のため水")
+		elif float(dest["volume"]) > 0.5 \
+				and _pool_surface_y(dest) >= surface - 0.02:
+			continue  # levels equalised: flow stops until dug deeper
+		var litres := minf(rate * dt, float(pool["volume"]))
+		litres = minf(litres, maxf(0.0, surface - best_sill) * area * 1000.0)
+		if litres < 0.5:
+			continue
+		var taken := _pool_take(pool, litres)
+		_pool_add(dest, taken)
+		# visible stream surface along the dug sill while it flows,
+		# otherwise the channel water hides under the terrain mesh
+		if not pool.has("stream"):
+			var smi := MeshInstance3D.new()
+			var sbox := BoxMesh.new()
+			sbox.size = Vector3(0.6, 0.07, 1.0)
+			smi.mesh = sbox
+			var smat := _mat()
+			smat.albedo_color = Color(0.25, 0.65, 0.95, 0.9)
+			smat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			smat.emission_enabled = true
+			smat.emission = Color(0.1, 0.35, 0.6)
+			smi.material_override = smat
+			smi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(smi)
+			pool["stream"] = smi
+		var stream: MeshInstance3D = pool["stream"]
+		var from_p := anchor
+		var mid_p := (from_p + best_out) * 0.5
+		stream.position = Vector3(mid_p.x, minf(surface, best_sill + 0.18), mid_p.y)
+		stream.rotation.y = atan2(best_out.x - from_p.x, best_out.y - from_p.y)
+		stream.scale = Vector3(1.0, 1.0, from_p.distance_to(best_out) + 0.6)
+		stream.visible = true
+		channel_flow_total += taken
+		if not channel_notice_shown:
+			channel_notice_shown = true
+			_show_notice("ダム湖の水が溝に流れ出した！掘り進めると川になる"
+				if pool.has("ribbon")
+				else "溝に水が流れ出した！掘り進めると川になる")
+		_channel_water_arrives(dest, center, radius)
+
+	# river diversion (v0.056): dig through the bank of the flowing
+	# river itself (outside the dam-lake reach, which drains as a
+	# bounded body above) and part of the current runs out along the
+	# dug channel into the ground beyond. The river is unbounded like
+	# bucket-scooping from it, so its level does not drop; the dug
+	# pool fills with real litres until its surface reaches the
+	# river's, then the flow stops until dug deeper or onward.
+	if river_stream:
+		river_stream.visible = false
+	var total_len := river_length()
+	var r_best_out := Vector2.ZERO
+	var r_best_sill := 1e9
+	var r_best_out_h := 1e9
+	var r_surface := 0.0
+	var r_anchor := Vector2.ZERO
+	var s_pos := 4.0
+	while s_pos < total_len - 4.0:
+		if s_pos > dam_lake_s0 - 2.0 and s_pos < dam_lake_s1 + 2.0:
+			s_pos += 1.0
+			continue  # dam-lake reach handled as a bounded pool
+		var rp2 := river_point_at(s_pos)
+		var rpos2: Vector3 = rp2["pos"]
+		var rdir2: Vector2 = rp2["dir"]
+		for side_sign in [-1.0, 1.0]:
+			var side2: Vector2 = Vector2(-rdir2.y, rdir2.x) * side_sign
+			var c3 := Vector2(rpos2.x, rpos2.z)
+			var sill_p2: Vector2 = c3 + side2 * 3.2
+			var out_p2: Vector2 = c3 + side2 * 4.6
+			var sill_h2 := height_at(sill_p2.x, sill_p2.y)
+			var out_h2 := height_at(out_p2.x, out_p2.y)
+			if sill_h2 >= rpos2.y - 0.06 or out_h2 >= rpos2.y - 0.08:
+				continue
+			if sill_h2 > _original_height_at(sill_p2.x, sill_p2.y) - 0.12:
+				continue  # bank not dug through here
+			if out_h2 > _original_height_at(out_p2.x, out_p2.y) - 0.15:
+				continue  # outlet not dug ground
+			if out_h2 < r_best_out_h:
+				r_best_out_h = out_h2
+				r_best_sill = sill_h2
+				r_best_out = out_p2
+				r_surface = rpos2.y
+				r_anchor = c3 + side2 * 1.3
+		s_pos += 1.0
+	if r_best_out_h < 1e8:
+		var r_dest := _pool_at(r_best_out, 0.0, r_surface, true)
+		if not r_dest.is_empty() and r_dest.has("ribbon"):
+			r_dest = {}
+		if r_dest.is_empty() and pools.size() < 48:
+			r_dest = _make_pool(r_best_out, 0.9, r_best_out_h + 0.02, 0.0,
+				"水路のため水")
+		if not r_dest.is_empty() and not (float(r_dest["volume"]) > 0.5
+				and _pool_surface_y(r_dest) >= r_surface - 0.02):
+			var r_litres := 180.0 * dt
+			_pool_add(r_dest, r_litres)
+			river_divert_total += r_litres
+			channel_flow_total += r_litres
+			if not river_stream:
+				river_stream = MeshInstance3D.new()
+				var rbox := BoxMesh.new()
+				rbox.size = Vector3(0.6, 0.07, 1.0)
+				river_stream.mesh = rbox
+				var rmat := _mat()
+				rmat.albedo_color = Color(0.25, 0.65, 0.95, 0.9)
+				rmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+				rmat.emission_enabled = true
+				rmat.emission = Color(0.1, 0.35, 0.6)
+				river_stream.material_override = rmat
+				river_stream.cast_shadow = \
+					GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				add_child(river_stream)
+			var r_mid := (r_anchor + r_best_out) * 0.5
+			river_stream.position = Vector3(r_mid.x,
+				minf(r_surface, r_best_sill + 0.18), r_mid.y)
+			river_stream.rotation.y = atan2(r_best_out.x - r_anchor.x,
+				r_best_out.y - r_anchor.y)
+			river_stream.scale = Vector3(1.0, 1.0,
+				r_anchor.distance_to(r_best_out) + 0.6)
+			river_stream.visible = true
+			if not river_notice_shown:
+				river_notice_shown = true
+				channel_notice_shown = true  # onward leaks: same river
+				_show_notice("川の水を溝へ引いた！掘り進めると用水路になる")
+			_channel_water_arrives(r_dest, r_anchor, 5.0)
+
+
+func _dev_carve_channel() -> void:
+	# dev helper for the channel selftest/shot: cut a real channel
+	# east out of the village pond, below its surface
+	var surface := _pool_surface_y(pools[0])
+	for step in 7:
+		var px := POND_POS.x + 1.3 + float(step) * 0.7
+		for dz in [-0.5, 0.0, 0.5]:
+			var pz: float = POND_POS.y + dz
+			var ix := clampi(int(round((px / WORLD + 0.5) * GRID)), 0, GRID)
+			var iz := clampi(int(round((pz / WORLD + 0.5) * GRID)), 0, GRID)
+			var idx := iz * (GRID + 1) + ix
+			heights[idx] = minf(heights[idx], surface - 0.5 - float(step) * 0.03)
+	_build_terrain()
+
+func _dev_carve_dam_channel() -> Dictionary:
+	# dev helper for the dam-lake channel selftest/shot: cut through
+	# the lower bank of the dam lake, below its surface, downhill
+	var rp := river_point_at(dam_lake_s1 - 3.0)
+	var rpos: Vector3 = rp["pos"]
+	var rdir: Vector2 = rp["dir"]
+	var c2 := Vector2(rpos.x, rpos.z)
+	var best_side := Vector2(-rdir.y, rdir.x)
+	var best_h := 1e9
+	for side_sign in [-1.0, 1.0]:
+		var side: Vector2 = Vector2(-rdir.y, rdir.x) * side_sign
+		var probe: Vector2 = c2 + side * 4.5
+		var h := _original_height_at(probe.x, probe.y)
+		if h < best_h:
+			best_h = h
+			best_side = side
+	for step in 9:
+		var lat := 1.6 + float(step) * 0.55
+		for along in [-0.6, 0.0, 0.6]:
+			var p: Vector2 = c2 + best_side * lat + rdir * along
+			var ix := clampi(int(round((p.x / WORLD + 0.5) * GRID)), 0, GRID)
+			var iz := clampi(int(round((p.y / WORLD + 0.5) * GRID)), 0, GRID)
+			var idx := iz * (GRID + 1) + ix
+			heights[idx] = minf(heights[idx],
+				rpos.y - 0.55 - float(step) * 0.04)
+	_build_terrain()
+	return {"center": c2, "side": best_side, "dir": rdir,
+		"out": c2 + best_side * 4.6, "surface": rpos.y}
+
+func _dev_carve_river_channel() -> Dictionary:
+	# dev helper for the river-diversion selftest/shot: cut through
+	# the lower bank downstream of the dam, below the river surface
+	var rp := river_point_at(dam_lake_s1 + 16.0)
+	var rpos: Vector3 = rp["pos"]
+	var rdir: Vector2 = rp["dir"]
+	var c2 := Vector2(rpos.x, rpos.z)
+	var best_side := Vector2(-rdir.y, rdir.x)
+	var best_h := 1e9
+	for side_sign in [-1.0, 1.0]:
+		var side: Vector2 = Vector2(-rdir.y, rdir.x) * side_sign
+		var probe: Vector2 = c2 + side * 4.5
+		var h := _original_height_at(probe.x, probe.y)
+		if h < best_h:
+			best_h = h
+			best_side = side
+	for step in 9:
+		var lat := 1.6 + float(step) * 0.55
+		for along in [-1.4, -0.7, 0.0, 0.7, 1.4]:
+			var p: Vector2 = c2 + best_side * lat + rdir * along
+			var ix := clampi(int(round((p.x / WORLD + 0.5) * GRID)), 0, GRID)
+			var iz := clampi(int(round((p.y / WORLD + 0.5) * GRID)), 0, GRID)
+			var idx := iz * (GRID + 1) + ix
+			heights[idx] = minf(heights[idx],
+				rpos.y - 0.55 - float(step) * 0.04)
+	_build_terrain()
+	return {"center": c2, "side": best_side, "dir": rdir,
+		"out": c2 + best_side * 4.6, "surface": rpos.y}
+
+
 func _is_unbounded_water(p: Vector3) -> bool:
 	# sea or flowing river: scooping/pouring there moves no waterline
 	if p.y < SEA_Y + 0.6 and height_at(p.x, p.z) < SEA_Y - 0.05 \
@@ -1427,6 +1835,19 @@ func _is_unbounded_water(p: Vector3) -> bool:
 		return true
 	var ri := river_info(Vector2(p.x, p.z))
 	return ri["dist"] < 2.0 and p.y < float(ri["water_y"]) + 0.6
+
+func _release_bucket_fish(at: Vector3, surface_y: float) -> void:
+	# the rescued fish goes back to swimming for real (v0.053): same
+	# circular-swim mob as the sea fish, centred where it was poured
+	var node := _fish(Color(0.98, 0.55, 0.15))
+	node.position = Vector3(at.x + 0.75, surface_y - 0.08, at.z)
+	add_child(node)
+	fish.append({"node": node,
+		"center": Vector3(at.x, surface_y - 0.08, at.z),
+		"radius": 0.75, "phase": rng.randf_range(0, TAU),
+		"speed": 0.9})
+	bucket_fish = false
+	fish_rescued += 1
 
 func _use_bucket() -> void:
 	if riding_dozer:
@@ -1442,6 +1863,23 @@ func _use_bucket() -> void:
 
 func _use_bucket_at(target: Vector3) -> void:
 	swing_t = 0.0
+	# stranded fish on the drained dam-lake bed (v0.053): a full bucket
+	# scoops one up alive; an empty bucket gets told to fetch water
+	if dam_bed_exposed and not bucket_fish:
+		for i in dam_bed_fish.size():
+			var froot: Node3D = dam_bed_fish[i]["root"]
+			if froot.visible and target.distance_to(froot.position) < 2.6:
+				if bucket_litres < BUCKET_MAX - 0.01:
+					_show_notice("魚を救うには水入りのバケツが要る（先に水を汲んで）")
+				else:
+					froot.visible = false
+					dam_bed_fish.remove_at(i)
+					bucket_fish = true
+					_show_notice("取り残された魚をバケツに入れた！池・川へ注いで戻そう（残り%d匹）" % dam_bed_fish.size())
+				if bucket_fish_view:
+					bucket_fish_view.visible = bucket_fish
+				_update_hud()
+				return
 	if bucket_litres < BUCKET_MAX - 0.01:
 		# scoop: bounded pool first (its level really drops), then sea/river
 		var pool := _pool_at(Vector2(target.x, target.z), 0.7, target.y)
@@ -1462,6 +1900,10 @@ func _use_bucket_at(target: Vector3) -> void:
 		# dry ground / into a dug hole it stays there as a new pool
 		var litres := bucket_litres
 		var pool := _pool_at(Vector2(target.x, target.z), 0.9, target.y, true)
+		if bucket_fish and _fire_near(target, 3.5):
+			_show_notice("バケツに魚がいる！火ではなく池・川へ注いで戻そう")
+			_update_hud()
+			return
 		if _douse_at(target, 3.5) > 0:
 			# a bucket of water on the flames beats filling a pool
 			bucket_litres = 0.0
@@ -1469,11 +1911,19 @@ func _use_bucket_at(target: Vector3) -> void:
 		elif not pool.is_empty():
 			_pool_add(pool, litres)
 			bucket_litres = 0.0
-			_show_notice("%sに%dL注いだ（約%dL・水位%.2fm）" % [
-				pool["name"], int(litres), int(pool["volume"]), _pool_depth(pool)])
+			if bucket_fish:
+				_release_bucket_fish(target, _pool_surface_y(pool))
+				_show_notice("魚を%sに戻した！泳ぎ出した（救出%d匹）" % [pool["name"], fish_rescued])
+			else:
+				_show_notice("%sに%dL注いだ（約%dL・水位%.2fm）" % [
+					pool["name"], int(litres), int(pool["volume"]), _pool_depth(pool)])
 		elif _is_unbounded_water(target):
 			bucket_litres = 0.0
-			_show_notice("海・川へ%dL戻した" % int(litres))
+			if bucket_fish:
+				_release_bucket_fish(target, target.y + 0.3)
+				_show_notice("魚を海・川に戻した！泳ぎ出した（救出%d匹）" % fish_rescued)
+			else:
+				_show_notice("海・川へ%dL戻した" % int(litres))
 		else:
 			var bottom := height_at(target.x, target.z) + 0.02
 			if target.y < bottom:
@@ -1482,10 +1932,16 @@ func _use_bucket_at(target: Vector3) -> void:
 				bottom, 0.0, "ため水")
 			_pool_add(made, litres)
 			bucket_litres = 0.0
-			_show_notice("穴に%dL注いだ。水がたまった（水位%.2fm）" % [
-				int(litres), _pool_depth(made)])
+			if bucket_fish:
+				_release_bucket_fish(target, _pool_surface_y(made))
+				_show_notice("ため水に魚を放した！泳ぎ出した（救出%d匹）" % fish_rescued)
+			else:
+				_show_notice("穴に%dL注いだ。水がたまった（水位%.2fm）" % [
+					int(litres), _pool_depth(made)])
 	if bucket_water_view:
 		bucket_water_view.visible = bucket_litres > 0.5
+	if bucket_fish_view:
+		bucket_fish_view.visible = bucket_fish
 	_update_hud()
 
 # ---------- portable pump (v0.047): the bucket's big brother ----------
@@ -1507,6 +1963,314 @@ func _build_pump_sale() -> void:
 		Color(0.12, 0.35, 0.75))
 	_sign("ポンプ ¥8,000\nP：買う／吸水口→放水口", Vector3(px,
 		gy + 1.55, pz - 0.6), 0.0, 0.42)
+
+# ---------- rubble bag & buy-back yard (v0.057) ----------
+func _build_rubble_shop() -> void:
+	# open steel container by spawn: bring a full bag here and press V
+	# to sell; press V with an empty bag to buy the next, bigger bag
+	var cx := RUBBLE_SHOP_POS.x
+	var cz := RUBBLE_SHOP_POS.y
+	var gy := height_at(cx, cz)
+	var teal := Color(0.12, 0.45, 0.42)
+	_static_box(Vector3(cx, gy + 0.06, cz), Vector3(3.6, 0.12, 2.2),
+		Color(0.55, 0.54, 0.5))
+	_static_box(Vector3(cx, gy + 0.75, cz - 0.95), Vector3(3.4, 1.5, 0.12), teal)
+	for side in [-1.0, 1.0]:
+		_static_box(Vector3(cx + side * 1.64, gy + 0.75, cz),
+			Vector3(0.12, 1.5, 2.0), teal)
+	_static_box(Vector3(cx, gy + 0.32, cz + 0.95), Vector3(3.4, 0.64, 0.12),
+		teal.darkened(0.15))
+	# a heap of bought rubble already in the container
+	var heap := BoxMesh.new()
+	heap.size = Vector3.ONE
+	for i in 16:
+		var chunk := _part(self, heap, Vector3(cx + rng.randf_range(-1.25, 1.25),
+			gy + 0.42 + rng.randf_range(0.0, 0.5),
+			cz + rng.randf_range(-0.55, 0.55)),
+			Color(0.52, 0.46, 0.4).darkened(rng.randf_range(0.0, 0.35)),
+			Vector3(rng.randf_range(0.35, 0.8), rng.randf_range(0.25, 0.55),
+				rng.randf_range(0.35, 0.8)))
+		chunk.rotation = Vector3(rng.randf_range(-0.5, 0.5),
+			rng.randf_range(0, TAU), rng.randf_range(-0.5, 0.5))
+	# next bags for sale, lined up beside the container
+	var sack_colors := [Color(0.55, 0.75, 0.95), Color(0.45, 0.75, 0.45),
+		Color(0.85, 0.35, 0.3), Color(0.9, 0.9, 0.86),
+		Color(0.95, 0.55, 0.15), Color(0.65, 0.4, 0.9)]
+	var sack_mesh := SphereMesh.new()
+	sack_mesh.radius = 0.5
+	sack_mesh.height = 1.0
+	sack_mesh.radial_segments = 10
+	sack_mesh.rings = 6
+	for i in sack_colors.size():
+		var sx := cx - 2.25
+		var sz := cz - 0.9 + float(i) * 0.62
+		_part(self, sack_mesh, Vector3(sx, height_at(sx, sz) + 0.3, sz),
+			sack_colors[i], Vector3(0.55, 0.62 + float(i) * 0.16, 0.55))
+	for side in [-1.0, 1.0]:
+		_static_box(Vector3(cx + side * 2.0, gy + 1.55, cz + 0.95),
+			Vector3(0.12, 1.3, 0.12), Color(0.4, 0.3, 0.2))
+	_static_box(Vector3(cx, gy + 2.05, cz + 0.95),
+		Vector3(4.4, 1.35, 0.12), Color(0.35, 0.25, 0.16))
+	market_sign_labels = _sign(_market_sign_text(),
+		Vector3(cx, gy + 2.05, cz + 1.02), 0.0, 0.4)
+
+func _build_bag_view() -> void:
+	# the bag hangs at lower-left beside the bucket; the brown fill
+	# inside grows as rubble is sucked in, so fullness reads at a glance
+	var root := Node3D.new()
+	bag_root = root
+	root.position = Vector3(-0.2, -0.6, -1.0)
+	root.rotation_degrees = Vector3(10, 14, 8)
+	root.scale = Vector3.ONE * 0.55
+	camera.add_child(root)
+	bag_body_mat = _mat()
+	bag_body_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	bag_body_mat.emission_enabled = true
+	bag_body_mat.emission_energy_multiplier = 0.12
+	var body := MeshInstance3D.new()
+	var bs := SphereMesh.new()
+	bs.radius = 0.19
+	bs.height = 0.38
+	bs.radial_segments = 14
+	bs.rings = 9
+	body.mesh = bs
+	body.material_override = bag_body_mat
+	body.scale = Vector3(1.0, 1.18, 0.82)
+	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(body)
+	var knot := MeshInstance3D.new()
+	var kc := CylinderMesh.new()
+	kc.top_radius = 0.035
+	kc.bottom_radius = 0.07
+	kc.height = 0.14
+	kc.radial_segments = 8
+	knot.mesh = kc
+	knot.material_override = bag_body_mat
+	knot.position.y = 0.27
+	knot.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(knot)
+	bag_fill_view = MeshInstance3D.new()
+	var fs := SphereMesh.new()
+	fs.radius = 0.16
+	fs.height = 0.32
+	fs.radial_segments = 12
+	fs.rings = 8
+	bag_fill_view.mesh = fs
+	var fmat := _mat()
+	fmat.albedo_color = Color(0.45, 0.36, 0.27)
+	fmat.roughness = 1.0
+	bag_fill_view.material_override = fmat
+	bag_fill_view.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(bag_fill_view)
+	_refresh_bag_view()
+
+func _refresh_bag_view() -> void:
+	if bag_body_mat:
+		var colors := [Color(0.96, 0.97, 0.98, 0.5), Color(0.55, 0.75, 0.95, 0.8),
+			Color(0.45, 0.75, 0.45, 0.95), Color(0.85, 0.35, 0.3, 0.95),
+			Color(0.9, 0.9, 0.86, 0.95), Color(0.95, 0.55, 0.15, 0.95),
+			Color(0.65, 0.4, 0.9, 0.95)]
+		bag_body_mat.albedo_color = colors[bag_level]
+		bag_body_mat.emission = colors[bag_level]
+	if bag_fill_view:
+		var cap: float = BAGS[bag_level]["cap"]
+		var ratio := clampf(bag_kg / cap, 0.0, 1.0)
+		bag_fill_view.visible = ratio > 0.01
+		var s := 0.3 + 0.68 * ratio
+		bag_fill_view.scale = Vector3(s, s * (0.45 + 0.65 * ratio), s * 0.78)
+		bag_fill_view.position.y = -0.13 + 0.1 * ratio
+		if bag_root:
+			# a heavy bag sags and tilts in your hand (v0.060)
+			bag_root.position.y = -0.6 - 0.13 * ratio
+			bag_root.rotation_degrees = Vector3(10, 14, 8 + 16.0 * ratio)
+
+func _bag_mouth() -> Vector3:
+	var right := Vector3(cos(yaw), 0, -sin(yaw))
+	return player.position + right * 0.5 + Vector3(0, 0.85, 0)
+
+func _update_rubble_bag(delta: float) -> void:
+	# pieces near the bag are pulled in and swallowed; a full bag
+	# pulls nothing, so the rest stays piled where it fell
+	if riding_dozer or player == null:
+		return
+	var bag: Dictionary = BAGS[bag_level]
+	var cap: float = bag["cap"]
+	if bag_kg >= cap - 0.01:
+		return
+	var mouth := _bag_mouth()
+	var reach: float = bag["range"]
+	var speed: float = bag["speed"]
+	var now := Time.get_ticks_msec()
+	for piece in fragments.duplicate():
+		if not is_instance_valid(piece) or not piece.has_meta("rubble_kg"):
+			continue
+		# let fresh fracture fly and land before the bag grabs it
+		if now - int(piece.get_meta("rubble_born_msec", 0)) < 450:
+			continue
+		var to_mouth: Vector3 = mouth - piece.global_position
+		var dist := to_mouth.length()
+		if dist > reach:
+			continue
+		var kg: float = piece.get_meta("rubble_kg")
+		if bag_kg + kg > cap + 0.01:
+			continue  # does not fit; leave it on the pile
+		if dist < 0.75:
+			bag_kg += kg
+			var yen := int(piece.get_meta("rubble_yen", 1))
+			bag_value += yen
+			var mat_name: String = piece.get_meta("rubble_material", "石")
+			var entry: Dictionary = bag_contents.get(mat_name,
+				{"kg": 0.0, "yen": 0})
+			entry["kg"] = float(entry["kg"]) + kg
+			entry["yen"] = int(entry["yen"]) + yen
+			bag_contents[mat_name] = entry
+			rubble_collected += 1
+			fragments.erase(piece)
+			piece.queue_free()
+			_refresh_bag_view()
+			if bag_kg >= cap - 0.01:
+				_show_notice("袋がいっぱい！（%.0fkg・今売れば¥%d）村の瓦礫買取所でVを押して売ろう"
+					% [bag_kg, _bag_payout()])
+			_update_hud()
+		else:
+			piece.freeze = false
+			piece.sleeping = false
+			var dir := to_mouth.normalized()
+			dir.y += 0.45  # lift pieces off the ground into the mouth
+			var pull := dir.normalized() * speed \
+				* (1.25 - 0.65 * dist / reach)
+			piece.linear_velocity = piece.linear_velocity.lerp(
+				pull, clampf(delta * 3.5, 0.0, 1.0))
+			piece.angular_velocity *= 0.9
+
+func _market_mult(mat_name: String) -> float:
+	# each material drifts on its own phase: 0.75x .. 1.25x base price
+	var idx := RUBBLE_MATERIALS.find(mat_name)
+	return 1.0 + 0.25 * sin(market_phase + float(maxi(idx, 0)) * 1.7)
+
+func _market_best() -> Dictionary:
+	# v0.061: which material is dearest now, and which peaks next
+	var best_name := ""
+	var best_mult := 0.0
+	var next_name := ""
+	var next_secs := 1e9
+	for i in RUBBLE_MATERIALS.size():
+		var mat_name: String = RUBBLE_MATERIALS[i]
+		var mult := _market_mult(mat_name)
+		if mult > best_mult:
+			best_mult = mult
+			best_name = mat_name
+		var to_peak := fposmod(PI / 2.0 - (market_phase + float(i) * 1.7), TAU)
+		var secs := to_peak / (TAU / 240.0)
+		if secs > 3.0 and secs < next_secs:
+			next_secs = secs
+			next_name = mat_name
+	return {"best": best_name, "mult": best_mult,
+		"next": next_name, "next_secs": next_secs}
+
+func _market_sign_text() -> String:
+	var info := _market_best()
+	var parts: Array = []
+	for mat_name in RUBBLE_MATERIALS:
+		var mult := _market_mult(mat_name)
+		var arrow := "↑" if mult > 1.05 else ("↓" if mult < 0.95 else "→")
+		parts.append("%s%.2f倍%s" % [mat_name, mult, arrow])
+	var tail := ""
+	if float(info["mult"]) >= 1.15:
+		tail = "高値：%s！狙って掘って売ろう" % info["best"]
+	else:
+		var secs := int(info["next_secs"])
+		tail = "次の高値：%s（約%d分%02d秒後）" % [info["next"], secs / 60, secs % 60]
+	return "瓦礫買取所 V：売る／空なら袋を買う\n今日の相場 %s %s\n%s %s\n%s" % [
+		parts[0], parts[1], parts[2], parts[3], tail]
+
+func _update_market_sign(delta: float) -> void:
+	market_sign_timer -= delta
+	if market_sign_timer > 0.0:
+		return
+	market_sign_timer = 1.0
+	var text := _market_sign_text()
+	for label in market_sign_labels:
+		if is_instance_valid(label):
+			label.text = text
+	var info := _market_best()
+	if float(info["mult"]) >= 1.18:
+		if market_rumor_material != String(info["best"]):
+			market_rumor_material = String(info["best"])
+			_show_notice("村の噂：%sが高値（%.2f倍）！掘り時・売り時" % [
+				info["best"], info["mult"]])
+	elif float(info["mult"]) < 1.10:
+		market_rumor_material = ""
+
+func _bag_payout() -> int:
+	if bag_contents.is_empty():
+		return bag_value
+	var total := 0
+	for mat_name in bag_contents:
+		total += int(round(float(bag_contents[mat_name]["yen"])
+			* _market_mult(mat_name)))
+	return total
+
+func _bag_breakdown_text() -> String:
+	# "土12↑ 木3→" (kg, arrow is market) - arrow is today's market for that material
+	var parts: Array = []
+	for mat_name in RUBBLE_MATERIALS:
+		if bag_contents.has(mat_name):
+			var mult := _market_mult(mat_name)
+			var arrow := "↑" if mult > 1.05 else ("↓" if mult < 0.95 else "→")
+			parts.append("%s%.0f%s" % [mat_name,
+				float(bag_contents[mat_name]["kg"]), arrow])
+	return " ".join(parts)
+
+func _bag_load_factor() -> float:
+	# v0.060: rubble has real weight. A full found plastic bag slows
+	# walking by 35%; bigger bags carry the same fill ratio lighter
+	# (wheels / suction), so upgrading also buys back your speed.
+	var bag: Dictionary = BAGS[bag_level]
+	var ratio := clampf(bag_kg / float(bag["cap"]), 0.0, 1.0)
+	return 1.0 - float(bag["load"]) * ratio
+
+func _clear_bag() -> void:
+	bag_kg = 0.0
+	bag_value = 0
+	bag_contents.clear()
+
+func _use_bag() -> void:
+	if riding_dozer or player == null:
+		return
+	var near := Vector2(player.position.x, player.position.z) \
+		.distance_to(RUBBLE_SHOP_POS) < 4.5
+	var bag: Dictionary = BAGS[bag_level]
+	if not near:
+		_show_notice("%s %.0f/%.0fkg（今売れば¥%d %s）。壊した破片は近づくと吸い込まれる。売るのは村の瓦礫買取所でV"
+			% [bag["name"], bag_kg, bag["cap"], _bag_payout(),
+			_bag_breakdown_text()])
+		return
+	if bag_kg > 0.05:
+		var payout := _bag_payout()
+		var breakdown := _bag_breakdown_text()
+		money += payout
+		rubble_sold_yen += payout
+		_show_notice("瓦礫%.0fkg（%s）を売って¥%d！袋は空になった"
+			% [bag_kg, breakdown, payout])
+		_clear_bag()
+		_refresh_bag_view()
+	elif bag_level + 1 < BAGS.size():
+		var next_bag: Dictionary = BAGS[bag_level + 1]
+		if money < int(next_bag["cost"]):
+			_show_notice("次の袋「%s」は¥%d（容量%.0fkg・吸引%.1fm）。あと¥%d、瓦礫を売って稼ごう"
+				% [next_bag["name"], next_bag["cost"], next_bag["cap"],
+				next_bag["range"], int(next_bag["cost"]) - money])
+		else:
+			money -= int(next_bag["cost"])
+			bag_level += 1
+			_refresh_bag_view()
+			_show_notice("「%s」を買った！容量%.0fkg・吸引範囲%.1fm"
+				% [next_bag["name"], next_bag["cap"], next_bag["range"]])
+	else:
+		_show_notice("袋は最高級「%s」。瓦礫を詰めて売ろう" % bag["name"])
+	_update_hud()
+
 
 func _aim_target() -> Vector3:
 	var from := camera.global_position
@@ -1713,6 +2477,16 @@ func _spawn_steam(pos: Vector3) -> void:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(mi)
 		steam_puffs.append({"mi": mi, "t": rng.randf_range(0.0, 0.3)})
+
+func _fire_near(pos: Vector3, radius: float) -> bool:
+	for fire in fires:
+		if (fire["pos"] as Vector3).distance_to(pos) <= radius:
+			return true
+	for b in burning:
+		var body = b["body"]
+		if is_instance_valid(body) and body.global_position.distance_to(pos) <= radius:
+			return true
+	return false
 
 func _douse_at(pos: Vector3, radius: float) -> int:
 	# bucket/pump water on a fire (v0.049): flames die, burning wood
@@ -2366,7 +3140,7 @@ func _dozer_scrape(center: Vector3) -> void:
 		smesh.material_override = smat
 		soil.add_child(smesh)
 		add_child(soil)
-		_fracture_block(soil, center + Vector3(0, -0.4, 0))
+		_fracture_block(soil, center + Vector3(0, -0.4, 0), 2.0, 7.0, "土")
 		soil.queue_free()
 
 func _update_dozer(delta: float, throttle: float, steer: float) -> void:
@@ -2602,8 +3376,9 @@ func _static_box(pos: Vector3, size: Vector3, color: Color, emission := 0.0) -> 
 	add_child(body)
 	return body
 
-func _sign(text: String, pos: Vector3, rot_y: float, scale_f := 1.0) -> void:
+func _sign(text: String, pos: Vector3, rot_y: float, scale_f := 1.0) -> Array:
 	# two labels back to back so the text reads correctly from both sides
+	var labels: Array = []
 	for flip in [0.0, PI]:
 		var label := Label3D.new()
 		label.text = text
@@ -2619,6 +3394,8 @@ func _sign(text: String, pos: Vector3, rot_y: float, scale_f := 1.0) -> void:
 		if jp_font:
 			label.font = jp_font
 		add_child(label)
+		labels.append(label)
+	return labels
 
 # wall along z at fixed x, with an optional door gap (gz0..gz1, top at -12.5)
 func _wall_x(x: float, z0: float, z1: float, ceil_y: float, gz0 := 999.0, gz1 := 999.0) -> void:
@@ -3489,6 +4266,7 @@ func _build_player() -> void:
 	player.add_child(camera)
 	_build_tool_view()
 	_build_bucket_view()
+	_build_bag_view()
 	headlamp = SpotLight3D.new()  # bought mid-game with H (¥15,000)
 	headlamp.position = Vector3(0, 0.12, 0)
 	headlamp.light_color = Color(1.0, 0.95, 0.85)
@@ -3847,13 +4625,30 @@ func _update_villagers(delta: float) -> void:
 						var size: Vector3 = target["size"]
 						var color: Color = target["color"]
 						var nb := _block(tp2, size, color, 1.0)
+						nb.rotation.y = float(target.get("rot_y", 0.0))
 						nb.set_meta("hardness", int(target["hardness"]))
+						nb.set_meta("value", int(target.get("value", 45)))
 						if bool(target["wood"]):
 							nb.set_meta("wood", true)
+						# roles come back with the part (v0.052): a rebuilt
+						# dam timber counts toward the dam again, a rebuilt
+						# pump refuels (and can burn) again
+						var kind := str(target.get("kind", "house"))
+						if kind == "dam":
+							nb.set_meta("dam", true)
+							dam_broken = maxi(0, dam_broken - 1)
+							if dam_broken == 0:
+								_show_notice("村人がダムを建て直した。ダム湖がまたたまっていく")
+						elif kind == "pump":
+							nb.set_meta("pump", true)
+							fuel_pumps.append(nb)
+							_show_notice("村人が給油ポンプを建て直した。給油できる")
+						elif kind == "jerrycan":
+							nb.set_meta("jerrycan", true)
 						_register_rebuild(nb, tp2, size, color)
 						blocks_rebuilt += 1
 						if blocks_rebuilt == 1:
-							_show_notice("村人が壊れた家を建て直し始めた。壊し続けると追いつかない")
+							_show_notice("村人が壊れた家やダムを建て直し始めた。壊し続けると追いつかない")
 						v["target"] = {}
 						v["work_t"] = 0.0
 						scaffold.visible = false
@@ -3938,7 +4733,7 @@ func _build_hud() -> void:
 	help.offset_right = -16
 	help.offset_top = 172
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	help.text = "WASD移動 / マウス視点 / クリックで壊す / Eで装備アップグレード\nB:バケツ（池で汲むと池が減り、穴に注ぐとたまる） P:ポンプ¥8,000（池のそばで購入、吸水口→放水口で400L/秒移送、放水で消火もできる） R:松明を置く T:松明10本¥100 H:ヘッドランプ¥15,000（中盤） F:ブルドーザー¥30,000（村に駐車） Q:ブレード上げ下げ\n地下世界は南東の竪穴から。大洞窟北の岩壁は鉄シャベル、その奥の硬い岩壁はハンマー、玉座裏の岩盤はダイナマイトで掘れる。西の川・滝・ダム（壊すと決壊。ダム湖をポンプで抜くと決壊が弱まり、注ぎ足すと強くなる）。大洞窟の地下湖もバケツ／ポンプで干上がらせると底の宝が取れる。ダム湖を抜き切ると底の沈んだ宝箱と取り残された魚が出てくる。時々雷雨が来て火が消え川が増水し、稲妻が木や給油所に落ちる。雨上がりには虹。スマホ: 左ドラッグ移動・右ドラッグ視点・右タップで真ん中を壊す"
+	help.text = "WASD移動 / マウス視点 / クリックで壊す / Eで装備アップグレード\nB:バケツ（池で汲むと池が減り、穴に注ぐとたまる） P:ポンプ¥8,000（池のそばで購入、吸水口→放水口で400L/秒移送、放水で消火もできる） R:松明を置く T:松明10本¥100 H:ヘッドランプ¥15,000（中盤） F:ブルドーザー¥30,000（村に駐車） Q:ブレード上げ下げ\n地下世界は南東の竪穴から。大洞窟北の岩壁は鉄シャベル、その奥の硬い岩壁はハンマー、玉座裏の岩盤はダイナマイトで掘れる。西の川・滝・ダム（壊すと決壊。ダム湖をポンプで抜くと決壊が弱まり、注ぎ足すと強くなる。池・ダム湖・川の岸を水面より下まで掘り切ると水が溝へ流れ出して川・用水路になり、出口の火を消し魚も泳いで移る）。大洞窟の地下湖もバケツ／ポンプで干上がらせると底の宝が取れる。ダム湖を抜き切ると底の沈んだ宝箱と取り残された魚が出てくる（水入りバケツで魚を救って池・川へ戻せる）。時々雷雨が来て火が消え川が増水し、稲妻が木や給油所に落ちる。雨上がりには虹。V:瓦礫袋（壊した破片は近づくと袋に吸い込まれ、村の瓦礫買取所で売れる。最初は落ちてたビニール袋、空のときに買取所でVを押すと大きい袋が買える。買取相場は素材ごとに変動し、買取所の看板に今日の相場・高値・次の高値が出て、高値の素材は村の噂でも知らされる）。スマホ: 左ドラッグ移動・右ドラッグ視点・右タップで真ん中を壊す"
 	help.add_theme_font_size_override("font_size", 17)
 	help.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
 	help.add_theme_constant_override("shadow_offset_x", 1)
@@ -3967,7 +4762,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.051 起動中…"
+	debug_label.text = "DEBUG v0.061 起動中…"
 	layer.add_child(debug_label)
 	# crosshair: attacks hit the centre of the screen
 	var cross := Label.new()
@@ -4040,6 +4835,14 @@ func _build_hud() -> void:
 	pump_btn.pressed.connect(func() -> void: _use_pump())
 	if jp_font: pump_btn.add_theme_font_override("font", jp_font)
 	layer.add_child(pump_btn)
+	bag_btn = Button.new()
+	bag_btn.text = "袋・売る"
+	bag_btn.custom_minimum_size = Vector2(130, 64)
+	bag_btn.set_anchors_preset(Control.PRESET_CENTER_LEFT)
+	bag_btn.position = Vector2(12, 48)
+	bag_btn.pressed.connect(func() -> void: _use_bag())
+	if jp_font: bag_btn.add_theme_font_override("font", jp_font)
+	layer.add_child(bag_btn)
 
 func _update_hud() -> void:
 	var tool: Dictionary = TOOLS[tool_level]
@@ -4059,7 +4862,14 @@ func _update_hud() -> void:
 		can_btn.visible = carrying_can or (not riding_dozer and \
 			(Vector2(player.position.x, player.position.z).distance_to(PUMP_POS) < 7.0 \
 			or (dozer != null and player.position.distance_to(dozer.position) < 5.5)))
-	hud_label.text += "\nバケツ %d/%dL（Bで汲む／注ぐ）" % [int(bucket_litres), int(BUCKET_MAX)]
+	hud_label.text += "\nバケツ %d/%dL%s（Bで汲む／注ぐ）" % [int(bucket_litres), int(BUCKET_MAX), "・魚入り！" if bucket_fish else ""]
+	var bag_now: Dictionary = BAGS[bag_level]
+	var heavy := ""
+	if _bag_load_factor() < 0.92:
+		heavy = " 重い-%d%%" % int(round((1.0 - _bag_load_factor()) * 100.0))
+	hud_label.text += "\n袋 %s %.0f/%.0fkg ¥%d %s%s" % [
+		bag_now["name"], bag_kg, bag_now["cap"], _bag_payout(),
+		_bag_breakdown_text(), heavy]
 	if pump_owned:
 		var pstate := "P：吸水口をセット" if pump_state == 0 else (
 			"P：放水口をセット" if pump_state == 1 else
@@ -4080,6 +4890,9 @@ func _update_hud() -> void:
 		# help sits below however many HUD lines are showing (driving and
 		# notice lines used to overlap it)
 		help_label.offset_top = 24.0 + (hud_label.text.count("\n") + 1) * 40.0
+		# on phone widths the long help wraps down over the left-side
+		# bucket/pump buttons; indent it past them there (v0.052)
+		help_label.offset_left = 154.0 if DisplayServer.window_get_size().x < 620 else 16.0
 
 # ---------- destruction ----------
 func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3) -> void:
@@ -4115,7 +4928,11 @@ func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3) -> void:
 		if is_instance_valid(body) and body.sleeping:
 			body.queue_free())
 
-func _fracture_block(body: RigidBody3D, center: Vector3) -> void:
+func _fracture_block(body: RigidBody3D, center: Vector3,
+		yen_per_kg := 4.0, kg_per_m3 := 10.0, material := "") -> void:
+	if material == "":
+		material = "土" if yen_per_kg <= 2.0 else ("木" if yen_per_kg <= 3.0 \
+			else ("石" if yen_per_kg <= 4.0 else "金属・鉱石"))
 	# Real fracture: the block itself is cut into irregular pieces
 	# (random cut positions per axis). The pieces ARE the block -
 	# nothing is spawned from thin air. They fly, land, then vanish.
@@ -4174,7 +4991,17 @@ func _fracture_block(body: RigidBody3D, center: Vector3) -> void:
 				away.y = absf(away.y) * 0.6 + 0.35
 				piece.apply_central_impulse(away.normalized() * rng.randf_range(1.2, 3.2) * piece.mass + Vector3.UP * 1.4 * piece.mass)
 				piece.apply_torque_impulse(Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)) * 0.05 * piece.mass)
-				get_tree().create_timer(rng.randf_range(4.0, 7.0)).timeout.connect(func() -> void:
+				# the piece itself is the rubble: weight from its real
+				# volume, value from what it broke off (v0.057)
+				var kg := clampf(psize.x * psize.y * psize.z * kg_per_m3, 0.2, 80.0)
+				piece.set_meta("rubble_kg", kg)
+				piece.set_meta("rubble_yen", maxi(1, int(round(kg * yen_per_kg))))
+				piece.set_meta("rubble_material", material)
+				piece.set_meta("rubble_born_msec", Time.get_ticks_msec())
+				fragments.append(piece)
+				if fragments.size() > 420:
+					fragments = fragments.slice(fragments.size() - 420)
+				get_tree().create_timer(rng.randf_range(24.0, 36.0)).timeout.connect(func() -> void:
 					if is_instance_valid(piece):
 						piece.queue_free())
 
@@ -4249,7 +5076,7 @@ func _explode(center: Vector3, radius: float, power: int = 99) -> void:
 		smesh.material_override = smat
 		soil.add_child(smesh)
 		add_child(soil)
-		_fracture_block(soil, center + Vector3(0, -0.4, 0))
+		_fracture_block(soil, center + Vector3(0, -0.4, 0), 2.0, 7.0, "土")
 		soil.queue_free()
 	_explode_blocks(center, radius, power)
 
@@ -4286,7 +5113,18 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
 				var spec: Dictionary = (body.get_meta("rebuild") as Dictionary).duplicate()
 				spec["wait"] = 14.0
 				rebuild_queue.append(spec)
-			_fracture_block(body, center)
+			# material prices: wood ¥3, stone ¥4, hard rock/metal ¥6-12
+			var rate: float = [3.0, 3.0, 4.0, 6.0, 8.0, 10.0, 12.0][
+				clampi(int(body.get_meta("hardness", 2)), 0, 6)]
+			if int(body.get_meta("value", 45)) >= 1000:
+				rate = 16.0
+			var hardness := int(body.get_meta("hardness", 2))
+			var mat_name := "石"
+			if rate >= 6.0:
+				mat_name = "金属・鉱石"
+			elif body.has_meta("wood") or hardness <= 2:
+				mat_name = "木"
+			_fracture_block(body, center, rate, 10.0, mat_name)
 			body.queue_free()
 	# unfreeze nearby blocks so unsupported parts collapse,
 	# but only if this hit actually broke something (no mere shifting)
@@ -4353,6 +5191,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		_use_pump()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_G:
 		_use_jerrycan()
+	if event is InputEventKey and event.pressed and event.keycode == KEY_V:
+		_use_bag()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_Q:
 		_toggle_blade()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_H:
@@ -4398,7 +5238,8 @@ func _upgrade() -> void:
 func _walk(delta: float, input_dir: Vector2) -> void:
 	var basis_yaw := Basis(Vector3.UP, yaw)
 	var wish := (basis_yaw * Vector3(input_dir.x, 0, input_dir.y))
-	var speed := 11.0 if Input.is_key_pressed(KEY_SHIFT) else 7.0
+	var speed := (11.0 if Input.is_key_pressed(KEY_SHIFT) else 7.0) \
+		* _bag_load_factor()
 	player.velocity.x = wish.x * speed
 	player.velocity.z = wish.z * speed
 	# river current: inside the channel the water carries you downstream
@@ -4423,7 +5264,7 @@ func _walk(delta: float, input_dir: Vector2) -> void:
 	if not player.is_on_floor():
 		player.velocity.y -= 24.0 * delta
 	elif Input.is_key_pressed(KEY_SPACE):
-		player.velocity.y = 8.5
+		player.velocity.y = 8.5 * (0.75 + 0.25 * _bag_load_factor())
 	player.rotation.y = yaw
 	camera.rotation.x = pitch
 	player.move_and_slide()
@@ -4452,8 +5293,9 @@ func _update_river_world(delta: float) -> void:
 			root.position.y = float(f["base_y"]) \
 				+ absf(sin(flop_time * 7.0 + ph)) * 0.14
 	# river inflow refills the dam lake toward full (v0.050); the
-	# pump at 400L/s outruns it, a bucket does not
-	if not dam_lake.is_empty() and surge_time <= 0.0:
+	# pump at 400L/s outruns it, a bucket does not. A breached dam
+	# holds nothing (v0.052): no refill until villagers rebuild it
+	if not dam_lake.is_empty() and surge_time <= 0.0 and dam_broken * 2 < dam_total:
 		var missing := _dam_lake_full() - float(dam_lake["volume"])
 		if missing > 0.0:
 			_pool_add(dam_lake, minf(DAM_LAKE_INFLOW * delta, missing))
@@ -4517,6 +5359,10 @@ func _physics_process(delta: float) -> void:
 	_update_weather(delta)
 	_update_pump(delta)
 	_update_river_world(delta)
+	_update_channel_flow(delta)
+	market_phase += delta * TAU / 240.0  # full price cycle ~4 min
+	_update_market_sign(delta)
+	_update_rubble_bag(delta)
 	_update_fires(delta)
 	_update_villagers(delta)
 	if riding_dozer:
@@ -4526,7 +5372,7 @@ func _physics_process(delta: float) -> void:
 	else:
 		_walk(delta, input_dir)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.051 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.061 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -5073,7 +5919,7 @@ func _run_selftest() -> void:
 	surge_time = 0.0
 	surge_wave.visible = false
 	_pool_add(dam_lake, _dam_lake_full() - float(dam_lake["volume"]))
-	# dam-lake bed treasure (v0.051): draining exposes chest + stranded
+	# dam-lake bed treasure (v0.052): draining exposes chest + stranded
 	# fish, refilling submerges them again
 	check.call("sunken chest waits on the dam lake bed",
 		is_instance_valid(dam_chest) and dam_bed_fish.size() == 3
@@ -5085,6 +5931,22 @@ func _run_selftest() -> void:
 	_update_river_world(0.2)
 	check.call("stranded fish flop on the exposed bed",
 		absf((dam_bed_fish[0]["root"] as Node3D).rotation.z) > 0.01)
+	# fish rescue (v0.053): empty bucket cannot, full bucket scoops a
+	# stranded fish alive, pouring into the pond releases it swimming
+	bucket_litres = 0.0
+	var fish_spot: Vector3 = (dam_bed_fish[0]["root"] as Node3D).position
+	_use_bucket_at(fish_spot)
+	check.call("empty bucket cannot rescue a fish",
+		not bucket_fish and dam_bed_fish.size() == 3)
+	bucket_litres = BUCKET_MAX
+	_use_bucket_at(fish_spot)
+	check.call("full bucket scoops the stranded fish",
+		bucket_fish and dam_bed_fish.size() == 2)
+	var swim_before := fish.size()
+	_use_bucket_at(Vector3(POND_POS.x, _pool_surface_y(pools[0]), POND_POS.y))
+	check.call("pouring into the pond releases the fish swimming",
+		not bucket_fish and bucket_litres == 0.0
+		and fish.size() == swim_before + 1 and fish_rescued == 1)
 	_pool_add(dam_lake, _dam_lake_full() - float(dam_lake["volume"]))
 	check.call("refilled dam lake hides the bed again",
 		not dam_bed_exposed
@@ -5110,6 +5972,256 @@ func _run_selftest() -> void:
 		_update_villagers(0.5)
 	check.call("villagers rebuilt house parts (%d)" % blocks_rebuilt,
 		blocks_rebuilt > rebuilt_before)
+	# villagers rebuild dam + gas station too (v0.052): break a dam
+	# timber and a fuel pump, builders restore both with their roles
+	rebuild_queue.clear()
+	for v in villagers:
+		v["target"] = {}
+	var dam_rp3 := river_point_at(river_info(Vector2(-42, 13))["s"])
+	var dam_pos3: Vector3 = dam_rp3["pos"]
+	var dam_broken_before := dam_broken
+	_explode(dam_pos3 + Vector3(0, -0.35, 0), 0.55, 2)
+	await get_tree().physics_frame
+	check.call("broken dam timber queued for rebuild",
+		dam_broken > dam_broken_before and rebuild_queue.size() > 0)
+	var pump_dead: RigidBody3D = null
+	for fp in fuel_pumps:
+		if is_instance_valid(fp):
+			pump_dead = fp
+			break
+	var pump_pos3 := pump_dead.global_position
+	_explode(pump_pos3, 0.8, 2)
+	await get_tree().physics_frame
+	check.call("broken fuel pump queued for rebuild",
+		not is_instance_valid(pump_dead))
+	for entry in rebuild_queue:
+		entry["wait"] = 0.0
+	for v in villagers:
+		v["flee"] = 0.0
+	for i in 400:
+		if rebuild_queue.is_empty() and villagers.all(func(v): return (v["target"] as Dictionary).is_empty()):
+			break
+		# teleport builders to their targets: walking to the dam is
+		# gameplay, not what this test measures
+		for v in villagers:
+			var tg: Dictionary = v["target"]
+			if not tg.is_empty():
+				var st4: Vector3 = v["stand"]
+				(v["node"] as Node3D).position = Vector3(st4.x, height_at(st4.x, st4.z), st4.z)
+		_update_villagers(0.5)
+	check.call("villagers rebuilt the dam timber (broken %d)" % dam_broken,
+		dam_broken == dam_broken_before)
+	check.call("villagers rebuilt a working fuel pump",
+		_pump_alive() and fuel_pumps.any(func(p): return is_instance_valid(p) and p.global_position.distance_to(pump_pos3) < 0.6))
+	# channel flow (v0.054): carve a channel out of the pond and
+	# real litres move into the dug ground, volume conserved
+	var pond_target := PI * 1.35 * 1.35 * 0.5 * 1000.0
+	if float(pools[0]["volume"]) < pond_target:
+		_pool_add(pools[0], pond_target - float(pools[0]["volume"]))
+	var total_before := 0.0
+	for pool in pools:
+		total_before += float(pool["volume"])
+	var pond_before := float(pools[0]["volume"])
+	# v0.059: a fish living in the pond and a fire beside the dug
+	# outlet: the arriving channel water must douse the fire and
+	# the fish must swim down into the new pool
+	bucket_fish = true
+	_release_bucket_fish(Vector3(POND_POS.x, _pool_surface_y(pools[0]),
+		POND_POS.y), _pool_surface_y(pools[0]))
+	raining = false
+	_ignite(Vector3(POND_POS.x + 3.8,
+		height_at(POND_POS.x + 3.8, POND_POS.y) + 0.5, POND_POS.y), 9.0, false)
+	var channel_doused_before := channel_doused
+	var fish_migrated_before := fish_migrated
+	_dev_carve_channel()
+	for i in 8:
+		_update_channel_flow(0.5)
+	var total_after := 0.0
+	for pool in pools:
+		total_after += float(pool["volume"])
+	check.call("dug channel drains the pond (%.0fL flowed)" % channel_flow_total,
+		channel_flow_total > 50.0 and float(pools[0]["volume"]) < pond_before - 50.0)
+	check.call("channel flow conserves volume",
+		absf(total_after - total_before) < 1.0)
+	check.call("channel water douses fire at the outlet",
+		channel_doused > channel_doused_before)
+	check.call("fish swims down the channel into the new pool",
+		fish_migrated > fish_migrated_before)
+	check.call("channel water pools in the dug ground",
+		pools.any(func(pl): return pl["name"] == "水路のため水" and float(pl["volume"]) > 50.0))
+	# dam-lake channel (v0.055): dig through the lake bank and the
+	# lake itself drains into the dug ground, volume conserved
+	dam_lake["volume"] = _dam_lake_full()
+	_refresh_pool(dam_lake)
+	var dam_before := float(dam_lake["volume"])
+	var flow_before := channel_flow_total
+	total_before = 0.0
+	for pool in pools:
+		total_before += float(pool["volume"])
+	_dev_carve_dam_channel()
+	for i in 8:
+		_update_channel_flow(0.5)
+	total_after = 0.0
+	for pool in pools:
+		total_after += float(pool["volume"])
+	check.call("dug channel drains the dam lake (%.0fL flowed)" \
+			% (channel_flow_total - flow_before),
+		float(dam_lake["volume"]) < dam_before - 100.0)
+	check.call("dam channel flow conserves volume",
+		absf(total_after - total_before) < 1.0)
+	# river diversion (v0.056): dig through the flowing river's bank
+	# and real litres run into the dug ground; the river is unbounded
+	# so total pool volume grows by exactly the diverted amount
+	var divert_before := river_divert_total
+	total_before = 0.0
+	for pool in pools:
+		total_before += float(pool["volume"])
+	_dev_carve_river_channel()
+	for i in 8:
+		_update_channel_flow(0.5)
+	total_after = 0.0
+	for pool in pools:
+		total_after += float(pool["volume"])
+	check.call("dug channel diverts the river (%.0fL flowed)" \
+			% (river_divert_total - divert_before),
+		river_divert_total - divert_before > 100.0)
+	check.call("diverted litres arrive in dug ground",
+		absf((total_after - total_before)
+			- (river_divert_total - divert_before)) < 1.0)
+	# rubble bag (v0.057): fracture pieces are sucked into the plastic
+	# bag, sold at the yard, and an empty bag buys the next size up
+	bag_level = 0
+	_clear_bag()
+	market_phase = 0.0
+	rubble_collected = 0
+	player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+	yaw = 0.0
+	var rubble_block := _block(player.position + Vector3(0, 1.0, -2.0),
+		Vector3(1.2, 1.0, 0.6), Color(0.85, 0.78, 0.66))
+	_fracture_block(rubble_block, rubble_block.position, 8.0)
+	rubble_block.queue_free()
+	var loose := []
+	for piece in fragments:
+		if is_instance_valid(piece) and piece.has_meta("rubble_kg"):
+			piece.set_meta("rubble_born_msec", 0)
+			loose.append(piece)
+	check.call("fracture pieces are rubble (%d pieces)" % loose.size(),
+		loose.size() >= 6)
+	# a piece inside suction range gets pulled toward the bag mouth
+	var pulled: RigidBody3D = loose[0]
+	pulled.global_position = _bag_mouth() + Vector3(0, -0.2, -2.0)
+	pulled.linear_velocity = Vector3.ZERO
+	_update_rubble_bag(0.1)
+	check.call("bag sucks nearby rubble in (vel %.1f)" % pulled.linear_velocity.length(),
+		pulled.linear_velocity.z > 0.5)
+	# a piece at the mouth is swallowed: weight and value enter the bag
+	for piece in loose:
+		if is_instance_valid(piece):
+			piece.global_position = _bag_mouth()
+	_update_rubble_bag(0.1)
+	check.call("rubble collected into bag (%.1fkg ¥%d)" % [bag_kg, bag_value],
+		rubble_collected >= 6 and bag_kg > 1.0 and bag_value > 0
+		and bag_kg <= float(BAGS[0]["cap"]) + 0.01)
+	# a full bag pulls nothing more
+	var saved_kg := bag_kg
+	bag_kg = float(BAGS[0]["cap"])
+	var extra_block := _block(player.position + Vector3(0, 1.0, -1.5),
+		Vector3(0.8, 0.8, 0.5), Color(0.8, 0.7, 0.6))
+	_fracture_block(extra_block, extra_block.position, 8.0)
+	extra_block.queue_free()
+	for piece in fragments:
+		if is_instance_valid(piece) and piece.has_meta("rubble_kg"):
+			piece.set_meta("rubble_born_msec", 0)
+			piece.global_position = _bag_mouth()
+	var collected_before := rubble_collected
+	_update_rubble_bag(0.1)
+	check.call("full plastic bag collects nothing more",
+		rubble_collected == collected_before)
+	bag_kg = saved_kg
+	# contents are tracked per material and sum back to the bag (v0.058)
+	var contents_kg := 0.0
+	for mat_name in bag_contents:
+		contents_kg += float(bag_contents[mat_name]["kg"])
+	check.call("bag contents by material (%s)" % _bag_breakdown_text(),
+		bag_contents.size() >= 1 and absf(contents_kg - bag_kg) < 0.01)
+	# market: the same contents fetch more at a high phase than a low one
+	var main_mat := ""
+	var main_yen := -1
+	for mat_name in bag_contents:
+		if int(bag_contents[mat_name]["yen"]) > main_yen:
+			main_yen = int(bag_contents[mat_name]["yen"])
+			main_mat = mat_name
+	var main_off := float(RUBBLE_MATERIALS.find(main_mat)) * 1.7
+	market_phase = PI / 2.0 - main_off  # main material at 1.25x
+	var payout_high := _bag_payout()
+	market_phase = -PI / 2.0 - main_off  # main material at 0.75x
+	var payout_low := _bag_payout()
+	check.call("market price drifts (high ¥%d > low ¥%d)"
+		% [payout_high, payout_low], payout_high > payout_low)
+	market_phase = 0.9
+	# sell at the yard, then buy the next bag with the empty one
+	player.position = Vector3(RUBBLE_SHOP_POS.x + 1.5,
+		height_at(RUBBLE_SHOP_POS.x + 1.5, RUBBLE_SHOP_POS.y + 2.0) + 0.2,
+		RUBBLE_SHOP_POS.y + 2.0)
+	money = 5000
+	var bag_yen := _bag_payout()
+	_use_bag()
+	check.call("rubble sold at yard (+¥%d)" % bag_yen,
+		money == 5000 + bag_yen and bag_kg == 0.0 and bag_value == 0
+		and bag_contents.is_empty())
+	_use_bag()
+	check.call("empty bag buys next size up (エコバッグ)",
+		bag_level == 1 and money == 5000 + bag_yen - 200
+		and float(BAGS[1]["cap"]) > float(BAGS[0]["cap"])
+		and float(BAGS[1]["range"]) > float(BAGS[0]["range"]))
+	# balance (ROADMAP table): each bag holds roughly 6-12 swings of
+	# its matching tool, so bag and tool grow at the same speed
+	var swing_units := [6.0, 9.0, 32.0, 97.0, 299.0, 759.0, 2949.0]
+	var balance_ok := BAGS.size() == swing_units.size()
+	for i in BAGS.size():
+		var swings: float = float(BAGS[i]["cap"]) / swing_units[i]
+		if swings < 5.0 or swings > 13.0:
+			balance_ok = false
+	check.call("bag capacities match tool swing balance", balance_ok)
+	# bag weight (v0.060): empty is full speed, a full plastic bag
+	# slows you, and the top vacuum carries a full load far lighter
+	bag_level = 0
+	bag_kg = 0.0
+	var f_empty := _bag_load_factor()
+	bag_kg = float(BAGS[0]["cap"]) * 0.5
+	var f_half := _bag_load_factor()
+	bag_kg = float(BAGS[0]["cap"])
+	var f_full := _bag_load_factor()
+	bag_level = BAGS.size() - 1
+	bag_kg = float(BAGS[bag_level]["cap"])
+	var f_vacuum := _bag_load_factor()
+	check.call("heavy bag slows walking (empty %.2f half %.2f full %.2f)" \
+			% [f_empty, f_half, f_full],
+		f_empty == 1.0 and f_half < f_empty and f_full < f_half
+		and f_full > 0.55 and f_full < 0.75)
+	check.call("top bag carries full load lighter (%.2f)" % f_vacuum,
+		f_vacuum > 0.9)
+	bag_level = 0
+	_clear_bag()
+	# market board (v0.061): sign shows live prices, names the high
+	# material, forecasts the next peak, and the village rumor fires
+	market_phase = PI / 2.0 - 3.0 * 1.7  # metal/ore at its 1.25x peak
+	market_rumor_material = ""
+	market_sign_timer = 0.0
+	_update_market_sign(0.1)
+	var sign_text := _market_sign_text()
+	check.call("market board names high material (%s)" % sign_text.replace("\n", " / "),
+		sign_text.contains("金属・鉱石1.25倍↑")
+		and sign_text.contains("高値：金属・鉱石")
+		and market_sign_labels.size() == 2
+		and String(market_sign_labels[0].text) == sign_text)
+	check.call("village rumor announces the high (%s)" % notice,
+		notice.contains("村の噂") and notice.contains("金属・鉱石"))
+	market_phase = 0.0
+	var forecast := _market_best()
+	check.call("next peak forecast (%s in %.0fs)" % [forecast["next"], forecast["next_secs"]],
+		String(forecast["next"]) != "" and float(forecast["next_secs"]) > 3.0
+		and float(forecast["next_secs"]) < 240.0)
 	print("SELFTEST DONE fails=%d" % fails.size())
 	get_tree().quit(1 if fails.size() > 0 else 0)
 
@@ -5366,6 +6478,115 @@ func _take_shot(place: String) -> void:
 			yaw = atan2(-(dl_pos.x - player.position.x),
 				-(dl_pos.z - player.position.z))
 			pitch = -0.24
+		"rebuilddam":
+			# smash dam timbers, a builder is already hammering one back
+			var dam_rp4 := river_point_at(river_info(Vector2(-42, 13))["s"])
+			var dpos4: Vector3 = dam_rp4["pos"]
+			_explode(dpos4 + Vector3(0, 0.4, 0), 1.5, 2)
+			for entry in rebuild_queue:
+				entry["wait"] = 0.0
+			var v1: Dictionary = villagers[0]
+			(v1["node"] as Node3D).position = dpos4 + Vector3(2.2, 1.2, 2.2)
+			for i in 8:
+				_update_villagers(0.18)
+			player.position = dpos4 + Vector3(8.5, 3.6, 10.5)
+			yaw = atan2(-(dpos4.x - player.position.x), -(dpos4.z - player.position.z))
+			pitch = -0.16
+		"fishrescue":
+			# drain the dam lake, scoop a stranded fish into a full
+			# bucket, release it into the village pond: orange fish
+			# circling in the pond + rescue notice in frame
+			_pool_take(dam_lake, float(dam_lake["volume"]) * 0.93)
+			bucket_litres = BUCKET_MAX
+			_use_bucket_at((dam_bed_fish[0]["root"] as Node3D).position)
+			_use_bucket_at(Vector3(POND_POS.x, _pool_surface_y(pools[0]), POND_POS.y))
+			for i in 30:
+				for f in fish:
+					f["phase"] = float(f["phase"]) + 0.05
+			player.position = Vector3(POND_POS.x + 2.4,
+				height_at(POND_POS.x + 2.4, POND_POS.y + 4.6) + 1.6, POND_POS.y + 4.6)
+			yaw = atan2(-(POND_POS.x - player.position.x),
+				-(POND_POS.y - player.position.z))
+			pitch = -0.34
+		"channel":
+			# carve a channel east out of the pond and let it flow:
+			# lowered pond, water pooled along the dug channel; the
+			# pond fish swims down it and the outlet fire goes out
+			bucket_fish = true
+			_release_bucket_fish(Vector3(POND_POS.x,
+				_pool_surface_y(pools[0]), POND_POS.y),
+				_pool_surface_y(pools[0]))
+			_ignite(Vector3(POND_POS.x + 3.8,
+				height_at(POND_POS.x + 3.8, POND_POS.y) + 0.5,
+				POND_POS.y), 9.0, false)
+			_dev_carve_channel()
+			for i in 16:
+				_update_channel_flow(0.5)
+			player.position = Vector3(POND_POS.x + 7.5,
+				height_at(POND_POS.x + 7.5, POND_POS.y + 5.5) + 3.4,
+				POND_POS.y + 5.5)
+			yaw = atan2(-(POND_POS.x + 1.8 - player.position.x),
+				-(POND_POS.y - player.position.z))
+			pitch = -0.38
+		"damchannel":
+			# dig through the dam-lake bank: lake water running out
+			# along the dug channel into a pool beyond the bank
+			var dc := _dev_carve_dam_channel()
+			for i in 16:
+				_update_channel_flow(0.5)
+			var dc_out: Vector2 = dc["out"]
+			var dc_side: Vector2 = dc["side"]
+			var dc_dir: Vector2 = dc["dir"]
+			var dc_center: Vector2 = dc["center"]
+			var cam_p := dc_out + dc_side * 7.5 + dc_dir * 5.0
+			player.position = Vector3(cam_p.x,
+				height_at(cam_p.x, cam_p.y) + 4.5, cam_p.y)
+			yaw = atan2(-(dc_center.x - player.position.x),
+				-(dc_center.y - player.position.z))
+			pitch = -0.38
+		"riverchannel":
+			# dig through the flowing river's bank downstream of the
+			# dam: current running out along the cut into a new pool
+			var rc := _dev_carve_river_channel()
+			for i in 16:
+				_update_channel_flow(0.5)
+			var rc_out: Vector2 = rc["out"]
+			var rc_side: Vector2 = rc["side"]
+			var rc_dir: Vector2 = rc["dir"]
+			var rc_center: Vector2 = rc["center"]
+			var rc_cam := rc_out + rc_side * 7.5 + rc_dir * 5.0
+			player.position = Vector3(rc_cam.x,
+				height_at(rc_cam.x, rc_cam.y) + 4.5, rc_cam.y)
+			yaw = atan2(-(rc_center.x - player.position.x),
+				-(rc_center.y - player.position.z))
+			pitch = -0.38
+		"rubble":
+			player.position = Vector3(-0.8, height_at(-0.8, 30.2) + 1.4, 30.2)
+			yaw = atan2(-(RUBBLE_SHOP_POS.x - player.position.x),
+				-(RUBBLE_SHOP_POS.y + 0.95 - player.position.z))
+			pitch = -0.34
+			bag_kg = 38.0
+			bag_value = 121
+			bag_contents = {"土": {"kg": 24.0, "yen": 48},
+				"木": {"kg": 9.0, "yen": 27}, "石": {"kg": 5.0, "yen": 46}}
+			market_phase = PI / 2.0 - 3.0 * 1.7
+			market_sign_timer = 0.0
+			_update_market_sign(0.1)
+			_refresh_bag_view()
+			var shot_block := _block(
+				Vector3(RUBBLE_SHOP_POS.x + 1.8,
+				height_at(RUBBLE_SHOP_POS.x + 1.8, RUBBLE_SHOP_POS.y + 2.6) + 0.6,
+				RUBBLE_SHOP_POS.y + 2.6),
+				Vector3(1.4, 1.1, 0.7), Color(0.88, 0.8, 0.68))
+			_fracture_block(shot_block, shot_block.position, 8.0)
+			shot_block.queue_free()
+			for piece in fragments:
+				if is_instance_valid(piece) and piece.has_meta("rubble_kg"):
+					piece.global_position.y = height_at(
+						piece.global_position.x, piece.global_position.z) + 0.16
+					piece.rotation = Vector3(rng.randf_range(-0.4, 0.4),
+						rng.randf_range(0, TAU), rng.randf_range(-0.4, 0.4))
+			_update_hud()
 		"vault":
 			player.position = Vector3(-54.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
@@ -5379,7 +6600,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v0.051 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.061 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
