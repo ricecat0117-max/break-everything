@@ -119,6 +119,21 @@ var bomb_cooldown := 0.0
 var engine_player: AudioStreamPlayer
 var engine_pitch := 0.0   # smoothed pitch_scale, for selftest/HUD
 var engine_level := 0.0   # smoothed 0..1 loudness
+# effect sounds (v0.085): synthesized dig thud / block crack / boom,
+# played through a small pool so overlapping breaks layer instead
+# of cutting each other off; counts are for the selftest
+var sfx_players: Array = []
+var sfx_streams := {}
+var sfx_counts := {"dig": 0, "crack": 0, "boom": 0,
+	"launch": 0, "burst": 0, "baa": 0}
+# siren & sheep (v0.088): patrol siren is its own wailing loop, on
+# only while the car is dispatched, louder as it closes in; a sheep
+# near the player bleats now and then
+var siren_player: AudioStreamPlayer
+var siren_level := 0.0   # smoothed 0..1 loudness, for selftest
+var sheep_bleat_timer := 6.0
+var sfx_last_msec := {}
+var sfx_next := 0
 var bombs_dropped := 0
 var air_up_btn: Button
 var air_down_btn: Button
@@ -271,6 +286,9 @@ var ship_target := Vector2(84.0, -62.0)
 var ship_grounded := false
 var ship_list := 0.0  # roll angle; grows when grounded
 var ship_cargo: Array = []  # spilled destructible crates
+var ship_refloating := false  # dug free: backing off the shoal (v0.086)
+var ship_refloat_moved := 0.0
+var ship_refloats := 0  # lifetime refloats, selftest
 var ship_wake: Array = []  # {node,t} fading foam
 var ship_wake_timer := 0.0
 var ship_lantern: OmniLight3D
@@ -296,6 +314,22 @@ var crane_z := 12.0  # gantry world z (travels along the pier)
 var crane_hook_y := 11.5
 var port_crates: Array = []  # unloaded crates on the pier
 var port_unloaded := 0  # lifetime crates unloaded, selftest
+# crane damage & repair (v0.089): iron shovel or better dents the
+# gantry (hardness 3), enough hits break it - a hanging container
+# drops to the pier as a real crate, unloading/export stops, the
+# ship waits, smoke rises, and the port worker repairs it
+var crane_hp := 8
+var crane_broken := false
+var crane_repairs := 0  # lifetime repairs finished, selftest
+var crane_repair_t := 0.0  # seconds of hammering still needed
+var crane_smoke_timer := 0.0
+# falling crane load (v0.091): a container dropped by a broken
+# crane falls under gravity from the hook; landing on pier cargo
+# crushes that crate (it fractures into its own pieces) and the
+# container keeps falling to the deck - a real chain, no teleport
+var falling_loads: Array = []  # {body, vy, spin}
+var crane_load_drops := 0  # containers that finished falling
+var crane_load_crushes := 0  # pier crates crushed by a falling load
 # forklift (v0.080): carries each unloaded container from the pier
 # stack into the warehouse, where the stock piles up for real
 var forklift: Node3D
@@ -308,6 +342,22 @@ var fork_slot := Vector3.ZERO  # warehouse slot the load is bound for
 var fork_carry_y := 0.0  # current centre height of the carried crate
 var fork_lift_top := 0.0  # height the lift raises the crate to
 var fork_delivered := 0  # lifetime crates stored, selftest
+# forklift damage & repair (v0.087): iron shovel or better dents it
+# (hardness 3), enough hits break it - load dropped, port work stops,
+# smoke rises, and the port worker walks over and repairs it
+var fork_hp := 6
+var fork_broken := false
+var fork_repairs := 0  # lifetime repairs finished, selftest
+var fork_repair_t := 0.0  # seconds of hammering still needed
+var fork_smoke_timer := 0.0
+var fork_driver: Node3D  # seated driver, climbs down when broken
+var port_worker: Dictionary = {}  # warehouse worker who repairs it
+var port_worker_home := Vector3(65.6, PORT_DECK_Y, 9.2)
+# second port worker (v0.091): when crane and forklift are both
+# broken the two repair in parallel instead of one queueing
+var port_worker2: Dictionary = {}
+var port_worker2_home := Vector3(65.6, PORT_DECK_Y, 14.8)
+var dual_repairs := 0  # crane repairs finished by worker 2, selftest
 var warehouse_crates: Array = []  # containers stored inside
 var port_sign_labels: Array = []
 # export (v0.081): a full warehouse (6) is shipped out on the next
@@ -380,14 +430,18 @@ var fires_doused := 0              # fires put out with bucket/pump water (v0.04
 var steam_puffs: Array = []        # {mi, t} white steam where water hits fire
 # rubble bag (v0.057): broken pieces are sucked into the bag you carry
 # and sold at the village buy-back yard. Start: a found plastic bag.
+# v0.092 (user report "bag never fills"): suction range starts at
+# 3.6 m, past the ~2.6 m ahead where a normal downward dig lands,
+# and once a landed piece is in range it homes into the bag mouth
+# for certain instead of fighting gravity and ground friction.
 const BAGS := [
-	{"name": "ビニール袋", "cap": 40.0, "range": 2.4, "speed": 3.2, "cost": 0, "load": 0.35},
-	{"name": "エコバッグ", "cap": 90.0, "range": 3.0, "speed": 4.5, "cost": 200, "load": 0.32},
-	{"name": "リュック", "cap": 350.0, "range": 3.8, "speed": 6.0, "cost": 1000, "load": 0.28},
-	{"name": "大型回収バッグ", "cap": 1000.0, "range": 4.8, "speed": 8.0, "cost": 3500, "load": 0.24},
-	{"name": "コンテナバッグ", "cap": 3000.0, "range": 6.2, "speed": 11.0, "cost": 12000, "load": 0.18},
-	{"name": "吸引トレーラー", "cap": 9000.0, "range": 8.0, "speed": 15.0, "cost": 45000, "load": 0.12},
-	{"name": "惑星回収バキューム", "cap": 30000.0, "range": 11.0, "speed": 22.0, "cost": 200000, "load": 0.06},
+	{"name": "ビニール袋", "cap": 40.0, "range": 3.6, "speed": 4.5, "cost": 0, "load": 0.35},
+	{"name": "エコバッグ", "cap": 90.0, "range": 4.2, "speed": 5.5, "cost": 200, "load": 0.32},
+	{"name": "リュック", "cap": 350.0, "range": 5.0, "speed": 7.0, "cost": 1000, "load": 0.28},
+	{"name": "大型回収バッグ", "cap": 1000.0, "range": 6.0, "speed": 9.0, "cost": 3500, "load": 0.24},
+	{"name": "コンテナバッグ", "cap": 3000.0, "range": 7.5, "speed": 12.0, "cost": 12000, "load": 0.18},
+	{"name": "吸引トレーラー", "cap": 9000.0, "range": 9.5, "speed": 16.0, "cost": 45000, "load": 0.12},
+	{"name": "惑星回収バキューム", "cap": 30000.0, "range": 12.0, "speed": 24.0, "cost": 200000, "load": 0.06},
 ]
 const RUBBLE_SHOP_POS := Vector2(-5.2, 24.6)  # buy-back yard by spawn
 var bag_level := 0
@@ -411,6 +465,20 @@ var ride_prompt: Label3D  # floating 乗る over the nearest vehicle (v0.084)
 var bag_body_mat: StandardMaterial3D
 var bag_fill_view: MeshInstance3D
 var bag_root: Node3D
+# hotbar (v0.092, user proposal): Minecraft-style square slots along
+# the bottom - tool / bag / bucket-or-pump / torch / jerrycan. What
+# you carry lives in a slot; the selected slot is what your hand
+# holds on screen (with forearm and hand, not floating objects).
+# The bag collects rubble because it sits in the hotbar.
+const HOTBAR_SLOTS := 5
+var hotbar_slot := 0            # 0 tool, 1 bag, 2 water, 3 torch, 4 can
+var hotbar_btns: Array = []     # the slot Buttons, bottom centre
+var bag_popup_label: Label      # "+1.6kg 袋へ" feedback above the hotbar
+var bag_popup_kg := 0.0
+var bag_popup_timer := 0.0
+var torch_view: Node3D          # held torch (hotbar slot 3)
+var can_view: Node3D            # held jerrycan (hotbar slot 4)
+var pump_view: Node3D           # held pump unit after the upgrade
 const PUMP_COST := 8000
 const PUMP_RATE := 400.0           # litres per second = 8 buckets a second
 const POND_POS := Vector2(-7.0, 20.0)  # village pond, in sight of spawn
@@ -433,19 +501,19 @@ var _part_mats := {}  # shared materials for mob parts (web draw cost)
 const USE_MULTIMESH := true  # restored in v-l: MultiMesh was not the cause
 
 const TOOLS := [
-	{"name": "スプーン", "radius": 0.55, "power": 1, "cost": 0,
+	{"name": "スプーン", "reach": 4.0, "radius": 0.55, "power": 1, "cost": 0,
 		"dw": 0.24, "dl": 0.36, "dd": 0.10, "dp": 1.0},
-	{"name": "子供用スコップ", "radius": 1.0, "power": 2, "cost": 300,
+	{"name": "子供用スコップ", "reach": 4.2, "radius": 1.0, "power": 2, "cost": 300,
 		"dw": 0.38, "dl": 0.52, "dd": 0.18, "dp": 1.0},
-	{"name": "鉄のシャベル", "radius": 1.6, "power": 3, "cost": 1500,
+	{"name": "鉄のシャベル", "reach": 4.5, "radius": 1.6, "power": 3, "cost": 1500,
 		"dw": 0.55, "dl": 0.80, "dd": 0.32, "dp": 1.0},
-	{"name": "ハンマー", "radius": 2.4, "power": 4, "cost": 6000,
+	{"name": "ハンマー", "reach": 4.5, "radius": 2.4, "power": 4, "cost": 6000,
 		"dw": 0.85, "dl": 0.85, "dd": 0.38, "dp": 0.55},
-	{"name": "ダイナマイト", "radius": 3.6, "power": 6, "cost": 20000,
+	{"name": "ダイナマイト", "reach": 10.0, "radius": 3.6, "power": 6, "cost": 20000,
 		"dw": 2.2, "dl": 2.2, "dd": 1.4, "dp": 0.8},
-	{"name": "油圧ブレーカー", "radius": 5.0, "power": 8, "cost": 60000,
+	{"name": "油圧ブレーカー", "reach": 6.5, "radius": 5.0, "power": 8, "cost": 60000,
 		"dw": 3.2, "dl": 3.2, "dd": 2.0, "dp": 0.8},
-	{"name": "惑星破壊ドリル", "radius": 8.0, "power": 99, "cost": 300000,
+	{"name": "惑星破壊ドリル", "reach": 9.0, "radius": 8.0, "power": 99, "cost": 300000,
 		"dw": 5.5, "dl": 5.5, "dd": 3.5, "dp": 0.8},
 ]
 
@@ -500,6 +568,8 @@ func _ready() -> void:
 	_build_port()
 	_build_hud()
 	_build_engine_audio()
+	_build_sfx()
+	_build_siren_audio()
 	_build_rain()
 	_build_rainbow()
 	_update_daynight(0.0)
@@ -570,6 +640,158 @@ func _update_engine_audio(delta: float) -> void:
 	elif engine_player.playing:
 		engine_player.volume_db = lerpf(-26.0, -9.0, clampf(engine_level, 0.0, 1.0))
 
+# ---------- effect sounds (v0.085) ----------
+func _synth_sfx(kind: String) -> AudioStreamWAV:
+	# No audio files: each sound is synthesized like the engine loop.
+	# dig = soft low thud with grit, crack = short noise bursts like
+	# wood/stone splitting, boom = deep falling sine plus noise wash.
+	var rate := 22050
+	var dur := 0.18
+	if kind == "crack": dur = 0.28
+	elif kind == "boom": dur = 0.95
+	elif kind == "launch": dur = 0.7
+	elif kind == "burst": dur = 0.85
+	elif kind == "baa": dur = 0.55
+	var frames := int(rate * dur)
+	var data := PackedByteArray()
+	data.resize(frames * 2)
+	var noise := 0.0
+	for i in frames:
+		var t := float(i) / rate
+		var u := float(i) / frames
+		noise = noise * 0.72 + rng.randf_range(-1.0, 1.0) * 0.28
+		var v := 0.0
+		if kind == "dig":
+			v = sin(TAU * 82.0 * t) * exp(-t * 26.0) * 0.75 \
+				+ noise * exp(-t * 34.0) * 0.45
+		elif kind == "crack":
+			var burst := 1.0 if fmod(t, 0.07) < 0.018 else 0.25
+			v = noise * burst * exp(-t * 13.0) * 0.95 \
+				+ sin(TAU * 190.0 * t) * exp(-t * 30.0) * 0.3
+		elif kind == "boom":
+			var freq := lerpf(96.0, 34.0, u)
+			v = sin(TAU * freq * t) * exp(-t * 4.2) * 0.95 \
+				+ noise * exp(-t * 6.5) * 0.7
+		elif kind == "launch":
+			# rising whistle as the rocket climbs, fading at the top;
+			# phase is the integral of the swept frequency
+			var ph2 := 620.0 * t + 1150.0 * t * t
+			v = sin(TAU * ph2) * sin(PI * u) * 0.42 \
+				+ noise * exp(-t * 5.0) * 0.35
+		elif kind == "burst":
+			# opening pop, then a rain of small crackles
+			var crackle := 1.0 if fmod(t * 23.0, 1.0) < 0.3 else 0.15
+			v = sin(TAU * lerpf(150.0, 60.0, u) * t) * exp(-t * 9.0) * 0.8 \
+				+ noise * crackle * exp(-t * 3.2) * 0.75
+		else:  # baa: wobbling voice, tremolo like a real bleat
+			var f0 := 510.0 + 45.0 * sin(TAU * 11.0 * t)
+			var trem := 0.55 + 0.45 * sin(TAU * 24.0 * t)
+			var env := sin(PI * clampf(u, 0.0, 1.0))
+			v = (sin(TAU * f0 * t) * 0.6 + sin(TAU * f0 * 2.0 * t) * 0.28 \
+				+ sin(TAU * f0 * 3.0 * t) * 0.12) * trem * env * 0.8
+		var sample := int(clampf(v, -1.0, 1.0) * 12000.0)
+		data.encode_s16(i * 2, sample)
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = rate
+	stream.data = data
+	return stream
+
+func _build_sfx() -> void:
+	for kind in ["dig", "crack", "boom", "launch", "burst", "baa"]:
+		sfx_streams[kind] = _synth_sfx(kind)
+	for i in 8:
+		var pl := AudioStreamPlayer.new()
+		pl.volume_db = -8.0
+		add_child(pl)
+		sfx_players.append(pl)
+
+func _play_sfx(kind: String, pitch := 1.0) -> void:
+	# Throttle identical sounds to one per 70 ms so a collapsing house
+	# does not stack dozens of cracks into distortion.
+	var now := Engine.get_physics_frames()
+	if now - int(sfx_last_msec.get(kind, -1000)) < 70:
+		return
+	sfx_last_msec[kind] = now
+	sfx_counts[kind] = int(sfx_counts.get(kind, 0)) + 1
+	if sfx_players.is_empty() or not sfx_streams.has(kind):
+		return
+	var pl: AudioStreamPlayer = sfx_players[sfx_next % sfx_players.size()]
+	sfx_next += 1
+	pl.stream = sfx_streams[kind]
+	pl.pitch_scale = pitch * rng.randf_range(0.92, 1.08)
+	pl.volume_db = -6.0 if kind in ["boom", "burst"] else -10.0
+	if kind == "baa": pl.volume_db = -13.0
+	pl.play()
+
+# ---------- patrol siren (v0.088) ----------
+func _build_siren_audio() -> void:
+	# Two-second wail loop synthesized in code: frequency sweeps
+	# 650..1250Hz, phase integrated sample by sample. Over one loop
+	# the mean frequency is 950Hz = 1900 whole cycles, so it loops
+	# without a click.
+	var rate := 22050
+	var frames := rate * 2
+	var data := PackedByteArray()
+	data.resize(frames * 2)
+	var phase := 0.0
+	for i in frames:
+		var t := float(i) / rate
+		var freq := 950.0 + 300.0 * sin(TAU * 0.5 * t)
+		phase += freq / rate
+		var v := sin(TAU * phase) * 0.72 \
+			+ sin(TAU * phase * 2.0) * 0.18
+		var sample := int(clampf(v, -1.0, 1.0) * 8200.0)
+		data.encode_s16(i * 2, sample)
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = rate
+	stream.data = data
+	stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	stream.loop_begin = 0
+	stream.loop_end = frames
+	siren_player = AudioStreamPlayer.new()
+	siren_player.stream = stream
+	siren_player.volume_db = -60.0
+	add_child(siren_player)
+
+func _update_siren_audio(delta: float) -> void:
+	# On only while dispatched (warmup included: you hear it coming
+	# before it rolls). Parked or heat off: it winds down and stops.
+	# Loudness follows the distance to the player.
+	var target := 0.0
+	if patrol_active and patrol_car and player:
+		var dist := patrol_car.position.distance_to(player.position)
+		target = clampf(1.15 - dist / 85.0, 0.22, 1.0)
+	siren_level = lerpf(siren_level, target,
+		clampf(delta * 3.0, 0.0, 1.0))
+	if siren_player == null:
+		return
+	if target > 0.0:
+		if not siren_player.playing:
+			siren_player.play()
+		siren_player.volume_db = lerpf(-30.0, -11.0,
+			clampf(siren_level, 0.0, 1.0))
+	elif siren_level < 0.03 and siren_player.playing:
+		siren_player.stop()
+	elif siren_player.playing:
+		siren_player.volume_db = lerpf(-30.0, -11.0,
+			clampf(siren_level, 0.0, 1.0))
+
+func _update_sheep_bleats(delta: float) -> void:
+	# A sheep within earshot bleats every so often; far sheep stay
+	# quiet so the meadow does not become a chorus from anywhere.
+	sheep_bleat_timer -= delta
+	if sheep_bleat_timer > 0.0 or not player:
+		return
+	sheep_bleat_timer = rng.randf_range(5.0, 11.0)
+	for m in mobs:
+		var node: Node3D = m["node"]
+		if node.position.distance_to(player.position) < 16.0 \
+				and node.position.y > -2.0:
+			_play_sfx("baa", rng.randf_range(0.9, 1.15))
+			return
+
 # ---------- environment ----------
 func _build_environment() -> void:
 	sun = DirectionalLight3D.new()
@@ -606,6 +828,87 @@ var tool_view: Node3D
 var swing_t := 1.0
 var look_touch_start := Vector2.ZERO
 var look_touch_moved := 0.0
+
+func _hand_mat(color: Color) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.roughness = 0.8
+	m.emission_enabled = true
+	m.emission = color
+	m.emission_energy_multiplier = 0.1
+	return m
+
+func _build_hand(parent: Node3D, grip: Vector3) -> void:
+	# v0.092 (user report): held items floated with no hand, reading
+	# as objects placed in the world. Every held view now carries a
+	# forearm coming in from the bottom-right corner, a sleeve cuff,
+	# and a hand wrapped around the grip point, Minecraft-style.
+	var skin := _hand_mat(Color(0.82, 0.55, 0.36))
+	var sleeve := _hand_mat(Color(0.20, 0.42, 0.78))
+	var dir := Vector3(0.24, -0.86, 0.45).normalized()
+	var arm := MeshInstance3D.new()
+	var ac := CylinderMesh.new()
+	ac.top_radius = 0.052
+	ac.bottom_radius = 0.062
+	ac.height = 0.62
+	ac.radial_segments = 12
+	arm.mesh = ac
+	arm.material_override = skin
+	arm.transform = Transform3D(Basis(Quaternion(Vector3.UP, dir)),
+		grip + dir * 0.30)
+	arm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(arm)
+	var cuff := MeshInstance3D.new()
+	var cc := CylinderMesh.new()
+	cc.top_radius = 0.072
+	cc.bottom_radius = 0.082
+	cc.height = 0.24
+	cc.radial_segments = 12
+	cuff.mesh = cc
+	cuff.material_override = sleeve
+	cuff.transform = Transform3D(Basis(Quaternion(Vector3.UP, dir)),
+		grip + dir * 0.52)
+	cuff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(cuff)
+	var hand := MeshInstance3D.new()
+	var hs := SphereMesh.new()
+	hs.radius = 0.078
+	hs.height = 0.156
+	hs.radial_segments = 14
+	hs.rings = 9
+	hand.mesh = hs
+	hand.material_override = skin
+	hand.scale = Vector3(1.0, 0.88, 1.18)
+	hand.position = grip
+	hand.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(hand)
+	# three curled fingers across the front of the grip + a thumb
+	for i in 3:
+		var finger := MeshInstance3D.new()
+		var fc := CylinderMesh.new()
+		fc.top_radius = 0.019
+		fc.bottom_radius = 0.019
+		fc.height = 0.085
+		fc.radial_segments = 8
+		finger.mesh = fc
+		finger.material_override = skin
+		finger.position = grip + Vector3(-0.045 + float(i) * 0.045,
+			-0.028, 0.062)
+		finger.rotation_degrees = Vector3(18, 0, 90)
+		finger.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		parent.add_child(finger)
+	var thumb := MeshInstance3D.new()
+	var tc := CylinderMesh.new()
+	tc.top_radius = 0.021
+	tc.bottom_radius = 0.021
+	tc.height = 0.09
+	tc.radial_segments = 8
+	thumb.mesh = tc
+	thumb.material_override = skin
+	thumb.position = grip + Vector3(-0.075, 0.015, 0.045)
+	thumb.rotation_degrees = Vector3(30, 0, 35)
+	thumb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(thumb)
 
 func _build_tool_view() -> void:
 	# First-person tool in the bottom-right of the view; swings on smash.
@@ -666,16 +969,18 @@ func _build_tool_view() -> void:
 	hollow.position = Vector3(0, 0.32, 0.014)
 	hollow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	tool_view.add_child(hollow)
+	_build_hand(tool_view, Vector3(0, -0.15, 0))
 
 
 func _build_bucket_view() -> void:
-	# the bucket hangs at lower-left of the view; blue water shows inside
-	# only while carrying, so full/empty reads at a glance
+	# v0.092: the bucket is held by its handle in your hand (hotbar
+	# slot 2), not floating at lower-left like a placed object.
+	# Blue water shows inside only while carrying.
 	var root := Node3D.new()
 	bucket_root = root
-	root.position = Vector3(-0.4, -0.42, -1.0)
-	root.rotation_degrees = Vector3(14, 10, 0)
-	root.scale = Vector3.ONE * 0.5
+	root.position = Vector3(0.42, -0.5, -0.95)
+	root.rotation_degrees = Vector3(12, -8, 0)
+	root.scale = Vector3.ONE * 0.58
 	camera.add_child(root)
 	var steel := StandardMaterial3D.new()
 	steel.albedo_color = Color(0.55, 0.62, 0.7)
@@ -708,6 +1013,18 @@ func _build_bucket_view() -> void:
 	rim.material_override = steel
 	rim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(rim)
+	# flat rim ring around the mouth (the vertical torus is the handle)
+	var lip := MeshInstance3D.new()
+	var lt := TorusMesh.new()
+	lt.inner_radius = 0.15
+	lt.outer_radius = 0.175
+	lt.rings = 24
+	lt.ring_segments = 6
+	lip.mesh = lt
+	lip.position.y = 0.13
+	lip.material_override = steel
+	lip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(lip)
 	bucket_water_view = MeshInstance3D.new()
 	var disc := CylinderMesh.new()
 	disc.top_radius = 0.15
@@ -741,6 +1058,112 @@ func _build_bucket_view() -> void:
 	bucket_fish_view.visible = false
 	bucket_fish_view.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(bucket_fish_view)
+	_build_hand(root, Vector3(0, 0.31, 0))
+
+func _held_root() -> Node3D:
+	var root := Node3D.new()
+	root.position = Vector3(0.42, -0.42, -0.95)
+	root.rotation_degrees = Vector3(8, -10, 6)
+	root.scale = Vector3.ONE * 0.6
+	root.visible = false
+	camera.add_child(root)
+	return root
+
+func _build_torch_view() -> void:
+	# held torch (hotbar slot 3): wooden stick, wrapped head, flame
+	torch_view = _held_root()
+	var stick := MeshInstance3D.new()
+	var sc := CylinderMesh.new()
+	sc.top_radius = 0.028
+	sc.bottom_radius = 0.036
+	sc.height = 0.52
+	sc.radial_segments = 10
+	stick.mesh = sc
+	stick.material_override = _hand_mat(Color(0.45, 0.30, 0.16))
+	stick.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	torch_view.add_child(stick)
+	var head := MeshInstance3D.new()
+	var hc := CylinderMesh.new()
+	hc.top_radius = 0.055
+	hc.bottom_radius = 0.042
+	hc.height = 0.14
+	hc.radial_segments = 10
+	head.mesh = hc
+	head.material_override = _hand_mat(Color(0.30, 0.20, 0.12))
+	head.position.y = 0.3
+	head.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	torch_view.add_child(head)
+	var flame := MeshInstance3D.new()
+	var fs := SphereMesh.new()
+	fs.radius = 0.07
+	fs.height = 0.14
+	fs.radial_segments = 10
+	fs.rings = 7
+	flame.mesh = fs
+	var fmat := StandardMaterial3D.new()
+	fmat.albedo_color = Color(1.0, 0.55, 0.12)
+	fmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	flame.material_override = fmat
+	flame.scale = Vector3(0.8, 1.5, 0.8)
+	flame.position.y = 0.45
+	flame.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	torch_view.add_child(flame)
+	_build_hand(torch_view, Vector3(0, -0.12, 0))
+
+func _build_can_view() -> void:
+	# held jerrycan (hotbar slot 4): red body, handle on top
+	can_view = _held_root()
+	can_view.position.y = -0.5
+	var body := MeshInstance3D.new()
+	var bb := BoxMesh.new()
+	bb.size = Vector3(0.3, 0.38, 0.16)
+	body.mesh = bb
+	body.material_override = _hand_mat(Color(0.82, 0.16, 0.12))
+	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	can_view.add_child(body)
+	var handle := MeshInstance3D.new()
+	var hb := BoxMesh.new()
+	hb.size = Vector3(0.24, 0.045, 0.07)
+	handle.mesh = hb
+	handle.material_override = _hand_mat(Color(0.62, 0.10, 0.08))
+	handle.position.y = 0.24
+	handle.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	can_view.add_child(handle)
+	_build_hand(can_view, Vector3(0, 0.26, 0))
+
+func _build_pump_view() -> void:
+	# held pump unit (hotbar slot 2 after the upgrade replaces the
+	# bucket): red body, blue hose loop, nozzle in hand
+	pump_view = _held_root()
+	pump_view.position.y = -0.48
+	var body := MeshInstance3D.new()
+	var bb := BoxMesh.new()
+	bb.size = Vector3(0.34, 0.26, 0.24)
+	body.mesh = bb
+	body.material_override = _hand_mat(Color(0.85, 0.22, 0.16))
+	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	pump_view.add_child(body)
+	var hose := MeshInstance3D.new()
+	var ht := TorusMesh.new()
+	ht.inner_radius = 0.13
+	ht.outer_radius = 0.17
+	ht.rings = 20
+	ht.ring_segments = 8
+	hose.mesh = ht
+	hose.material_override = _hand_mat(Color(0.15, 0.4, 0.9))
+	hose.rotation.x = PI / 2.0
+	hose.position = Vector3(0, 0.05, 0.14)
+	hose.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	pump_view.add_child(hose)
+	var grip_bar := MeshInstance3D.new()
+	var gb := BoxMesh.new()
+	gb.size = Vector3(0.26, 0.04, 0.06)
+	grip_bar.mesh = gb
+	grip_bar.material_override = _hand_mat(Color(0.25, 0.25, 0.28))
+	grip_bar.position.y = 0.2
+	grip_bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	pump_view.add_child(grip_bar)
+	_build_hand(pump_view, Vector3(0, 0.22, 0))
 
 func _build_clouds() -> void:
 	# Fluffy drifting clouds: clusters of flattened white puffs.
@@ -3188,9 +3611,11 @@ func _launch_firework() -> void:
 		"t": 0.0, "fuse": rng.randf_range(1.35, 1.7), "color": col,
 		"big": fireworks_launched % 5 == 4})
 	fireworks_launched += 1
+	_play_sfx("launch", 1.15 if start.y > 0.0 else 1.0)
 
 func _burst_firework(pos: Vector3, col: Color, big: bool) -> void:
 	fireworks_burst += 1
+	_play_sfx("burst", 0.8 if big else 1.0)
 	var count := 90 if big else 56
 	var speed := 10.5 if big else 7.5
 	var mesh := SphereMesh.new()
@@ -3291,13 +3716,14 @@ func _buy_festival_food() -> void:
 	_update_hud()
 
 func _build_bag_view() -> void:
-	# the bag hangs at lower-left beside the bucket; the brown fill
-	# inside grows as rubble is sucked in, so fullness reads at a glance
+	# v0.092: the bag is held by its knot in your hand (hotbar slot
+	# 1); the brown fill inside grows as rubble is sucked in, so
+	# fullness reads at a glance
 	var root := Node3D.new()
 	bag_root = root
-	root.position = Vector3(-0.2, -0.6, -1.0)
-	root.rotation_degrees = Vector3(10, 14, 8)
-	root.scale = Vector3.ONE * 0.55
+	root.position = Vector3(0.42, -0.48, -0.95)
+	root.rotation_degrees = Vector3(10, -10, 6)
+	root.scale = Vector3.ONE * 0.6
 	camera.add_child(root)
 	bag_body_mat = _mat()
 	bag_body_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -3338,6 +3764,7 @@ func _build_bag_view() -> void:
 	bag_fill_view.material_override = fmat
 	bag_fill_view.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(bag_fill_view)
+	_build_hand(root, Vector3(0, 0.32, 0))
 	_refresh_bag_view()
 
 func _refresh_bag_view() -> void:
@@ -3351,37 +3778,60 @@ func _refresh_bag_view() -> void:
 	if bag_fill_view:
 		var cap: float = BAGS[bag_level]["cap"]
 		var ratio := clampf(bag_kg / cap, 0.0, 1.0)
-		bag_fill_view.visible = ratio > 0.01
-		var s := 0.3 + 0.68 * ratio
-		bag_fill_view.scale = Vector3(s, s * (0.45 + 0.65 * ratio), s * 0.78)
-		bag_fill_view.position.y = -0.13 + 0.1 * ratio
+		# v0.092: even one spoonful (~1.6kg of 40kg) must show
+		bag_fill_view.visible = ratio > 0.001
+		var s := 0.56 + 0.44 * ratio
+		bag_fill_view.scale = Vector3(s, s * (0.5 + 0.6 * ratio), s * 0.78)
+		bag_fill_view.position.y = -0.14 + 0.1 * ratio
 		if bag_root:
 			# a heavy bag sags and tilts in your hand (v0.060)
-			bag_root.position.y = -0.6 - 0.13 * ratio
-			bag_root.rotation_degrees = Vector3(10, 14, 8 + 16.0 * ratio)
+			bag_root.position.y = -0.48 - 0.1 * ratio
+			bag_root.rotation_degrees = Vector3(10, -10, 6 + 14.0 * ratio)
 
 func _bag_mouth() -> Vector3:
+	# where the carried bag's mouth is: front-right, waist height
+	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
 	var right := Vector3(cos(yaw), 0, -sin(yaw))
-	return player.position + right * 0.5 + Vector3(0, 0.85, 0)
+	return player.position + fwd * 0.45 + right * 0.35 \
+		+ Vector3(0, 0.95, 0)
+
+func _release_sucked_pieces() -> void:
+	# pieces mid-suction get their physics back (bag full / riding)
+	for piece in fragments:
+		if is_instance_valid(piece) and piece.has_meta("sucking"):
+			piece.remove_meta("sucking")
+			piece.gravity_scale = 1.0
+			piece.collision_mask = 3
 
 func _update_rubble_bag(delta: float) -> void:
-	# pieces near the bag are pulled in and swallowed; a full bag
-	# pulls nothing, so the rest stays piled where it fell
-	if riding_dozer or riding_tank or player == null:
+	# The bag sits in the hotbar, so landed pieces within its reach
+	# are sucked into the bag mouth and swallowed; a full bag pulls
+	# nothing, so the rest stays piled where it fell. v0.092: once a
+	# piece is in reach it homes in for certain (no gravity, no
+	# ground friction to fight) - the old gentle velocity lerp plus
+	# a 2.4 m reach meant a normal dig 2.6 m ahead never filled it.
+	if bag_popup_timer > 0.0:
+		bag_popup_timer -= delta
+		if bag_popup_timer <= 0.0 and bag_popup_label:
+			bag_popup_label.visible = false
+			bag_popup_kg = 0.0
+	if riding_dozer or riding_tank or riding_airship or player == null:
+		_release_sucked_pieces()
 		return
 	var bag: Dictionary = BAGS[bag_level]
 	var cap: float = bag["cap"]
 	if bag_kg >= cap - 0.01:
+		_release_sucked_pieces()
 		return
 	var mouth := _bag_mouth()
 	var reach: float = bag["range"]
 	var speed: float = bag["speed"]
-	var now := Time.get_ticks_msec()
+	var now := Engine.get_physics_frames()
 	for piece in fragments.duplicate():
 		if not is_instance_valid(piece) or not piece.has_meta("rubble_kg"):
 			continue
 		# let fresh fracture fly and land before the bag grabs it
-		if now - int(piece.get_meta("rubble_born_msec", 0)) < 450:
+		if now - int(piece.get_meta("rubble_born_frame", 0)) < 27:
 			continue
 		var to_mouth: Vector3 = mouth - piece.global_position
 		var dist := to_mouth.length()
@@ -3390,7 +3840,7 @@ func _update_rubble_bag(delta: float) -> void:
 		var kg: float = piece.get_meta("rubble_kg")
 		if bag_kg + kg > cap + 0.01:
 			continue  # does not fit; leave it on the pile
-		if dist < 0.75:
+		if dist < 0.85:
 			bag_kg += kg
 			var yen := int(piece.get_meta("rubble_yen", 1))
 			bag_value += yen
@@ -3404,20 +3854,26 @@ func _update_rubble_bag(delta: float) -> void:
 			fragments.erase(piece)
 			piece.queue_free()
 			_refresh_bag_view()
+			bag_popup_kg += kg
+			bag_popup_timer = 1.4
+			if bag_popup_label:
+				bag_popup_label.text = "+%.1fkg 袋へ（%.1f/%.0fkg）" % \
+					[bag_popup_kg, bag_kg, cap]
+				bag_popup_label.visible = true
 			if bag_kg >= cap - 0.01:
-				_show_notice("袋がいっぱい！（%.0fkg・今売れば¥%d）村の瓦礫買取所でVを押して売ろう"
+				_show_notice("袋がいっぱい！（%.1fkg・今売れば¥%d）村の瓦礫買取所でVを押して売ろう"
 					% [bag_kg, _bag_payout()])
 			_update_hud()
 		else:
 			piece.freeze = false
 			piece.sleeping = false
-			var dir := to_mouth.normalized()
-			dir.y += 0.45  # lift pieces off the ground into the mouth
-			var pull := dir.normalized() * speed \
-				* (1.25 - 0.65 * dist / reach)
-			piece.linear_velocity = piece.linear_velocity.lerp(
-				pull, clampf(delta * 3.5, 0.0, 1.0))
-			piece.angular_velocity *= 0.9
+			if not piece.has_meta("sucking"):
+				piece.set_meta("sucking", true)
+				piece.gravity_scale = 0.0
+				piece.collision_mask = 0
+			var pull_speed := speed * (1.7 - dist / reach)
+			piece.linear_velocity = to_mouth.normalized() * pull_speed
+			piece.angular_velocity *= 0.85
 
 func _market_mult(mat_name: String) -> float:
 	# each material drifts on its own phase: 0.75x .. 1.25x base price
@@ -4308,15 +4764,41 @@ func _show_notice(text: String) -> void:
 	notice_timer = 4.0
 	_update_hud()
 
-func _set_hand_views_visible(v: bool) -> void:
-	# spoon, bucket and bag are in your hands on foot; in a vehicle
-	# they would float over the chase view
+func _refresh_held_views() -> void:
+	# v0.092 hotbar: only the selected slot is in your hand; the rest
+	# sit in their square slots at the bottom of the screen
+	var riding := riding_dozer or riding_tank or riding_airship
 	if tool_view:
-		tool_view.visible = v
-	if bucket_root:
-		bucket_root.visible = v and not pump_owned
+		tool_view.visible = not riding and hotbar_slot == 0
 	if bag_root:
-		bag_root.visible = v
+		bag_root.visible = not riding and hotbar_slot == 1
+	if bucket_root:
+		bucket_root.visible = not riding and hotbar_slot == 2 \
+			and not pump_owned
+	if pump_view:
+		pump_view.visible = not riding and hotbar_slot == 2 \
+			and pump_owned
+	if torch_view:
+		torch_view.visible = not riding and hotbar_slot == 3
+	if can_view:
+		can_view.visible = not riding and hotbar_slot == 4 \
+			and carrying_can
+
+func _set_hand_views_visible(v: bool) -> void:
+	# in a vehicle the held item would float over the chase view
+	if v:
+		_refresh_held_views()
+	else:
+		for view in [tool_view, bag_root, bucket_root, pump_view,
+				torch_view, can_view]:
+			if view:
+				view.visible = false
+
+func _select_hotbar(slot: int) -> void:
+	hotbar_slot = clampi(slot, 0, HOTBAR_SLOTS - 1)
+	_refresh_held_views()
+	_refresh_hotbar()
+	_update_hud()
 
 func _toggle_dozer() -> void:
 	if riding_dozer:
@@ -4718,6 +5200,7 @@ func _dozer_scrape(center: Vector3) -> void:
 						floor_y)
 					changed = true
 	if changed:
+		_play_sfx("dig", 0.62)  # dozer blade scraping soil (v0.085)
 		_rebuild_terrain_region(center, dig_r)
 		destroyed += 2
 		var soil := RigidBody3D.new()
@@ -5866,6 +6349,10 @@ func _build_player() -> void:
 	_build_tool_view()
 	_build_bucket_view()
 	_build_bag_view()
+	_build_torch_view()
+	_build_can_view()
+	_build_pump_view()
+	_refresh_held_views()
 	headlamp = SpotLight3D.new()  # bought mid-game with H (¥15,000)
 	headlamp.position = Vector3(0, 0.12, 0)
 	headlamp.light_color = Color(1.0, 0.95, 0.85)
@@ -6945,7 +7432,7 @@ func _lighthouse_dark() -> bool:
 func _ground_ship() -> void:
 	ship_grounded = true
 	ship_speed = 0.0
-	_show_notice("灯台の光がなく貨物船が座礁した！積荷がこぼれている")
+	_show_notice("貨物船が座礁した！船底の浅瀬を掘って深くすると離礁する")
 	var cols := [Color(0.85, 0.45, 0.12), Color(0.15, 0.45, 0.7),
 		Color(0.2, 0.6, 0.3), Color(0.75, 0.7, 0.2)]
 	for i in 8:
@@ -6980,7 +7467,41 @@ func _update_ship(delta: float) -> void:
 			var sc := 1.0 + float(w["t"]) * 0.55
 			node.scale = Vector3(sc, 1.0, sc)
 	if ship_grounded:
-		ship_list = minf(ship_list + delta * 0.05, 0.32)
+		# refloat (v0.086): dig the shoal out from under the hull
+		# until every sample under bow/centre/stern/sides is deep
+		# enough, then she rights herself and backs off stern-first
+		# into the deep lane and resumes her round trip. Undug
+		# shoal never frees her on its own.
+		var sfwd := Vector3(sin(ship_yaw), 0, cos(ship_yaw))
+		var sside := Vector3(sfwd.z, 0, -sfwd.x)
+		if not ship_refloating:
+			var deep := true
+			for off in [sfwd * 7.0, sfwd * 3.0, Vector3.ZERO,
+					-sfwd * 4.0, sside * 2.2, -sside * 2.2]:
+				var sp: Vector3 = ship_pos + off
+				if height_at(sp.x, sp.z) > SEA_Y - 1.6:
+					deep = false
+			if deep:
+				ship_refloating = true
+				ship_refloat_moved = 0.0
+				_show_notice("船底が深くなった！貨物船が離礁していく")
+		if ship_refloating:
+			ship_list = maxf(ship_list - delta * 0.06, 0.0)
+			var step := 1.4 * delta
+			ship_pos -= sfwd * step
+			ship_pos.y = SEA_Y
+			ship_refloat_moved += step
+			ship_speed = -1.4
+			if ship_refloat_moved > 16.0 and ship_list <= 0.01:
+				ship_grounded = false
+				ship_refloating = false
+				ship_refloats += 1
+				ship_state = "sail"
+				ship_leg = 0
+				ship_target = Vector2(84.0, -62.0)
+				_show_notice("貨物船が離礁した！航路へ戻っていく")
+		else:
+			ship_list = minf(ship_list + delta * 0.05, 0.32)
 		ship.position = ship_pos + Vector3(0,
 			sin(ship_time * 1.1) * 0.05, 0)
 		ship.rotation = Vector3(0.04, ship_yaw, ship_list)
@@ -7170,7 +7691,15 @@ func _build_port() -> void:
 	_build_forklift()
 
 func _port_sign_text() -> String:
-	return "港\n船が着くとクレーンが荷降ろし\n倉庫の積荷%d/6個 輸出収入¥%d\n輸出1個で発展基金に¥500" % [warehouse_crates.size(), export_income]
+	var both_broken := fork_broken and crane_broken
+	var fork_line := "フォークリフト故障中…作業員が修理" if fork_broken \
+		else "フォークリフト稼働中（壊すと止まる）"
+	var crane_line := "クレーン故障中…作業員が修理" if crane_broken \
+		else "クレーン稼働中（壊すと荷降ろし停止）"
+	if both_broken:
+		fork_line = "フォークリフト故障中…作業員1が修理"
+		crane_line = "クレーン故障中…作業員2が並行修理"
+	return "港\n船が着くとクレーンが荷降ろし\n倉庫の積荷%d/6個 輸出収入¥%d\n輸出1個で発展基金に¥500\n%s\n%s" % [warehouse_crates.size(), export_income, crane_line, fork_line]
 
 func _update_port_sign() -> void:
 	for label in port_sign_labels:
@@ -7201,19 +7730,22 @@ func _build_forklift() -> void:
 				Vector3(0.09, 1.25, 0.09))  # guard posts
 	_part(forklift, unit, Vector3(0, 2.2, -0.15), yellow,
 		Vector3(1.12, 0.1, 1.6))  # guard roof
-	# driver: torso, head, cap, arms to the wheel
+	# driver: torso, head, cap, arms to the wheel (own node so he
+	# can climb down when the forklift breaks, v0.087)
+	fork_driver = Node3D.new()
+	forklift.add_child(fork_driver)
 	var torso := CapsuleMesh.new()
 	torso.radius = 0.26
 	torso.height = 0.8
-	_part(forklift, torso, Vector3(0, 1.35, -0.25), Color(0.2, 0.45, 0.75))
+	_part(fork_driver, torso, Vector3(0, 1.35, -0.25), Color(0.2, 0.45, 0.75))
 	var head := SphereMesh.new()
 	head.radius = 0.23
 	head.height = 0.46
-	_part(forklift, head, Vector3(0, 1.92, -0.25), Color(0.96, 0.76, 0.58))
-	_part(forklift, unit, Vector3(0, 2.1, -0.25), yellow,
+	_part(fork_driver, head, Vector3(0, 1.92, -0.25), Color(0.96, 0.76, 0.58))
+	_part(fork_driver, unit, Vector3(0, 2.1, -0.25), yellow,
 		Vector3(0.5, 0.12, 0.5))  # hard hat
 	for sx in [-0.34, 0.34]:
-		var arm := _part(forklift, unit, Vector3(sx, 1.42, 0.08),
+		var arm := _part(fork_driver, unit, Vector3(sx, 1.42, 0.08),
 			Color(0.2, 0.45, 0.75), Vector3(0.13, 0.13, 0.62))
 		arm.rotation.x = -0.35
 	# mast rails at the front
@@ -7244,6 +7776,29 @@ func _build_forklift() -> void:
 		var wheel := _part(pivot, tyre, Vector3.ZERO, dark)
 		wheel.rotation.z = PI / 2.0
 		fork_wheels.append([pivot, spec[2]])
+	# port worker (v0.087): orange vest + yellow helmet by the
+	# warehouse door; repairs the forklift when it breaks
+	var built := _villager(Color(0.95, 0.5, 0.12), Color(0.98, 0.8, 0.15))
+	var wnode: Node3D = built["node"]
+	wnode.position = port_worker_home
+	wnode.rotation.y = PI / 2.0  # facing the pier
+	add_child(wnode)
+	(built["plank"] as MeshInstance3D).visible = false
+	port_worker = {"node": wnode, "legs": built["legs"],
+		"arms": built["arms"], "phase": 0.0, "timer": 2.0,
+		"dir": PI / 2.0}
+	# second worker (v0.091): green vest + white helmet, waits on
+	# the other side of the warehouse door; joins in only when
+	# crane and forklift are broken at the same time
+	var built2 := _villager(Color(0.15, 0.6, 0.35), Color(0.95, 0.95, 0.95))
+	var wnode2: Node3D = built2["node"]
+	wnode2.position = port_worker2_home
+	wnode2.rotation.y = PI / 2.0
+	add_child(wnode2)
+	(built2["plank"] as MeshInstance3D).visible = false
+	port_worker2 = {"node": wnode2, "legs": built2["legs"],
+		"arms": built2["arms"], "phase": 1.3, "timer": 2.0,
+		"dir": PI / 2.0}
 
 func _warehouse_slot() -> Vector3:
 	# first free slot inside the warehouse: two rows either side of
@@ -7267,11 +7822,14 @@ func _fork_drive(delta: float, target: Vector3, reverse := false) -> bool:
 	# front); returns true on arrival
 	var to := Vector2(target.x - forklift.position.x,
 		target.z - forklift.position.z)
-	if to.length() < 0.18:
+	if to.length() < 0.35:
 		return true
 	var want := atan2(to.x, to.y) + (PI if reverse else 0.0)
 	var diff := angle_difference(forklift.rotation.y, want)
-	forklift.rotation.y += clampf(diff, -1.7 * delta, 1.7 * delta)
+	forklift.rotation.y = wrapf(forklift.rotation.y
+		+ clampf(diff, -1.7 * delta, 1.7 * delta), -PI, PI)
+	if absf(diff) > 1.15:
+		return false  # turn on the spot; driving now orbits the point
 	var speed := 2.2 if fork_crate else 3.1
 	speed *= clampf(cos(diff), 0.25, 1.0)
 	var step := _fork_forward() * speed * delta * (-1.0 if reverse else 1.0)
@@ -7292,9 +7850,319 @@ func _fork_follow_route(delta: float) -> bool:
 			return false
 	return true
 
+func _crane_hit(center: Vector3, radius: float) -> bool:
+	# distance from the blast centre to the gantry legs / beam
+	var segs := [
+		[Vector3(71.0, PORT_DECK_Y, crane_z), Vector3(71.0, 13.0, crane_z)],
+		[Vector3(78.0, PORT_DECK_Y, crane_z), Vector3(78.0, 13.0, crane_z)],
+		[Vector3(69.25, 13.35, crane_z), Vector3(85.75, 13.35, crane_z)],
+	]
+	for seg in segs:
+		var a: Vector3 = seg[0]
+		var ab: Vector3 = seg[1] - a
+		var t := clampf((center - a).dot(ab) / ab.length_squared(), 0.0, 1.0)
+		if center.distance_to(a + ab * t) < radius + 0.5:
+			return true
+	return false
+
+func _damage_crane(amount: int, center: Vector3) -> void:
+	# v0.089: real hits dent the gantry; at zero it breaks where it
+	# stands - a hanging container falls to the pier as a real
+	# crate (cargo is not deleted), the frame sags, smoke rises,
+	# and no unloading or export moves until the worker repairs it
+	if crane_frame == null or crane_broken or amount <= 0:
+		return
+	crane_hp -= amount
+	_play_sfx("crack", 0.6)
+	if crane_hp > 0:
+		_show_notice("クレーンがへこんだ（あと%d発で故障）" % crane_hp)
+		return
+	crane_broken = true
+	crane_repair_t = 8.0
+	if crane_load and crane_load.visible:
+		crane_load.visible = false
+		# v0.091: the container falls from where it hangs, under
+		# gravity, and can crush pier cargo below it on the way down
+		var drop := Vector3(crane_x, crane_hook_y - 0.95, crane_z)
+		var load_col := Color(0.85, 0.45, 0.12)
+		if crane_load.material_override is StandardMaterial3D:
+			load_col = (crane_load.material_override \
+				as StandardMaterial3D).albedo_color
+		var crate := _port_block(drop, Vector3(3.4, 1.6, 1.8),
+			load_col, 2, 900)
+		falling_loads.append({"body": crate, "vy": 0.0,
+			"spin": rng.randf_range(-0.35, 0.35)})
+		crate.set_meta("port_cargo", true)
+		if export_active:
+			crate.set_meta("export_ready", true)
+		elif ship_state == "docked":
+			ship_dock_crates += 1  # this crate did come off the ship
+		port_crates.append(crate)
+		port_unloaded += 1
+	crane_phase = 0
+	crane_frame.position.y = -0.15  # sagging on a bent leg
+	destroyed += 1
+	money += 600
+	_update_port_sign()
+	_update_hud()
+	_show_notice("クレーンも壊れた！作業員2人が並行修理する" if fork_broken
+		else "クレーンが壊れた！荷降ろしが止まり、港作業員が直しに来る")
+
+func _damage_forklift(amount: int, center: Vector3) -> void:
+	# v0.087: real hits dent the machine; at zero it breaks where it
+	# stands - load set down on the pier, driver climbs off, smoke,
+	# and no crate moves until the port worker repairs it
+	if forklift == null or fork_broken or amount <= 0:
+		return
+	fork_hp -= amount
+	_play_sfx("crack", 0.75)
+	if fork_hp > 0:
+		_show_notice("フォークリフトがへこんだ（あと%d発で故障）" % fork_hp)
+		return
+	fork_broken = true
+	fork_repair_t = 6.0
+	fork_state = "idle"
+	fork_route.clear()
+	if fork_crate and is_instance_valid(fork_crate):
+		# the load is lowered onto the pier, not deleted: it waits
+		# there (or back in the warehouse list if it came from there)
+		fork_crate.position.y = PORT_DECK_Y + 0.8
+		if fork_dest == "pier":
+			warehouse_crates.append(fork_crate)
+		else:
+			port_crates.append(fork_crate)
+		fork_crate = null
+	if fork_driver:
+		fork_driver.visible = false  # climbed down, waits by the pier
+	forklift.rotation.z = 0.055  # listing on a bent axle
+	fork_carriage.position.y = 0.05
+	destroyed += 1
+	money += 400
+	_update_port_sign()
+	_update_hud()
+	_show_notice("フォークリフトも壊れた！作業員2人が並行修理する" if crane_broken
+		else "フォークリフトが壊れた！積荷が止まり、港作業員が直しに来る")
+
+func _animate_worker(worker: Dictionary, moving: bool, working: bool) -> void:
+	var ph: float = worker["phase"]
+	var legs: Array = worker["legs"]
+	var arms: Array = worker["arms"]
+	if moving:
+		(legs[0] as Node3D).rotation.x = sin(ph * 9.0) * 0.55
+		(legs[1] as Node3D).rotation.x = -sin(ph * 9.0) * 0.55
+		(arms[0] as Node3D).rotation.x = -sin(ph * 9.0) * 0.4
+		(arms[1] as Node3D).rotation.x = sin(ph * 9.0) * 0.4
+	elif working:
+		(legs[0] as Node3D).rotation.x = 0.0
+		(legs[1] as Node3D).rotation.x = 0.0
+		(arms[0] as Node3D).rotation.x = -0.5
+		(arms[1] as Node3D).rotation.x = -1.5 + absf(sin(ph * 7.0)) * 0.9
+	else:
+		(legs[0] as Node3D).rotation.x = 0.0
+		(legs[1] as Node3D).rotation.x = 0.0
+		(arms[0] as Node3D).rotation.x = sin(ph * 1.6) * 0.08
+		(arms[1] as Node3D).rotation.x = -sin(ph * 1.6) * 0.08
+
+func _update_port_worker2(delta: float) -> void:
+	# v0.091: second worker. Idle by the warehouse; only when the
+	# crane AND forklift are both broken does he take the crane
+	# (worker 1 takes the forklift), so both repairs run at once.
+	# A single breakdown stays worker 1's job, as before
+	if port_worker2.is_empty() or forklift == null:
+		return
+	var node: Node3D = port_worker2["node"]
+	port_worker2["phase"] = float(port_worker2["phase"]) + delta
+	var moving := false
+	var working := false
+	if crane_broken and (fork_broken or bool(port_worker2.get("engaged", false))):
+		# once he has taken the crane he finishes it, even if the
+		# forklift comes back first (worker 1 then waits / idles)
+		port_worker2["engaged"] = true
+		# stand east of the crane's far leg (worker 1's side is
+		# the forklift), facing the gantry
+		var stand := Vector3(72.6, PORT_DECK_Y, crane_z - 1.3)
+		var to := Vector2(stand.x - node.position.x,
+			stand.z - node.position.z)
+		if to.length() > 0.35:
+			var step := to.normalized() * minf(delta * 2.7, to.length())
+			node.position.x += step.x
+			node.position.z += step.y
+			node.rotation.y = atan2(step.x, step.y)
+			moving = true
+		else:
+			working = true
+			node.rotation.y = atan2(71.0 - node.position.x,
+				crane_z - node.position.z)
+			crane_repair_t -= delta
+			if crane_repair_t <= 0.0 and crane_broken:
+				crane_broken = false
+				crane_hp = 8
+				crane_repairs += 1
+				dual_repairs += 1
+				port_worker2["engaged"] = false
+				crane_frame.position.y = 0.0
+				_update_port_sign()
+				_show_notice("作業員2がクレーンを直した！並行修理で荷降ろし再開")
+	else:
+		port_worker2["engaged"] = false
+		var to_home := Vector2(port_worker2_home.x - node.position.x,
+			port_worker2_home.z - node.position.z)
+		if to_home.length() > 0.4:
+			var step2 := to_home.normalized() * minf(delta * 2.2, to_home.length())
+			node.position.x += step2.x
+			node.position.z += step2.y
+			node.rotation.y = atan2(step2.x, step2.y)
+			moving = true
+		else:
+			node.rotation.y = PI / 2.0 + sin(float(port_worker2["phase"]) * 0.4 + 1.0) * 0.35
+	node.position.y = PORT_DECK_Y
+	_animate_worker(port_worker2, moving, working)
+
+func _update_port_worker(delta: float) -> void:
+	# v0.087/v0.089: idle by the warehouse; when the forklift or
+	# the crane breaks he walks to it (forklift first), hammers
+	# for a few seconds, and the machine is whole again. When
+	# both are broken, worker 2 repairs the crane in parallel
+	_update_port_worker2(delta)
+	if port_worker.is_empty() or forklift == null:
+		return
+	var node: Node3D = port_worker["node"]
+	port_worker["phase"] = float(port_worker["phase"]) + delta
+	var moving := false
+	var working := false
+	if crane_broken and not fork_broken \
+			and not bool(port_worker2.get("engaged", false)):
+		# stand west of the crane's near leg, facing it
+		var cstand := Vector3(69.6, PORT_DECK_Y, crane_z + 1.3)
+		var cto := Vector2(cstand.x - node.position.x,
+			cstand.z - node.position.z)
+		if cto.length() > 0.35:
+			var cstep := cto.normalized() * minf(delta * 2.7, cto.length())
+			node.position.x += cstep.x
+			node.position.z += cstep.y
+			node.rotation.y = atan2(cstep.x, cstep.y)
+			moving = true
+		else:
+			working = true
+			node.rotation.y = atan2(71.0 - node.position.x,
+				crane_z - node.position.z)
+			crane_repair_t -= delta
+			if crane_repair_t <= 0.0:
+				crane_broken = false
+				crane_hp = 8
+				crane_repairs += 1
+				crane_frame.position.y = 0.0
+				_update_port_sign()
+				_show_notice("港作業員がクレーンを直した！荷降ろし再開")
+	elif fork_broken:
+		# stand at the machine's left side, facing it
+		var side := Vector3(-_fork_forward().z, 0, _fork_forward().x)
+		var stand := forklift.position + side * 1.7
+		stand.y = PORT_DECK_Y
+		var to := Vector2(stand.x - node.position.x,
+			stand.z - node.position.z)
+		if to.length() > 0.35:
+			var step := to.normalized() * minf(delta * 2.7, to.length())
+			node.position.x += step.x
+			node.position.z += step.y
+			node.rotation.y = atan2(step.x, step.y)
+			moving = true
+		else:
+			working = true
+			node.rotation.y = atan2(forklift.position.x - node.position.x,
+				forklift.position.z - node.position.z)
+			fork_repair_t -= delta
+			if fork_repair_t <= 0.0:
+				fork_broken = false
+				fork_hp = 6
+				fork_repairs += 1
+				forklift.rotation.z = 0.0
+				if fork_driver:
+					fork_driver.visible = true
+				_update_port_sign()
+				_show_notice("港作業員がフォークリフトを直した！積荷がまた動く")
+	else:
+		var to_home := Vector2(port_worker_home.x - node.position.x,
+			port_worker_home.z - node.position.z)
+		if to_home.length() > 0.4:
+			var step2 := to_home.normalized() * minf(delta * 2.2, to_home.length())
+			node.position.x += step2.x
+			node.position.z += step2.y
+			node.rotation.y = atan2(step2.x, step2.y)
+			moving = true
+		else:
+			node.rotation.y = PI / 2.0 + sin(float(port_worker["phase"]) * 0.4) * 0.35
+	node.position.y = PORT_DECK_Y
+	var ph: float = port_worker["phase"]
+	var legs: Array = port_worker["legs"]
+	var arms: Array = port_worker["arms"]
+	if moving:
+		(legs[0] as Node3D).rotation.x = sin(ph * 9.0) * 0.55
+		(legs[1] as Node3D).rotation.x = -sin(ph * 9.0) * 0.55
+		(arms[0] as Node3D).rotation.x = -sin(ph * 9.0) * 0.4
+		(arms[1] as Node3D).rotation.x = sin(ph * 9.0) * 0.4
+	elif working:
+		(legs[0] as Node3D).rotation.x = 0.0
+		(legs[1] as Node3D).rotation.x = 0.0
+		(arms[0] as Node3D).rotation.x = -0.5
+		# hammer arm swings down onto the machine
+		(arms[1] as Node3D).rotation.x = -1.5 + absf(sin(ph * 7.0)) * 0.9
+	else:
+		(legs[0] as Node3D).rotation.x = 0.0
+		(legs[1] as Node3D).rotation.x = 0.0
+		(arms[0] as Node3D).rotation.x = sin(ph * 1.6) * 0.08
+		(arms[1] as Node3D).rotation.x = -sin(ph * 1.6) * 0.08
+	# smoke while broken: dark puffs from the engine, thinning as
+	# the repair nears done (reuses the steam puff update)
+	if fork_broken:
+		fork_smoke_timer -= delta
+		if fork_smoke_timer <= 0.0:
+			fork_smoke_timer = 0.35
+			var mi := MeshInstance3D.new()
+			var sph := SphereMesh.new()
+			sph.radius = 0.42
+			sph.height = 0.84
+			sph.radial_segments = 10
+			sph.rings = 6
+			mi.mesh = sph
+			var mat := _mat()
+			mat.albedo_color = Color(0.16, 0.16, 0.18, 0.6)
+			mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+			mi.material_override = mat
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mi.position = forklift.position - _fork_forward() * 0.7 + Vector3(
+				rng.randf_range(-0.25, 0.25), 2.35, rng.randf_range(-0.25, 0.25))
+			add_child(mi)
+			steam_puffs.append({"mi": mi, "t": 0.0})
+	if crane_broken:
+		crane_smoke_timer -= delta
+		if crane_smoke_timer <= 0.0:
+			crane_smoke_timer = 0.35
+			var cmi := MeshInstance3D.new()
+			var csph := SphereMesh.new()
+			csph.radius = 0.5
+			csph.height = 1.0
+			csph.radial_segments = 10
+			csph.rings = 6
+			cmi.mesh = csph
+			var cmat := _mat()
+			cmat.albedo_color = Color(0.16, 0.16, 0.18, 0.6)
+			cmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			cmat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+			cmi.material_override = cmat
+			cmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			cmi.position = Vector3(crane_x, 13.4, crane_z) + Vector3(
+				rng.randf_range(-0.3, 0.3), 0.0, rng.randf_range(-0.3, 0.3))
+			add_child(cmi)
+			steam_puffs.append({"mi": cmi, "t": 0.0})
+
 func _update_forklift(delta: float) -> void:
 	if forklift == null:
 		return
+	_update_port_worker(delta)
+	if fork_broken:
+		return  # dead machine: crates wait on the pier (v0.087)
 	port_crates = port_crates.filter(func(c): return is_instance_valid(c))
 	var stock0 := warehouse_crates.size()
 	warehouse_crates = warehouse_crates.filter(
@@ -7426,7 +8294,65 @@ func _export_crate_waiting() -> bool:
 			return true
 	return false
 
+func _update_falling_loads(delta: float) -> void:
+	# v0.091: gravity on a dropped crane container. It lands on the
+	# pier deck (or the ship / water if it hung over them); a pier
+	# crate under it is crushed first - that crate fractures into
+	# its own pieces - and the container falls on through.
+	for i in range(falling_loads.size() - 1, -1, -1):
+		var f: Dictionary = falling_loads[i]
+		var body: RigidBody3D = f["body"]
+		if not is_instance_valid(body) or body.is_queued_for_deletion():
+			falling_loads.remove_at(i)
+			continue
+		var vy: float = float(f["vy"]) - 9.8 * delta
+		body.position.y += vy * delta
+		body.rotation.z += float(f["spin"]) * delta
+		var base_y := SEA_Y + 0.4  # water if it hung past the pier
+		if body.position.x >= 55.0 and body.position.x <= 80.5 \
+				and body.position.z >= 5.0 and body.position.z <= 19.0:
+			base_y = PORT_DECK_Y + 0.8
+		elif ship_state == "docked" and body.position.x > 80.5:
+			base_y = 6.5  # on the ship's deck containers
+		var victim: RigidBody3D = null
+		var land_y := base_y
+		for c in port_crates + warehouse_crates:
+			if c == body or not is_instance_valid(c) \
+					or c.is_queued_for_deletion():
+				continue
+			if absf(c.position.x - body.position.x) < 2.2 \
+					and absf(c.position.z - body.position.z) < 1.4 \
+					and c.position.y + 1.6 > land_y:
+				land_y = c.position.y + 1.6
+				victim = c
+		if body.position.y > land_y:
+			f["vy"] = vy
+			continue
+		body.position.y = land_y
+		if victim != null and vy < -3.0:
+			# the falling container crushes the cargo under it:
+			# that crate itself breaks into flying pieces, then
+			# the container keeps falling toward the deck
+			port_crates.erase(victim)
+			warehouse_crates.erase(victim)
+			_fracture_block(victim, victim.position, 6.0, 10.0,
+				"金属・鉱石")
+			victim.queue_free()
+			crane_load_crushes += 1
+			destroyed += 1
+			_play_sfx("boom", 0.8)
+			_show_notice("落ちたコンテナが桟橋の積荷を潰した！")
+			f["vy"] = vy * 0.25
+			continue
+		body.rotation.z = clampf(body.rotation.z, -0.06, 0.06)
+		crane_load_drops += 1
+		_play_sfx("crack", 0.7)
+		falling_loads.remove_at(i)
+		_update_port_sign()
+		_update_hud()
+
 func _update_port(delta: float) -> void:
+	_update_falling_loads(delta)
 	if crane_frame == null:
 		return
 	if ship_state == "docked" and not ship_grounded \
@@ -7437,9 +8363,13 @@ func _update_port(delta: float) -> void:
 		crane_load.visible = false
 		ship_dock_timer = maxf(ship_dock_timer, 240.0)
 		_show_notice("倉庫が満杯！貨物船へ輸出を始める（1個¥1,500）")
-	var exporting := export_active and ship_state == "docked" \
+	if crane_broken and ship_state == "docked":
+		ship_dock_timer = maxf(ship_dock_timer, 30.0)  # ship waits
+	var exporting := not crane_broken and export_active \
+			and ship_state == "docked" \
 			and not ship_grounded and _export_crate_waiting()
-	var working := ship_state == "docked" and not ship_grounded \
+	var working := not crane_broken and ship_state == "docked" \
+		and not ship_grounded \
 		and ship_dock_crates < 3 and not export_active
 	var tx := 76.0
 	var tz := 12.0
@@ -7467,8 +8397,8 @@ func _update_port(delta: float) -> void:
 				tx = slot.x; tz = slot.z; ty = slot.y + 1.75
 			5:  # hook back up empty
 				tx = slot.x; tz = slot.z; ty = 11.5
-	var step_x := 2.4 * delta
-	var step_y := 1.7 * delta
+	var step_x := 0.0 if crane_broken else 2.4 * delta
+	var step_y := 0.0 if crane_broken else 1.7 * delta
 	crane_x = move_toward(crane_x, tx, step_x)
 	crane_z = move_toward(crane_z, tz, step_x)
 	crane_hook_y = move_toward(crane_hook_y, ty, step_y)
@@ -7857,9 +8787,9 @@ func _build_hud() -> void:
 	help.offset_right = -16
 	help.offset_top = 172
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	help.text = "WASD移動・マウス視点・タップで真ん中を壊す
-E装備 B水道具 R松明 T松明購入 Hランプ F乗降 Qブレード V袋 M祭り飯
-スマホ: 左ドラッグ移動・右ドラッグ視点・右タップで壊す"
+	help.text = "タップで手持ちを使う（装備なら真ん中を壊す）
+下のホットバーで持ち物切替（1〜5）袋があれば瓦礫は袋へ
+E装備強化 B水道具 R松明 F乗降 V袋を売る"
 	help.add_theme_font_size_override("font_size", 17)
 	help.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
 	help.add_theme_constant_override("shadow_offset_x", 1)
@@ -7870,9 +8800,9 @@ E装備 B水道具 R松明 T松明購入 Hランプ F乗降 Qブレード V袋 M
 	debug_label.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	debug_label.offset_left = 12
 	debug_label.offset_right = -186
-	debug_label.offset_top = -12
+	debug_label.offset_top = -86
 	debug_label.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	debug_label.offset_bottom = -12
+	debug_label.offset_bottom = -86
 	debug_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 	debug_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	debug_label.add_theme_font_size_override("font_size", 15)
@@ -7888,7 +8818,7 @@ E装備 B水道具 R松明 T松明購入 Hランプ F乗降 Qブレード V袋 M
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.084 起動中…"
+	debug_label.text = "DEBUG v0.092 起動中…"
 	layer.add_child(debug_label)
 	# crosshair: attacks hit the centre of the screen
 	var cross := Label.new()
@@ -8004,6 +8934,66 @@ E装備 B水道具 R松明 T松明購入 Hランプ F乗降 Qブレード V袋 M
 	if jp_font: ride_prompt.font = jp_font
 	ride_prompt.visible = false
 	add_child(ride_prompt)
+	# hotbar (v0.092): five square slots, bottom centre, tap or 1-5
+	var bar := HBoxContainer.new()
+	bar.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	bar.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	bar.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	bar.offset_top = -76
+	bar.offset_bottom = -8
+	bar.add_theme_constant_override("separation", 4)
+	layer.add_child(bar)
+	for i in HOTBAR_SLOTS:
+		var slot_btn := Button.new()
+		slot_btn.custom_minimum_size = Vector2(64, 64)
+		slot_btn.add_theme_font_size_override("font_size", 15)
+		if jp_font: slot_btn.add_theme_font_override("font", jp_font)
+		var idx := i
+		slot_btn.pressed.connect(func() -> void: _select_hotbar(idx))
+		bar.add_child(slot_btn)
+		hotbar_btns.append(slot_btn)
+	bag_popup_label = Label.new()
+	bag_popup_label.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	bag_popup_label.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	bag_popup_label.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	bag_popup_label.offset_top = -152
+	bag_popup_label.offset_bottom = -116
+	bag_popup_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	bag_popup_label.add_theme_font_size_override("font_size", 24)
+	bag_popup_label.add_theme_color_override("font_color",
+		Color(1.0, 0.9, 0.45))
+	bag_popup_label.add_theme_color_override("font_shadow_color",
+		Color(0, 0, 0, 0.85))
+	bag_popup_label.add_theme_constant_override("shadow_offset_x", 2)
+	bag_popup_label.add_theme_constant_override("shadow_offset_y", 2)
+	if jp_font: bag_popup_label.add_theme_font_override("font", jp_font)
+	bag_popup_label.visible = false
+	layer.add_child(bag_popup_label)
+	_refresh_hotbar()
+
+func _refresh_hotbar() -> void:
+	if hotbar_btns.size() != HOTBAR_SLOTS:
+		return
+	var texts := [
+		"%s\n装備" % TOOLS[tool_level]["name"],
+		"%s\n%.1fkg" % [BAGS[bag_level]["name"], bag_kg],
+		"ポンプ\n水道具" if pump_owned else "バケツ\n%dL" % int(bucket_litres),
+		"松明\n%d本" % torches,
+		"携行缶\n20L" if carrying_can else "携行缶\nなし",
+	]
+	for i in HOTBAR_SLOTS:
+		var btn: Button = hotbar_btns[i]
+		btn.text = texts[i]
+		var style := StyleBoxFlat.new()
+		style.bg_color = Color(0.08, 0.08, 0.1, 0.62)
+		style.set_border_width_all(3 if i == hotbar_slot else 1)
+		style.border_color = Color(1.0, 0.85, 0.25) \
+			if i == hotbar_slot else Color(0.75, 0.75, 0.75, 0.8)
+		style.set_corner_radius_all(4)
+		btn.add_theme_stylebox_override("normal", style)
+		btn.add_theme_stylebox_override("hover", style)
+		btn.add_theme_stylebox_override("pressed", style)
+		btn.add_theme_stylebox_override("focus", style)
 
 func _update_context_buttons() -> void:
 	# v0.084 (user correction): no button for an action that cannot be
@@ -8036,8 +9026,7 @@ func _update_context_buttons() -> void:
 					ride_prompt.position = n.position + Vector3(0, 2.9, 0)
 			elif ride_prompt:
 				ride_prompt.visible = false
-	if pump_owned and bucket_root:
-		bucket_root.visible = false
+	_refresh_held_views()
 	if water_btn:
 		water_btn.visible = not riding
 		if pump_owned:
@@ -8051,6 +9040,7 @@ func _update_context_buttons() -> void:
 			player.position.z).distance_to(RUBBLE_SHOP_POS) < 4.5
 
 func _update_hud() -> void:
+	_refresh_hotbar()
 	var tool: Dictionary = TOOLS[tool_level]
 	var next_text := ""
 	if tool_level + 1 < TOOLS.size():
@@ -8078,7 +9068,7 @@ func _update_hud() -> void:
 	var heavy := ""
 	if _bag_load_factor() < 0.92:
 		heavy = " 重い-%d%%" % int(round((1.0 - _bag_load_factor()) * 100.0))
-	hud_label.text += "\n袋 %s %.0f/%.0fkg ¥%d %s%s" % [
+	hud_label.text += "\n袋 %s %.1f/%.0fkg ¥%d %s%s" % [
 		bag_now["name"], bag_kg, bag_now["cap"], _bag_payout(),
 		_bag_breakdown_text(), heavy]
 	if flour_kg >= FLOUR_SACK_KG:
@@ -8169,7 +9159,12 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 	var color := Color(0.8, 0.72, 0.6)
 	if mesh_node.material_override is StandardMaterial3D:
 		color = (mesh_node.material_override as StandardMaterial3D).albedo_color
-	var xf := body.global_transform
+	# v0.092 root cause of "bag never fills": a freshly added soil
+	# body's global_transform is still identity in the same frame,
+	# so dug pieces spawned at the world origin and fell away
+	# underground. Every fracture body is parented to this root at
+	# the origin, so the local transform IS the world transform.
+	var xf := body.transform
 	# cut positions per axis (fractions), irregular
 	var cuts := []
 	for axis in 3:
@@ -8190,6 +9185,8 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 				var local := (lo + hi) * 0.5 * size - size * 0.5
 				var piece := RigidBody3D.new()
 				piece.collision_mask = 3
+				# thin soil flakes must not tunnel through the heightfield
+				piece.continuous_cd = 1  # CCD cast-ray
 				piece.mass = maxf(0.05, psize.x * psize.y * psize.z * 2.0)
 				piece.physics_material_override = PhysicsMaterial.new()
 				piece.physics_material_override.bounce = 0.2
@@ -8208,9 +9205,9 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 				pmat.roughness = 0.95
 				pmesh.material_override = pmat
 				piece.add_child(pmesh)
+				piece.transform = Transform3D(xf.basis, xf * local)
 				add_child(piece)
-				piece.global_transform = Transform3D(xf.basis, xf * local)
-				var away := (piece.global_position - center)
+				var away := (xf * local - center)
 				away.y = absf(away.y) * 0.6 + 0.35
 				piece.apply_central_impulse(away.normalized() * rng.randf_range(1.2, 3.2) * piece.mass + Vector3.UP * 1.4 * piece.mass)
 				piece.apply_torque_impulse(Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)) * 0.05 * piece.mass)
@@ -8220,7 +9217,7 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 				piece.set_meta("rubble_kg", kg)
 				piece.set_meta("rubble_yen", maxi(1, int(round(kg * yen_per_kg))))
 				piece.set_meta("rubble_material", material)
-				piece.set_meta("rubble_born_msec", Time.get_ticks_msec())
+				piece.set_meta("rubble_born_frame", Engine.get_physics_frames())
 				fragments.append(piece)
 				if fragments.size() > 420:
 					fragments = fragments.slice(fragments.size() - 420)
@@ -8241,9 +9238,32 @@ func smash() -> void:
 	if smash_cooldown > 0.0:
 		return
 	smash_cooldown = 0.28
+	# v0.092 hotbar: tap uses what your hand holds. Tool digs/breaks
+	# at the centre aim; bucket/pump, torch and jerrycan do their
+	# job; the bag shows its contents (or sells at the yard).
+	match hotbar_slot:
+		1:
+			if Vector2(player.position.x, player.position.z) \
+					.distance_to(RUBBLE_SHOP_POS) < 4.5:
+				_use_bag()
+			else:
+				_show_notice("袋 %s %.1f/%.0fkg（今売れば¥%d）村の瓦礫買取所で売れる"
+					% [BAGS[bag_level]["name"], bag_kg,
+					float(BAGS[bag_level]["cap"]), _bag_payout()])
+			return
+		2:
+			_use_water_tool()
+			return
+		3:
+			place_torch()
+			return
+		4:
+			_use_jerrycan()
+			return
 	swing_t = 0.0
 	var tool: Dictionary = TOOLS[tool_level]
 	var radius: float = tool["radius"]
+	var reach: float = tool.get("reach", 4.5)
 	var from := camera.global_position
 	var dir := -camera.global_transform.basis.z
 	var target := from + dir * 14.0
@@ -8251,11 +9271,16 @@ func smash() -> void:
 	var query := PhysicsRayQueryParameters3D.create(from, target)
 	query.exclude = [player.get_rid()]
 	var hit := space.intersect_ray(query)
-	var center: Vector3
-	if hit:
-		center = hit["position"]
-	else:
-		center = from + dir * 6.0
+	if not hit:
+		return
+	var center: Vector3 = hit["position"]
+	# v0.092: a hand tool only reaches so far. Digging ground 10 m
+	# ahead left the pieces far outside the bag's suction, which
+	# read as "the bag never fills" - now say so and dig nothing.
+	if from.distance_to(center) > reach:
+		_show_notice("遠すぎる！%sは%.0fm先まで。近づいて掘ろう"
+			% [tool["name"], reach])
+		return
 	_explode(center, radius, int(tool["power"]), tool_level, yaw)
 
 func _explode(center: Vector3, radius: float, power: int = 99,
@@ -8311,6 +9336,10 @@ func _explode(center: Vector3, radius: float, power: int = 99,
 					heights[idx] = maxf(heights[idx] - depth, -22.0)
 					changed = true
 	if changed:
+		if power >= 6:
+			_play_sfx("boom")
+		elif tool_idx >= 0:
+			_play_sfx("dig", 1.15 - float(tool_idx) * 0.09)
 		_rebuild_terrain_region(center, dig_r)
 		money += maxi(2, int(radius * 14))
 		destroyed += maxi(1, int(radius * 6))
@@ -8336,10 +9365,22 @@ func _explode(center: Vector3, radius: float, power: int = 99,
 		add_child(soil)
 		_fracture_block(soil, center + Vector3(0, -0.4, 0), 2.0, 60.0, "土")
 		soil.queue_free()
+	if not changed and power >= 6:
+		_play_sfx("boom")
 	_explode_blocks(center, radius, power)
 
 func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
 	var destroyed_before := destroyed
+	# v0.087: the forklift is a real machine, not scenery - a hit
+	# that reaches it with iron-shovel power or better dents it
+	if forklift != null and not fork_broken and power >= 3 \
+			and center.distance_to(forklift.position + Vector3(0, 1.1, 0)) \
+				< radius + 1.5:
+		_damage_forklift(maxi(1, power - 2), center)
+	# v0.089: same for the gantry crane legs / beam
+	if crane_frame != null and not crane_broken and power >= 3 \
+			and _crane_hit(center, radius):
+		_damage_crane(maxi(1, power - 2), center)
 	# break destructible blocks in range into fragments
 	var space := get_world_3d().direct_space_state
 	var shape_query := PhysicsShapeQueryParameters3D.new()
@@ -8416,6 +9457,8 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
 	if destroyed == destroyed_before:
 		_update_hud()
 		return
+	if radius < 2.6:
+		_play_sfx("crack", clampf(1.25 - radius * 0.12, 0.8, 1.25))
 	# the village notices: blocks broken on the surface near the
 	# village raise the wanted level (digging soil does not)
 	if center.y > -2.0 and Vector2(center.x, center.z).length() < 48.0:
@@ -8464,6 +9507,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		yaw -= event.relative.x * 0.0026
 		pitch = clampf(pitch - event.relative.y * 0.0026, -1.35, 1.35)
+	if event is InputEventKey and event.pressed \
+			and event.keycode >= KEY_1 and event.keycode <= KEY_5:
+		_select_hotbar(event.keycode - KEY_1)
 	if event is InputEventKey and event.pressed and event.keycode == KEY_E:
 		_upgrade()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_R:
@@ -8687,8 +9733,10 @@ func _physics_process(delta: float) -> void:
 	else:
 		_walk(delta, input_dir)
 	_update_engine_audio(delta)
+	_update_siren_audio(delta)
+	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.084 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.092 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -9478,7 +10526,7 @@ func _run_selftest() -> void:
 	var loose := []
 	for piece in fragments:
 		if is_instance_valid(piece) and piece.has_meta("rubble_kg"):
-			piece.set_meta("rubble_born_msec", 0)
+			piece.set_meta("rubble_born_frame", 0)
 			loose.append(piece)
 	check.call("fracture pieces are rubble (%d pieces)" % loose.size(),
 		loose.size() >= 6)
@@ -9506,7 +10554,7 @@ func _run_selftest() -> void:
 	extra_block.queue_free()
 	for piece in fragments:
 		if is_instance_valid(piece) and piece.has_meta("rubble_kg"):
-			piece.set_meta("rubble_born_msec", 0)
+			piece.set_meta("rubble_born_frame", 0)
 			piece.global_position = _bag_mouth()
 	var collected_before := rubble_collected
 	_update_rubble_bag(0.1)
@@ -10123,9 +11171,239 @@ func _run_selftest() -> void:
 		_update_ship(0.25)
 	check.call("grounded ship lists on the shoal (%.2f rad)" % ship_list,
 		ship_list > 0.2 and ship_speed == 0.0)
+	# refloat (v0.086): undug shoal holds her; digging the seabed
+	# out from under the hull frees her and she backs into the lane
+	for i in 40:
+		_update_ship(0.25)
+	check.call("undug shoal keeps ship grounded",
+		ship_grounded and not ship_refloating)
+	var gfwd := Vector3(sin(ship_yaw), 0, cos(ship_yaw))
+	for k in range(-2, 5):
+		var dp: Vector3 = ship_pos + gfwd * float(k) * 2.4
+		for j in 4:
+			_explode(Vector3(dp.x, height_at(dp.x, dp.z), dp.z),
+				3.4, 99)
+	var gpos0 := ship_pos
+	for i in 200:
+		_update_ship(0.25)
+		if not ship_grounded:
+			break
+	check.call("digging shoal refloats ship (moved %.0fm list %.2f)"
+		% [ship_pos.distance_to(gpos0), ship_list],
+		not ship_grounded and ship_refloats >= 1
+		and ship_pos.distance_to(gpos0) > 14.0 and ship_list < 0.02)
 	day_hour = 9.0
 	_update_daynight(0.0)
-# context buttons (v0.084): ride only near a vehicle, exit only
+# forklift damage & repair (v0.087): spoon cannot dent it, iron
+	# shovel can; broken it drops its load and stops, the port
+	# worker walks over, hammers, and work resumes
+	fork_broken = false
+	fork_hp = 6
+	fork_state = "idle"
+	fork_route.clear()
+	forklift.position = Vector3(69.5, PORT_DECK_Y, 12.0)
+	forklift.rotation.y = PI / 2.0
+	forklift.rotation.z = 0.0
+	if fork_driver:
+		fork_driver.visible = true
+	var fc0 := _port_block(Vector3(74.5, PORT_DECK_Y + 0.8, 8.6),
+		Vector3(3.4, 1.6, 1.8), Color(0.85, 0.45, 0.12), 2, 900)
+	fc0.set_meta("port_cargo", true)
+	port_crates.append(fc0)
+	var fork_hit := forklift.position + Vector3(0, 2.1, 0)
+	_explode_blocks(fork_hit, 0.55, 1)  # spoon
+	check.call("spoon cannot dent forklift (hp %d)" % fork_hp,
+		fork_hp == 6 and not fork_broken)
+	_explode_blocks(fork_hit, 1.6, 3)  # iron shovel
+	check.call("iron shovel dents forklift (hp %d)" % fork_hp,
+		fork_hp == 5 and not fork_broken)
+	# carrying the crate when it breaks: load is set down, not lost
+	port_crates.erase(fc0)
+	fork_crate = fc0
+	fork_dest = "warehouse"
+	fork_carry_y = PORT_DECK_Y + 2.2
+	fc0.position = forklift.position + Vector3(2.8, 2.2, 0)
+	var delivered0 := fork_delivered
+	var repairs0 := fork_repairs
+	_damage_forklift(99, fork_hit)
+	check.call("broken forklift drops load on pier",
+		fork_broken and fork_crate == null and fc0 in port_crates
+		and absf(fc0.position.y - (PORT_DECK_Y + 0.8)) < 0.01
+		and not fork_driver.visible)
+	for i in 8:
+		_update_forklift(0.25)
+	check.call("broken forklift stops port work",
+		fork_broken and fork_delivered == delivered0
+		and fc0 in port_crates)
+	for i in 400:
+		_update_forklift(0.25)
+		if not fork_broken:
+			break
+	check.call("port worker repairs forklift (repairs %d)" % fork_repairs,
+		not fork_broken and fork_hp == 6 and fork_repairs > repairs0
+		and fork_driver.visible and forklift.rotation.z == 0.0)
+	for i in 1200:
+		_update_forklift(0.25)
+		if fork_delivered > delivered0:
+			break
+	check.call("repaired forklift resumes deliveries (%d)" % fork_delivered,
+		fork_delivered > delivered0)
+	# crane damage & repair (v0.089): spoon cannot dent the gantry,
+	# iron shovel can; broken it drops its hanging container to the
+	# pier, unloading stops with the ship waiting, the port worker
+	# repairs it, and unloading resumes
+	crane_broken = false
+	crane_hp = 8
+	crane_phase = 0
+	crane_x = 76.0
+	crane_z = 12.0
+	crane_hook_y = 11.5
+	crane_load.visible = false
+	export_active = false
+	while warehouse_crates.size() >= 6:
+		warehouse_crates.pop_back()  # keep this an unloading test
+	ship_state = "docked"
+	ship_grounded = false
+	ship_dock_crates = 0
+	ship_dock_timer = 999.0
+	var crane_hit := Vector3(71.0, PORT_DECK_Y + 2.0, crane_z)
+	_explode_blocks(crane_hit, 0.55, 1)  # spoon
+	check.call("spoon cannot dent crane (hp %d)" % crane_hp,
+		crane_hp == 8 and not crane_broken)
+	_explode_blocks(crane_hit, 1.6, 3)  # iron shovel
+	check.call("iron shovel dents crane (hp %d)" % crane_hp,
+		crane_hp == 7 and not crane_broken)
+	# hanging container when it breaks: falls to the pier, not lost
+	crane_load.visible = true
+	var unloaded_c0 := port_unloaded
+	var crane_repairs0 := crane_repairs
+	_damage_crane(99, crane_hit)
+	check.call("broken crane drops container on pier",
+		crane_broken and not crane_load.visible
+		and port_unloaded == unloaded_c0 + 1
+		and crane_frame.position.y < 0.0)
+	var crane_x0 := crane_x
+	ship_dock_timer = 10.0
+	for i in 8:
+		_update_port(0.25)
+	check.call("broken crane stops unloading, ship waits",
+		crane_broken and crane_x == crane_x0
+		and ship_dock_timer >= 29.0)
+	for i in 600:
+		_update_port(0.25)
+		if not crane_broken:
+			break
+	check.call("port worker repairs crane (repairs %d)" % crane_repairs,
+		not crane_broken and crane_hp == 8
+		and crane_repairs > crane_repairs0
+		and crane_frame.position.y == 0.0)
+	var unloaded_c1 := port_unloaded
+	for i in 600:
+		_update_port(0.25)
+		if port_unloaded > unloaded_c1:
+			break
+	check.call("repaired crane resumes unloading (%d)" % port_unloaded,
+		port_unloaded > unloaded_c1)
+	ship_state = "sail"
+	ship_dock_crates = 0
+	crane_phase = 0
+	crane_x = 76.0
+	crane_z = 12.0
+	crane_hook_y = 11.5
+	crane_load.visible = false
+	# dual repair (v0.091): crane + forklift broken together ->
+	# two workers hammer in parallel, both machines come back
+	crane_broken = false
+	crane_hp = 8
+	crane_phase = 0
+	crane_x = 76.0
+	crane_z = 12.0
+	crane_hook_y = 11.5
+	crane_load.visible = false
+	fork_broken = false
+	fork_hp = 6
+	fork_crate = null
+	fork_state = "idle"
+	fork_route.clear()
+	forklift.position = Vector3(69.5, PORT_DECK_Y, 12.0)
+	forklift.rotation.y = PI / 2.0
+	forklift.rotation.z = 0.0
+	if fork_driver:
+		fork_driver.visible = true
+	(port_worker["node"] as Node3D).position = port_worker_home
+	(port_worker2["node"] as Node3D).position = port_worker2_home
+	ship_state = "sail"
+	export_active = false
+	var dual0 := dual_repairs
+	var fork_repairs_d0 := fork_repairs
+	_damage_forklift(99, forklift.position + Vector3(0, 2.0, 0))
+	_damage_crane(99, Vector3(71.0, PORT_DECK_Y + 2.0, crane_z))
+	check.call("both machines broken together",
+		fork_broken and crane_broken
+		and not port_worker2.is_empty())
+	var fork_t0 := fork_repair_t
+	var crane_t0 := crane_repair_t
+	for i in 20:
+		_update_port(0.25)
+	check.call("two workers repair in parallel (fork %.1f crane %.1f)"
+		% [fork_repair_t, crane_repair_t],
+		fork_repair_t < fork_t0 and crane_repair_t < crane_t0)
+	for i in 400:
+		_update_port(0.25)
+		if not fork_broken and not crane_broken:
+			break
+	check.call("parallel repair restores both (dual %d)" % dual_repairs,
+		not fork_broken and not crane_broken
+		and fork_repairs > fork_repairs_d0 and dual_repairs > dual0)
+	# falling crane load (v0.091): dropped from the hook it falls
+	# under gravity (no teleport to the deck), crushes the pier
+	# crate under it, and lands on the deck itself
+	crane_broken = false
+	crane_hp = 8
+	crane_x = 74.5
+	crane_z = 12.0
+	crane_hook_y = 11.5
+	crane_load.visible = true
+	ship_state = "sail"
+	export_active = false
+	var victim := _port_block(Vector3(74.5, PORT_DECK_Y + 0.8, 12.0),
+		Vector3(3.4, 1.6, 1.8), Color(0.2, 0.6, 0.3), 2, 900)
+	victim.set_meta("port_cargo", true)
+	port_crates.append(victim)
+	var crushes0 := crane_load_crushes
+	var drops0 := crane_load_drops
+	_damage_crane(99, Vector3(71.0, PORT_DECK_Y + 2.0, crane_z))
+	var falling_body: RigidBody3D = null
+	if falling_loads.size() > 0:
+		falling_body = falling_loads[falling_loads.size() - 1]["body"]
+	check.call("dropped container starts at hook height",
+		falling_body != null
+		and falling_body.position.y > PORT_DECK_Y + 4.0)
+	var fall_y0: float = falling_body.position.y if falling_body else 0.0
+	for i in 4:
+		_update_falling_loads(0.1)
+	check.call("dropped container falls under gravity",
+		falling_body != null and falling_body.position.y < fall_y0 - 0.2
+		and falling_body.position.y > PORT_DECK_Y + 2.0)
+	for i in 60:
+		_update_falling_loads(0.1)
+		if falling_loads.is_empty():
+			break
+	check.call("falling container crushes pier cargo (crushes %d)"
+		% crane_load_crushes,
+		crane_load_crushes > crushes0
+		and not is_instance_valid(victim) or victim.is_queued_for_deletion())
+	check.call("crushed-through container lands on deck",
+		falling_loads.is_empty() and crane_load_drops > drops0
+		and falling_body != null
+		and absf(falling_body.position.y - (PORT_DECK_Y + 0.8)) < 0.05)
+	crane_broken = false
+	crane_hp = 8
+	crane_frame.position.y = 0.0
+	crane_x = 76.0
+	crane_z = 12.0
+	crane_hook_y = 11.5
+	# context buttons (v0.084): ride only near a vehicle, exit only
 	# riding, one water slot (bucket replaced by pump), bag at yard only
 	riding_dozer = false
 	riding_tank = false
@@ -10179,6 +11457,126 @@ func _run_selftest() -> void:
 	check.call("engine stops on empty tank", not engine_player.playing)
 	riding_dozer = false
 	dozer_speed = 0.0
+	# effect sounds (v0.085): dig / crack / boom actually trigger
+	var dig_before := int(sfx_counts["dig"])
+	var dig_at2 := Vector3(-2.0, height_at(-2.0, 23.5), 23.5)
+	_explode(dig_at2, 0.55, 1, 0, 0.0)
+	check.call("dig sound on spoon dig",
+		int(sfx_counts["dig"]) > dig_before)
+	sfx_last_msec.clear()
+	var boom_before := int(sfx_counts["boom"])
+	_explode(Vector3(-6.0, height_at(-6.0, 23.5), 23.5), 3.6, 6, 4, 0.0)
+	check.call("boom sound on dynamite blast",
+		int(sfx_counts["boom"]) > boom_before)
+	sfx_last_msec.clear()
+	var crack_before := int(sfx_counts["crack"])
+	_play_sfx("crack")
+	check.call("crack sound pool plays",
+		sfx_players.size() == 8
+		and int(sfx_counts["crack"]) > crack_before)
+	# siren / fireworks / sheep sounds (v0.088)
+	patrol_active = false
+	for i in 30:
+		_update_siren_audio(0.1)
+	check.call("siren silent while parked", not siren_player.playing)
+	patrol_active = true
+	patrol_car.position = player.position + Vector3(8.0, 0.0, 0.0)
+	for i in 30:
+		_update_siren_audio(0.1)
+	var siren_near := siren_level
+	check.call("siren sounds while dispatched (level %.2f)" % siren_near,
+		siren_player.playing and siren_near > 0.7)
+	patrol_car.position = player.position + Vector3(80.0, 0.0, 0.0)
+	for i in 30:
+		_update_siren_audio(0.1)
+	check.call("siren fades with distance (%.2f<%.2f)" % [siren_level, siren_near],
+		siren_level < siren_near - 0.3)
+	patrol_active = false
+	for i in 40:
+		_update_siren_audio(0.1)
+	check.call("siren stops when heat is off", not siren_player.playing)
+	sfx_last_msec.clear()
+	var launch_before := int(sfx_counts["launch"])
+	_launch_firework()
+	check.call("firework launch whistle",
+		int(sfx_counts["launch"]) > launch_before)
+	sfx_last_msec.clear()
+	var burst_before := int(sfx_counts["burst"])
+	_burst_firework(player.position + Vector3(0, 18, 0),
+		Color(1.0, 0.5, 0.3), false)
+	check.call("firework burst crackle",
+		int(sfx_counts["burst"]) > burst_before)
+	sfx_last_msec.clear()
+	var baa_before := int(sfx_counts["baa"])
+	if not mobs.is_empty():
+		(mobs[0]["node"] as Node3D).position = \
+			player.position + Vector3(3.0, -1.0, 0.0)
+	sheep_bleat_timer = 0.0
+	_update_sheep_bleats(0.1)
+	check.call("nearby sheep bleats",
+		int(sfx_counts["baa"]) > baa_before)
+	# v0.092 user reports: (1) digging never filled the bag,
+	# (2) the bucket floated like a placed object -> Minecraft-style
+	# hotbar. Real play check, last because it runs live physics:
+	# stand at spawn, aim down at ground ~2.6 m ahead, dig once
+	# with the spoon through smash(), stand still, and the soil
+	# pieces must fly, land, and be sucked into the carried bag.
+	riding_dozer = false
+	riding_tank = false
+	riding_airship = false
+	bag_level = 0
+	_clear_bag()
+	tool_level = 0
+	crime_points = 0.0
+	_select_hotbar(0)
+	for piece in fragments:
+		if is_instance_valid(piece):
+			piece.queue_free()
+	fragments.clear()
+	player.position = Vector3(24, height_at(24, 42) + 0.2, 42)
+	player.velocity = Vector3.ZERO
+	yaw = 0.0
+	pitch = -0.7
+	player.rotation.y = yaw
+	camera.rotation.x = pitch
+	smash_cooldown = 0.0
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	player.velocity = Vector3.ZERO
+	var collected_before_dig := rubble_collected
+	smash()
+	for i in 200:
+		await get_tree().physics_frame
+	check.call("spoon dig at play distance fills bag (%.1fkg, +%d pieces)"
+		% [bag_kg, rubble_collected - collected_before_dig],
+		bag_kg >= 1.0 and rubble_collected > collected_before_dig)
+	check.call("bag slot shows the weight (%.1fkg)" % bag_kg,
+		hotbar_btns.size() == HOTBAR_SLOTS
+		and String(hotbar_btns[1].text).contains("%.1fkg" % bag_kg))
+	# aiming far ahead digs nothing and says why, instead of
+	# leaving pieces where the bag can never reach them
+	var kg_before_far := bag_kg
+	pitch = -0.12
+	camera.rotation.x = pitch
+	smash_cooldown = 0.0
+	smash()
+	check.call("far dig refused with reach notice (%s)" % notice,
+		notice.contains("遠すぎる") and bag_kg == kg_before_far)
+	pitch = -0.55
+	camera.rotation.x = pitch
+	# hotbar selection is what the hand holds: bucket slot shows
+	# the bucket (with hand) and hides the spoon, bag slot the bag
+	_select_hotbar(2)
+	check.call("bucket slot holds bucket in hand, spoon hidden",
+		bucket_root.visible and not tool_view.visible
+		and not bag_root.visible and bucket_root.get_child_count() >= 8)
+	_select_hotbar(1)
+	check.call("bag slot holds bag in hand",
+		bag_root.visible and not bucket_root.visible
+		and bag_fill_view.visible)
+	_select_hotbar(0)
+	check.call("tool slot holds spoon in hand",
+		tool_view.visible and not bag_root.visible)
 	print("SELFTEST DONE fails=%d" % fails.size())
 	get_tree().quit(1 if fails.size() > 0 else 0)
 
@@ -10776,6 +12174,25 @@ func _take_shot(place: String) -> void:
 			yaw = atan2(-(ship_pos.x - player.position.x),
 				-(ship_pos.z - player.position.z))
 			pitch = -0.24
+		"refloat":
+			# grounded, shoal dug out, backing off upright (v0.086)
+			ship_pos = Vector3(78.0, SEA_Y, -28.0)
+			ship_yaw = -PI / 2.0 + 0.25
+			_ground_ship()
+			for i in 40:
+				_update_ship(0.25)
+			var rfwd := Vector3(sin(ship_yaw), 0, cos(ship_yaw))
+			for k in range(-2, 5):
+				var rp: Vector3 = ship_pos + rfwd * float(k) * 2.4
+				for j in 4:
+					_explode(Vector3(rp.x,
+						height_at(rp.x, rp.z), rp.z), 3.4, 99)
+			for i in 24:
+				_update_ship(0.25)
+			player.position = Vector3(58.0, 15.0, -52.0)
+			yaw = atan2(-(ship_pos.x - player.position.x),
+				-(ship_pos.z - player.position.z))
+			pitch = -0.24
 		"port":
 			# ship alongside, crane mid-cycle with a container
 			# hanging over the pier, warehouse behind
@@ -10837,6 +12254,96 @@ func _take_shot(place: String) -> void:
 			yaw = atan2(-(68.5 - player.position.x),
 				-(11.0 - player.position.z))
 			pitch = -0.18
+		"forkrepair":
+			# forklift broken and listing, smoke up, worker hammering
+			# at its side, dropped crate waiting on the pier
+			var rc := _port_block(Vector3(74.5, PORT_DECK_Y + 0.8, 8.6),
+				Vector3(3.4, 1.6, 1.8), Color(0.85, 0.45, 0.12), 2, 900)
+			rc.set_meta("port_cargo", true)
+			port_crates.append(rc)
+			fork_crate = rc
+			fork_dest = "warehouse"
+			rc.position = forklift.position + Vector3(2.8, 2.2, 0)
+			_damage_forklift(99, forklift.position + Vector3(0, 2.0, 0))
+			for i in 90:
+				_update_forklift(0.25)
+				_update_fires(0.25)  # age the smoke puffs
+				if fork_repair_t < 4.5:
+					break
+			ship_pos = Vector3(84.0, SEA_Y, -50.0)
+			ship.position = ship_pos
+			player.position = Vector3(75.0, PORT_DECK_Y + 2.6, 18.0)
+			yaw = atan2(-(69.5 - player.position.x),
+				-(12.0 - player.position.z))
+			pitch = -0.22
+		"cranerepair":
+			# crane broken mid-unload: container dropped on the
+			# pier, frame sagging, smoke up, worker hammering the leg
+			ship_state = "docked"
+			ship_dock_timer = 999.0
+			ship_pos = Vector3(83.0, SEA_Y, 12.0)
+			ship_yaw = PI
+			ship.position = ship_pos
+			ship.rotation.y = PI
+			crane_phase = 0
+			for i in 52:
+				_update_port(0.25)
+			_damage_crane(99, Vector3(71.0, PORT_DECK_Y + 2.0, crane_z))
+			for i in 120:
+				_update_port(0.25)
+				_update_fires(0.25)  # age the smoke puffs
+				if crane_repair_t < 5.5:
+					break
+			player.position = Vector3(84.0, 9.0, 29.0)
+			yaw = atan2(-(70.0 - player.position.x),
+				-(12.5 - player.position.z))
+			pitch = -0.16
+		"dualrepair":
+			# crane + forklift both broken: worker 1 hammers the
+			# forklift, worker 2 (green vest) the crane leg, at once
+			ship_state = "docked"
+			ship_dock_timer = 999.0
+			ship_pos = Vector3(83.0, SEA_Y, 12.0)
+			ship_yaw = PI
+			ship.position = ship_pos
+			ship.rotation.y = PI
+			crane_phase = 0
+			crane_z = 12.0
+			_damage_forklift(99, forklift.position + Vector3(0, 2.0, 0))
+			_damage_crane(99, Vector3(71.0, PORT_DECK_Y + 2.0, crane_z))
+			for i in 160:
+				_update_port(0.25)
+				_update_fires(0.25)  # age the smoke puffs
+				if fork_repair_t < 4.0 and crane_repair_t < 6.0:
+					break
+			player.position = Vector3(79.0, 7.5, 21.0)
+			yaw = atan2(-(70.0 - player.position.x),
+				-(11.5 - player.position.z))
+			pitch = -0.2
+		"craneload":
+			# crane just broke with a container hanging over pier
+			# cargo: the load is mid-fall above the crate it will crush
+			ship_state = "docked"
+			ship_dock_timer = 999.0
+			ship_pos = Vector3(83.0, SEA_Y, 12.0)
+			ship_yaw = PI
+			ship.position = ship_pos
+			ship.rotation.y = PI
+			var vc := _port_block(Vector3(74.5, PORT_DECK_Y + 0.8, 12.0),
+				Vector3(3.4, 1.6, 1.8), Color(0.2, 0.6, 0.3), 2, 900)
+			vc.set_meta("port_cargo", true)
+			port_crates.append(vc)
+			crane_x = 74.5
+			crane_z = 12.0
+			crane_hook_y = 11.5
+			crane_load.visible = true
+			_damage_crane(99, Vector3(71.0, PORT_DECK_Y + 2.0, crane_z))
+			for i in 5:
+				_update_falling_loads(0.1)
+			player.position = Vector3(82.0, 8.0, 24.0)
+			yaw = atan2(-(74.5 - player.position.x),
+				-(12.0 - player.position.z))
+			pitch = -0.14
 		"buttons_far":
 			# spawn: no vehicle near -> no 乗る/降りる, one バケツ button
 			player.position = Vector3(0, height_at(0, 27) + 1.7, 27)
@@ -10868,6 +12375,45 @@ func _take_shot(place: String) -> void:
 			yaw = atan2(-(POND_POS.x - player.position.x),
 				-(POND_POS.y - player.position.z))
 			pitch = -0.18
+		"bucketheld":
+			# bucket held by its handle in hand, water inside (v0.092)
+			bucket_litres = BUCKET_MAX
+			if bucket_water_view:
+				bucket_water_view.visible = true
+			_select_hotbar(2)
+			player.position = Vector3(POND_POS.x + 4.5,
+				height_at(POND_POS.x + 4.5, POND_POS.y + 4.0) + 0.2,
+				POND_POS.y + 4.0)
+			yaw = atan2(-(POND_POS.x - player.position.x),
+				-(POND_POS.y - player.position.z))
+			pitch = -0.3
+		"bagheld":
+			# bag held by its knot, brown fill inside (v0.092)
+			bag_kg = 18.0
+			bag_value = 54
+			_refresh_bag_view()
+			_select_hotbar(1)
+			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+			yaw = 0.0
+			pitch = -0.3
+		"digbag":
+			# v0.092: one real spoon dig at play distance, wait for
+			# the pieces to land and be sucked in, then hold the bag
+			tool_level = 0
+			_select_hotbar(0)
+			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+			player.velocity = Vector3.ZERO
+			yaw = 0.0
+			pitch = -0.55
+			player.rotation.y = yaw
+			camera.rotation.x = pitch
+			smash_cooldown = 0.0
+			smash()
+			for i in 80:
+				await get_tree().physics_frame
+			_select_hotbar(1)
+			if help_label:
+				help_label.visible = false
 		"vault":
 			player.position = Vector3(-54.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
@@ -10881,7 +12427,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v0.084 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.092 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
