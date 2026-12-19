@@ -62,7 +62,7 @@ var torches_bought := 0        # v0.095: lifetime torches bought, selftest
 const TORCH_PACK_COST := 100   # v0.095: 10 torches for ¥100, buyable from hotbar
 const TORCH_PACK_COUNT := 10
 var placed_torches: Array = [] # {root, light, flame, phase, normal}
-# v0.104 (user report: torch flame white, wall behind it pitch black):
+# v0.105 (user report: torch flame white, wall behind it pitch black):
 # Compatibility renderer caps lights per object (default 8) and big
 # walls/floors intersect dozens of omni lights, so the nearest torch
 # was dropped from the list. Only lights near the player stay enabled
@@ -168,7 +168,7 @@ var bombs_dropped := 0
 var air_up_btn: Button
 var air_down_btn: Button
 var air_touch_lift := 0.0         # -1/0/1 from the phone lift buttons
-const AIRSHIP_HOME := Vector2(23.0, 12.0)  # moored east of the village
+const AIRSHIP_HOME := Vector2(32.0, 8.0)  # vehicle lot, east district (v0.105)
 var cannon_cooldown := 0.0
 var shells: Array = []            # {node, vel, t} live cannon shells
 var shells_fired := 0
@@ -205,19 +205,19 @@ var fund_stalls_built := 0         # extra stalls each new house brings (v0.071)
 var fund_sign_labels: Array = []
 var fund_shop_timer := 4.0         # villagers shopping at stalls
 const FUND_LAMP_COST := 3000
-const FUND_LAMP_SPOTS := [Vector2(0.0, 21.5), Vector2(-9.0, 10.0),
-	Vector2(9.0, 8.0), Vector2(0.0, -6.0)]
+const FUND_LAMP_SPOTS := [Vector2(-7.0, 20.0), Vector2(7.0, 20.0),
+	Vector2(-16.0, 14.0), Vector2(18.0, 20.0)]
 const FUND_HOUSE_COST := 12000
-const FUND_HOUSE_PLOTS := [Vector2(-17.0, 3.0), Vector2(19.0, -6.0),
-	Vector2(-15.0, -17.0)]
+const FUND_HOUSE_PLOTS := [Vector2(-24.0, -6.0), Vector2(24.0, -14.0),
+	Vector2(-16.0, -20.0)]
 const FUND_HOUSE_WALLS := [Color(0.9, 0.82, 0.66), Color(0.84, 0.88, 0.8),
 	Color(0.92, 0.8, 0.76)]
 const FUND_HOUSE_ROOFS := [Color(0.3, 0.5, 0.7), Color(0.75, 0.4, 0.2),
 	Color(0.45, 0.35, 0.6)]
 const FUND_VILLAGER_SHIRTS := [Color(0.85, 0.6, 0.2), Color(0.55, 0.3, 0.75),
 	Color(0.2, 0.7, 0.65)]
-const FUND_STALL_SPOTS := [Vector2(-8.5, 16.0), Vector2(8.0, 16.0),
-	Vector2(-7.0, 10.5)]
+const FUND_STALL_SPOTS := [Vector2(-22.5, 9.0), Vector2(-12.0, 6.0),
+	Vector2(-22.0, 3.0)]  # market district, west (v0.105)
 const FUND_STALL_NAMES := ["綿あめ ¥250", "フランク ¥350", "りんごあめ ¥300"]
 # v0.101: every villager has one favorite festival food; sharing
 # that one raises favor twice as fast as any other food
@@ -228,6 +228,17 @@ const FUND_STALL_CANOPIES := [Color(0.9, 0.45, 0.7), Color(0.9, 0.55, 0.15),
 	Color(0.75, 0.2, 0.35)]
 const FUND_STALL_GOODS := [Color(0.98, 0.8, 0.9), Color(0.75, 0.4, 0.2),
 	Color(0.85, 0.25, 0.2)]
+# town building (v0.105, user report: everything was piled on the
+# spawn point and the bag yard looked like a takoyaki stall). The
+# spawn front is an open plaza; shops live in districts 10-20 m
+# apart joined by roads. Ruins and marked building plots wait
+# north/south: pay at the plot sign and a villager scaffolds it
+# and builds it in stages - nothing pops in instantly. Built
+# things are real blocks: breakable, rubble-sellable, rebuildable.
+var town_plots: Array = []  # {pos,name,cost,state,stage,t,specs,sign,scaffold,kind}
+var town_built := 0         # plots finished, selftest
+var smithy_timer := 60.0    # smithy order income once built
+var shop_plot := -1         # plot the big shop button would build
 var firework_rockets: Array = []   # {node, vel, t, fuse, color} (v0.067)
 var firework_sparks: Array = []    # {node, vel, t, life} burst sparks
 var firework_timer := 1.2          # countdown to next launch
@@ -241,7 +252,7 @@ var firework_flash_t := 0.0
 const FIREWORK_COLORS := [Color(1.0, 0.35, 0.3), Color(1.0, 0.75, 0.25),
 	Color(0.4, 0.9, 0.45), Color(0.35, 0.6, 1.0), Color(0.85, 0.45, 1.0),
 	Color(1.0, 0.55, 0.8)]
-const MARKET_SPOTS := [Vector2(-3.0, 17.0), Vector2(2.5, 16.0), Vector2(-0.5, 12.5)]
+const MARKET_SPOTS := [Vector2(-19.0, 9.0), Vector2(-15.0, 6.0), Vector2(-19.0, 3.0)]  # west district (v0.105)
 const FLOUR_SACK_KG := 10.0
 const FLOUR_SACK_YEN := 300
 var fuel := 100.0                  # litres in the tank (v0.040)
@@ -264,7 +275,7 @@ var villagers: Array = []         # village builders who rebuild houses (v0.045)
 # police & wanted level (v0.073): breaking village blocks raises
 # crime points; officers from the koban chase you, catching you
 # costs a fine, and lying low (far away / underground) cools it off
-const KOBAN_POS := Vector2(6.5, 19.0)  # police box east of spawn
+const KOBAN_POS := Vector2(18.0, 14.0)  # east district (v0.105)
 var officers: Array = []          # {node, legs, arms, phase, dir, timer, extra}
 var crime_points := 0.0
 var crime_cooldown := 0.0         # seconds since the last crime
@@ -284,7 +295,7 @@ var patrol_speed := 0.0
 var patrol_active := false
 var patrol_warmup := 0.0          # siren spin-up before it rolls
 var patrol_catches := 0           # times the car caught you, selftest
-const PATROL_HOME := Vector2(11.6, 19.6)  # parking spot by the koban
+const PATROL_HOME := Vector2(22.5, 14.6)  # parking spot by the koban
 # army (v0.076): keep breaking things at three stars and the
 # crime points climb to a fourth star; an army truck rolls in
 # from the village edge and three soldiers chase on foot, faster
@@ -487,7 +498,7 @@ const BAGS := [
 	{"name": "吸引トレーラー", "cap": 9000.0, "range": 9.5, "speed": 16.0, "cost": 45000, "load": 0.12},
 	{"name": "惑星回収バキューム", "cap": 30000.0, "range": 12.0, "speed": 24.0, "cost": 200000, "load": 0.06},
 ]
-const RUBBLE_SHOP_POS := Vector2(-5.2, 24.6)  # buy-back yard by spawn
+const RUBBLE_SHOP_POS := Vector2(-16.0, 26.0)  # SW yard district (v0.105)
 var bag_level := 0
 var bag_kg := 0.0              # rubble weight inside the bag right now
 var bag_value := 0             # base yen of contents, before market
@@ -536,12 +547,12 @@ var food_view: Node3D           # held festival food (hotbar slot 5)
 var pump_view: Node3D           # held pump unit after the upgrade
 const PUMP_COST := 8000
 const PUMP_RATE := 400.0           # litres per second = 8 buckets a second
-const POND_POS := Vector2(-7.0, 20.0)  # village pond, in sight of spawn
+const POND_POS := Vector2(-20.0, 19.0)  # west district pond (v0.105)
 const CAN_COST := 500
 const CAN_LITRES := 20.0
 const FUEL_MAX := 100.0
 const FUEL_PRICE := 30             # yen per litre; full tank = ¥3,000
-const PUMP_POS := Vector2(16.5, 21.0)  # gas station east of the dozer spot
+const PUMP_POS := Vector2(17.0, 30.0)  # gas station, SE district (v0.105)
 var notice := ""                  # short HUD message (purchase hints etc.)
 var notice_timer := 0.0
 const DOZER_COST := 30000
@@ -606,6 +617,7 @@ func _ready() -> void:
 	_build_waterwheel()
 	_build_streetlamps()
 	_build_night_market()
+	_build_town()
 	_build_bulldozer()
 	_build_tank()
 	_build_airship()
@@ -1498,8 +1510,11 @@ func _generate_heights() -> void:
 			# so the sea has depth, seaweed and fish. Inland stays dry.
 			var sea_t := smoothstep(64.0, 90.0, d)
 			h = lerpf(h, -4.5 + _noise(x * 0.5, z * 0.5) * 0.4, sea_t)
-			if d < 26.0:
-				h = lerpf(4.0, h, d / 26.0)  # flat village plateau
+			var vd := Vector2(x, z - 10.0).length()
+			if vd < 38.0:
+				# flat town plateau covering every district (v0.105):
+				# plaza, market west, koban/gas east, plots north
+				h = lerpf(4.0, h, smoothstep(27.0, 38.0, vd))
 			# village pond basin (v0.046): a real bounded hollow, so the
 			# pond water inside it can drop when scooped and rise when poured
 			var pd := Vector2(x, z).distance_to(POND_POS)
@@ -2201,7 +2216,7 @@ func _build_bulldozer() -> void:
 	# front blade. The blade is the weapon: driving into a house breaks
 	# the actual wall/foundation blocks (power 5), it does not fake it.
 	dozer = Node3D.new()
-	var start := Vector3(7.5, 0, 19.0)
+	var start := Vector3(14.0, 0, 20.0)  # vehicle lot (v0.105)
 	start.y = height_at(start.x, start.z) + 0.05
 	dozer.position = start
 	dozer.rotation.y = dozer_yaw
@@ -2265,13 +2280,12 @@ func _build_bulldozer() -> void:
 		Vector3(3.6, 0.22, 0.3))
 	dozer_edge.rotation.x = -0.28
 	# sign board facing spawn
-	var gy := height_at(11.2, 22.8)
-	_static_box(Vector3(11.2, gy + 0.5, 22.8), Vector3(0.14, 1.0, 0.14),
+	var gy := height_at(14.0, 23.6)
+	_static_box(Vector3(14.0, gy + 0.5, 23.6), Vector3(0.14, 1.0, 0.14),
 		Color(0.4, 0.3, 0.2))
-	_static_box(Vector3(11.2, gy + 1.35, 22.8), Vector3(2.7, 0.85, 0.12),
+	_static_box(Vector3(14.0, gy + 1.35, 23.6), Vector3(2.7, 0.85, 0.12),
 		Color(0.35, 0.25, 0.16))
-	# label sits proud of the board face (board half-depth 0.06)
-	_sign("ブルドーザー ¥30,000\nそばでF：買って乗る Q:ブレード", Vector3(11.2, gy + 1.35, 22.86), 0.0, 0.55)
+	_sign("乗り物置き場\nブルドーザー ¥30,000 そばでF：買って乗る", Vector3(14.0, gy + 1.35, 23.66), 0.0, 0.55)
 
 func _build_tank() -> void:
 	# second vehicle (v0.062): olive tracked tank parked west of spawn.
@@ -2279,7 +2293,7 @@ func _build_tank() -> void:
 	# player's aim and a tap/click fires a real shell that flies, drops
 	# a little, and explodes where it lands (power 6, radius 2.6 m).
 	tank = Node3D.new()
-	var start := Vector3(-14.0, 0, 18.0)
+	var start := Vector3(-22.0, 0, 34.0)  # south lot (v0.105)
 	start.y = height_at(start.x, start.z) + 0.05
 	tank.position = start
 	tank.rotation.y = tank_yaw
@@ -2339,12 +2353,12 @@ func _build_tank() -> void:
 	_part(tank, unit_box, Vector3(1.12, 3.62, 1.95), Color(0.85, 0.2, 0.18),
 		Vector3(0.55, 0.3, 0.05))
 	# sign board facing spawn
-	var gy := height_at(-10.6, 21.6)
-	_static_box(Vector3(-10.6, gy + 0.5, 21.6), Vector3(0.14, 1.0, 0.14),
+	var gy := height_at(-22.0, 30.2)
+	_static_box(Vector3(-22.0, gy + 0.5, 30.2), Vector3(0.14, 1.0, 0.14),
 		Color(0.4, 0.3, 0.2))
-	_static_box(Vector3(-10.6, gy + 1.35, 21.6), Vector3(2.9, 0.85, 0.12),
+	_static_box(Vector3(-22.0, gy + 1.35, 30.2), Vector3(2.9, 0.85, 0.12),
 		Color(0.3, 0.34, 0.2))
-	_sign("戦車 ¥80,000\nそばでF：買って乗る タップで主砲", Vector3(-10.6, gy + 1.35, 21.66), 0.0, 0.5)
+	_sign("戦車 ¥80,000\nそばでF：買って乗る タップで主砲", Vector3(-22.0, gy + 1.35, 30.26), 0.0, 0.5)
 
 
 func _build_airship() -> void:
@@ -3232,13 +3246,29 @@ func _build_rubble_shop() -> void:
 		var sz := cz - 0.9 + float(i) * 0.62
 		_part(self, sack_mesh, Vector3(sx, height_at(sx, sz) + 0.3, sz),
 			sack_colors[i], Vector3(0.55, 0.62 + float(i) * 0.16, 0.55))
+	# container ribs + corner posts so it reads as a steel container
+	for i in 7:
+		_static_box(Vector3(cx - 1.5 + float(i) * 0.5, gy + 0.75, cz - 1.04),
+			Vector3(0.14, 1.5, 0.08), teal.darkened(0.18))
+	# weighbridge scale in front: flat plate + dial post
+	_static_box(Vector3(cx + 0.4, gy + 0.09, cz + 2.2),
+		Vector3(2.2, 0.18, 1.6), Color(0.62, 0.62, 0.6))
+	_static_box(Vector3(cx + 1.9, gy + 0.8, cz + 2.2),
+		Vector3(0.14, 1.6, 0.14), Color(0.35, 0.35, 0.38))
+	_static_box(Vector3(cx + 1.9, gy + 1.75, cz + 2.2),
+		Vector3(0.62, 0.5, 0.14), Color(0.92, 0.9, 0.82))
+	_sign("秤", Vector3(cx + 1.9, gy + 1.75, cz + 2.29), 0.0, 0.5)
+	# big name board above, live price board below it
 	for side in [-1.0, 1.0]:
-		_static_box(Vector3(cx + side * 2.0, gy + 1.55, cz + 0.95),
-			Vector3(0.12, 1.3, 0.12), Color(0.4, 0.3, 0.2))
-	_static_box(Vector3(cx, gy + 2.05, cz + 0.95),
-		Vector3(4.4, 1.35, 0.12), Color(0.35, 0.25, 0.16))
+		_static_box(Vector3(cx + side * 2.0, gy + 1.9, cz + 0.95),
+			Vector3(0.14, 2.0, 0.14), Color(0.4, 0.3, 0.2))
+	_static_box(Vector3(cx, gy + 2.95, cz + 0.95),
+		Vector3(4.6, 1.0, 0.12), Color(0.1, 0.4, 0.38))
+	_sign("瓦礫買取・袋", Vector3(cx, gy + 2.95, cz + 1.03), 0.0, 0.85)
+	_static_box(Vector3(cx, gy + 1.95, cz + 0.95),
+		Vector3(4.4, 0.95, 0.12), Color(0.35, 0.25, 0.16))
 	market_sign_labels = _sign(_market_sign_text(),
-		Vector3(cx, gy + 2.05, cz + 1.02), 0.0, 0.4)
+		Vector3(cx, gy + 1.95, cz + 1.02), 0.0, 0.4)
 
 func _waterwheel_flow() -> float:
 	# downstream flow strength at the wheel (v0.063): a full dam lake
@@ -3447,8 +3477,8 @@ func _build_streetlamps() -> void:
 	pole_mesh.bottom_radius = 0.1
 	pole_mesh.height = 3.4
 	pole_mesh.radial_segments = 8
-	var lamp_xz := [Vector2(-5.5, 18.5), Vector2(5.5, 18.5),
-		Vector2(-12.5, 3.0), Vector2(11.5, 1.0),
+	var lamp_xz := [Vector2(-6.0, 20.0), Vector2(6.0, 20.0),
+		Vector2(-16.0, 10.0), Vector2(18.0, 18.0),
 		Vector2(-5.0, -13.0), Vector2(15.0, -6.0)]
 	for xz in lamp_xz:
 		_add_streetlamp(xz)
@@ -3602,6 +3632,335 @@ func _add_market_stall(xz: Vector2, stall_name: String, price: int,
 		"name": stall_name, "price": price,
 		"food": stall_name.split(" ")[0]})
 
+
+# ---------- town districts, ruins & building plots (v0.105) ----------
+func _road(a: Vector2, b: Vector2, width := 2.2) -> void:
+	# dirt road segments hugging the ground, plaza to each district
+	var seg := BoxMesh.new()
+	seg.size = Vector3.ONE
+	var length := a.distance_to(b)
+	var steps := maxi(1, int(length / 1.6))
+	var yaw_r := atan2(b.x - a.x, b.y - a.y)
+	for i in steps:
+		var t := (float(i) + 0.5) / float(steps)
+		var px := lerpf(a.x, b.x, t)
+		var pz := lerpf(a.y, b.y, t)
+		var m := _part(self, seg, Vector3(px, height_at(px, pz) + 0.028, pz),
+			Color(0.55, 0.45, 0.32).darkened(0.06 * float(i % 2)),
+			Vector3(width, 0.05, length / float(steps) + 0.15))
+		m.rotation.y = yaw_r
+		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+func _district_sign(text: String, xz: Vector2, board: Color) -> void:
+	var gy := height_at(xz.x, xz.y)
+	for sx in [-1.5, 1.5]:
+		_static_box(Vector3(xz.x + sx, gy + 1.1, xz.y),
+			Vector3(0.16, 2.2, 0.16), Color(0.4, 0.3, 0.2))
+	_static_box(Vector3(xz.x, gy + 2.35, xz.y), Vector3(3.6, 1.15, 0.14), board)
+	_sign(text, Vector3(xz.x, gy + 2.35, xz.y + 0.09), 0.0, 0.62)
+
+func _build_town() -> void:
+	# open plaza in front of spawn: gravel disc, roads to districts,
+	# one signpost. First sight = plaza, sheep, ruins, road, houses.
+	# no plaza disc: a mesh sheet would hide spoon dents dug in it
+	_road(Vector2(0, 27), Vector2(0, -4))            # north: houses/plots
+	_road(Vector2(0, 20), Vector2(-17, 12))          # west: market/pond
+	_road(Vector2(-13, 15), Vector2(-16, 24))        # SW: rubble yard
+	_road(Vector2(0, 20), Vector2(18, 16))           # east: koban/vehicles
+	_road(Vector2(12, 19), Vector2(17, 28))          # SE: gas station
+	_road(Vector2(0, 20), Vector2(0, 36))            # south gate plot
+	var gy := height_at(4.6, 22.0)
+	_static_box(Vector3(4.6, gy + 1.0, 22.0), Vector3(0.16, 2.0, 0.16),
+		Color(0.42, 0.32, 0.2))
+	_static_box(Vector3(4.6, gy + 1.95, 22.0), Vector3(3.2, 1.15, 0.12),
+		Color(0.36, 0.26, 0.16))
+	_sign("広場\n西：夜市場・池・買取 東：交番・給油所\n北：家・廃墟・建築予定地",
+		Vector3(4.6, gy + 1.95, 22.08), 0.0, 0.4)
+	_district_sign("夜市場\n夜に屋台が開く", Vector2(-12.5, 13.5),
+		Color(0.55, 0.2, 0.3))
+	# ruins north of the plaza: broken stone walls, fallen blocks.
+	# Real destructible blocks - smash them and sell the rubble.
+	var stone := Color(0.5, 0.48, 0.45)
+	var rx := 6.0
+	var rz := 2.0
+	var rgy := height_at(rx, rz)
+	for i in 7:
+		if i in [3]:
+			continue  # collapsed gap
+		var hgt := 1 + (i * 7) % 3
+		for row in hgt:
+			var b := _block(Vector3(rx - 3.0 + i * 1.0, rgy + 0.35 + row * 0.68,
+				rz - 2.0), Vector3(0.95, 0.65, 0.5),
+				stone.darkened(0.07 * row), 2.0)
+			b.set_meta("hardness", 2)
+			b.set_meta("value", 60)
+	for i in 5:
+		var hgt2 := 1 + (i * 5) % 2
+		for row in hgt2:
+			var b2 := _block(Vector3(rx - 3.0, rgy + 0.35 + row * 0.68,
+				rz - 1.0 + i * 1.0), Vector3(0.5, 0.65, 0.95),
+				stone.darkened(0.05 * row), 2.0)
+			b2.set_meta("hardness", 2)
+			b2.set_meta("value", 60)
+	for i in 6:
+		var fb := _block(Vector3(rx + rng.randf_range(-2.5, 2.5),
+			height_at(rx, rz) + 0.3, rz + rng.randf_range(-1.0, 2.5)),
+			Vector3(0.8, 0.55, 0.7), stone.darkened(rng.randf_range(0.0, 0.2)), 1.6)
+		fb.rotation = Vector3(rng.randf_range(-0.4, 0.4),
+			rng.randf_range(0, TAU), rng.randf_range(-0.4, 0.4))
+		fb.set_meta("hardness", 2)
+		fb.set_meta("value", 60)
+	_district_sign("廃墟\n壊して瓦礫を売れる", Vector2(rx + 5.2, rz + 4.2),
+		Color(0.4, 0.4, 0.42))
+	# building plots: marked ground, price sign, material piles
+	_add_plot(Vector2(-9, -2), "house", "新しい家", 8000,
+		"住人が1人増える")
+	_add_plot(Vector2(16, -3), "smithy", "鍛冶屋", 20000,
+		"注文で収入が入る")
+	_add_plot(Vector2(0, 36), "fence", "木の柵と門", 5000,
+		"南の入口を守る（将来の襲撃対策）")
+
+func _plot_specs(kind: String, c: Vector2) -> Array:
+	# [pos, size, color, hardness, wood] in build order; revealed
+	# in thirds as the villager works (foundation -> walls -> roof)
+	var specs: Array = []
+	var gy := height_at(c.x, c.y)
+	if kind == "fence":
+		var wood := Color(0.55, 0.4, 0.24)
+		for i in 17:
+			var x := c.x - 8.0 + float(i)
+			if absf(x - c.x) < 1.6:
+				continue  # gate gap
+			specs.append([Vector3(x, gy + 0.75, c.y),
+				Vector3(0.22, 1.5, 0.22), wood, 1, true])
+			if i < 16 and absf(x + 0.5 - c.x) >= 1.6:
+				for ry in [0.55, 1.15]:
+					specs.append([Vector3(x + 0.5, gy + ry, c.y),
+						Vector3(1.0, 0.16, 0.1), wood.darkened(0.12), 1, true])
+		for gx in [-1.6, 1.6]:
+			specs.append([Vector3(c.x + gx, gy + 1.25, c.y),
+				Vector3(0.34, 2.5, 0.34), wood.darkened(0.2), 2, true])
+		specs.append([Vector3(c.x, gy + 2.55, c.y),
+			Vector3(3.6, 0.24, 0.3), wood.darkened(0.25), 2, true])
+		return specs
+	var wall := Color(0.9, 0.82, 0.66) if kind == "house" \
+		else Color(0.72, 0.62, 0.52)
+	var roof := Color(0.35, 0.5, 0.7) if kind == "house" \
+		else Color(0.45, 0.3, 0.28)
+	var stone := Color(0.5, 0.49, 0.46)
+	for i in 6:
+		var fx := c.x - 2.5 + float(i)
+		specs.append([Vector3(fx, gy + 0.25, c.y - 2.0),
+			Vector3(0.95, 0.5, 0.6), stone, 3, false])
+		specs.append([Vector3(fx, gy + 0.25, c.y + 2.0),
+			Vector3(0.95, 0.5, 0.6), stone, 3, false])
+	for row in 4:
+		var y := gy + 0.8 + row * 0.62
+		for i in 10:
+			var x := c.x - 2.25 + float(i) * 0.5
+			if row < 3 and i in [4, 5]:
+				continue  # door on the south face
+			specs.append([Vector3(x, y, c.y + 2.0),
+				Vector3(0.48, 0.6, 0.4), wall, 1, true])
+			specs.append([Vector3(x, y, c.y - 2.0),
+				Vector3(0.48, 0.6, 0.4), wall.darkened(0.05), 1, true])
+		for i in 8:
+			var z := c.y - 1.75 + float(i) * 0.5
+			specs.append([Vector3(c.x - 2.5, y, z),
+				Vector3(0.4, 0.6, 0.48), wall, 1, true])
+			specs.append([Vector3(c.x + 2.5, y, z),
+				Vector3(0.4, 0.6, 0.48), wall.darkened(0.05), 1, true])
+	for i in 3:
+		var t := float(i) / 2.0
+		for seg in 5:
+			var sx := c.x - 2.0 + float(seg)
+			specs.append([Vector3(sx, gy + 3.45 + t * 0.9, c.y - 2.0 + t * 1.7),
+				Vector3(0.95, 0.3, 1.5), roof, 1, true])
+			specs.append([Vector3(sx, gy + 3.45 + t * 0.9, c.y + 2.0 - t * 1.7),
+				Vector3(0.95, 0.3, 1.5), roof.darkened(0.08), 1, true])
+	if kind == "smithy":
+		# chimney + anvil block out front: reads as a smithy
+		for row in 5:
+			specs.append([Vector3(c.x + 1.8, gy + 3.2 + row * 0.55, c.y - 1.2),
+				Vector3(0.6, 0.55, 0.6), stone.darkened(0.15), 3, false])
+		specs.append([Vector3(c.x, gy + 0.45, c.y + 3.2),
+			Vector3(0.9, 0.5, 0.5), Color(0.3, 0.3, 0.34), 3, false])
+	return specs
+
+func _add_plot(c: Vector2, kind: String, plot_name: String,
+		cost: int, role: String) -> void:
+	var gy := height_at(c.x, c.y)
+	# marked ground: pale gravel pad + corner stakes + rope line
+	var pad := BoxMesh.new()
+	pad.size = Vector3.ONE
+	var w := 17.0 if kind == "fence" else 7.0
+	var d := 2.4 if kind == "fence" else 6.0
+	var pm := _part(self, pad, Vector3(c.x, gy + 0.04, c.y),
+		Color(0.74, 0.68, 0.55), Vector3(w, 0.08, d))
+	pm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for sx in [-w / 2, w / 2]:
+		for sz in [-d / 2, d / 2]:
+			_static_box(Vector3(c.x + sx, gy + 0.45, c.y + sz),
+				Vector3(0.14, 0.9, 0.14), Color(0.85, 0.5, 0.15))
+	# material piles waiting beside the plot
+	var pile := SphereMesh.new()
+	pile.radius = 0.7
+	pile.height = 0.9
+	pile.radial_segments = 10
+	pile.rings = 6
+	_part(self, pile, Vector3(c.x - w / 2 - 1.0, gy + 0.25, c.y + 1.0),
+		Color(0.55, 0.42, 0.28), Vector3(1.3, 0.8, 1.3))
+	_part(self, pile, Vector3(c.x - w / 2 - 1.0, gy + 0.25, c.y - 0.6),
+		Color(0.52, 0.5, 0.47), Vector3(1.1, 0.7, 1.1))
+	var sign_xz := Vector2(c.x, c.y + d / 2 + 1.6)
+	var sgy := height_at(sign_xz.x, sign_xz.y)
+	_static_box(Vector3(sign_xz.x, sgy + 0.8, sign_xz.y),
+		Vector3(0.16, 1.6, 0.16), Color(0.4, 0.3, 0.2))
+	_static_box(Vector3(sign_xz.x, sgy + 1.9, sign_xz.y),
+		Vector3(4.2, 1.35, 0.14), Color(0.3, 0.42, 0.3))
+	var labels := _sign("", Vector3(sign_xz.x, sgy + 1.9, sign_xz.y + 0.09),
+		0.0, 0.46)
+	# scaffold frame, shown while building
+	var scaffold := Node3D.new()
+	scaffold.position = Vector3(c.x, gy, c.y)
+	var pole := CylinderMesh.new()
+	pole.top_radius = 0.06
+	pole.bottom_radius = 0.06
+	pole.height = 3.6
+	pole.radial_segments = 8
+	var sw := w / 2 + 0.4
+	var sd := d / 2 + 0.4
+	for sx in [-sw, sw]:
+		for sz in [-sd, sd]:
+			_part(scaffold, pole, Vector3(sx, 1.8, sz), Color(0.6, 0.47, 0.3))
+	var plank := BoxMesh.new()
+	plank.size = Vector3.ONE
+	for sz in [-sd, sd]:
+		_part(scaffold, plank, Vector3(0, 2.2, sz), Color(0.66, 0.52, 0.34),
+			Vector3(w + 0.8, 0.1, 0.5))
+		_part(scaffold, plank, Vector3(0, 3.55, sz), Color(0.66, 0.52, 0.34),
+			Vector3(w + 0.8, 0.1, 0.5))
+	scaffold.visible = false
+	add_child(scaffold)
+	town_plots.append({"pos": c, "kind": kind, "name": plot_name,
+		"cost": cost, "role": role, "state": 0, "stage": 0, "t": 0.0,
+		"shown": 0, "specs": _plot_specs(kind, c), "sign": labels,
+		"scaffold": scaffold})
+	_refresh_plot_sign(town_plots.size() - 1)
+
+func _refresh_plot_sign(i: int) -> void:
+	var plot: Dictionary = town_plots[i]
+	var text := ""
+	match int(plot["state"]):
+		0:
+			text = "予定地：%s ¥%d\n近づいて建築を頼む・%s" % [
+				plot["name"], int(plot["cost"]), plot["role"]]
+		1:
+			text = "%sを建築中… %d/3\n村人が足場で建てている" % [
+				plot["name"], int(plot["stage"]) + 1]
+		_:
+			text = "%s（完成）\n%s・壊すこともできる" % [
+				plot["name"], plot["role"]]
+	for label in plot["sign"]:
+		(label as Label3D).text = text
+
+func _start_build(i: int) -> void:
+	if i < 0 or i >= town_plots.size():
+		return
+	var plot: Dictionary = town_plots[i]
+	if int(plot["state"]) != 0:
+		return
+	if money < int(plot["cost"]):
+		_show_notice("%sの建築は¥%d。お金が足りない（¥%d）瓦礫を売ろう" % [
+			plot["name"], int(plot["cost"]), money])
+		return
+	money -= int(plot["cost"])
+	plot["state"] = 1
+	plot["t"] = 0.0
+	(plot["scaffold"] as Node3D).visible = true
+	# nearest villager takes the job and carries planks over
+	var best: Dictionary = {}
+	var best_d := 1e9
+	for v in villagers:
+		var node: Node3D = v["node"]
+		var dd := Vector2(node.position.x, node.position.z) \
+			.distance_to(plot["pos"])
+		if dd < best_d:
+			best_d = dd
+			best = v
+	if not best.is_empty():
+		best["build"] = i
+	_show_notice("%sの建築を頼んだ ¥%d。村人が足場を組んで建て始める" % [
+		plot["name"], int(plot["cost"])])
+	_refresh_plot_sign(i)
+	_update_hud()
+
+func _reveal_plot_stage(i: int) -> void:
+	var plot: Dictionary = town_plots[i]
+	var specs: Array = plot["specs"]
+	var upto := int(ceil(float(specs.size()) \
+		* float(int(plot["stage"]) + 1) / 3.0))
+	while int(plot["shown"]) < upto:
+		var spec: Array = specs[int(plot["shown"])]
+		var b := _block(spec[0], spec[1], spec[2], 1.6)
+		b.set_meta("hardness", int(spec[3]))
+		b.set_meta("value", 70)
+		if bool(spec[4]):
+			b.set_meta("wood", true)
+		_register_rebuild(b, spec[0], spec[1], spec[2])
+		plot["shown"] = int(plot["shown"]) + 1
+
+func _update_town(delta: float) -> void:
+	for i in town_plots.size():
+		var plot: Dictionary = town_plots[i]
+		if int(plot["state"]) != 1:
+			continue
+		# construction only advances while its builder is on site
+		var on_site := false
+		for v in villagers:
+			if int(v.get("build", -1)) == i:
+				var node: Node3D = v["node"]
+				if Vector2(node.position.x, node.position.z) \
+						.distance_to(plot["pos"]) < 6.5:
+					on_site = true
+		if not on_site:
+			continue
+		plot["t"] = float(plot["t"]) + delta
+		if float(plot["t"]) < 6.0:
+			continue
+		plot["t"] = 0.0
+		_reveal_plot_stage(i)
+		plot["stage"] = int(plot["stage"]) + 1
+		if int(plot["stage"]) >= 3:
+			plot["state"] = 2
+			(plot["scaffold"] as Node3D).visible = false
+			for v in villagers:
+				if int(v.get("build", -1)) == i:
+					v["build"] = -1
+			town_built += 1
+			if String(plot["kind"]) == "house":
+				_add_villager((plot["pos"] as Vector2) + Vector2(0, 4.5),
+					Color(0.85, 0.45, 0.6))
+				_show_notice("%sが完成！新しい住人が引っ越してきた（%d人）" % [
+					plot["name"], villagers.size()])
+			elif String(plot["kind"]) == "smithy":
+				_show_notice("鍛冶屋が完成！注文の収入が入るようになる")
+			else:
+				_show_notice("%sが完成！南の入口に門ができた" % plot["name"])
+		else:
+			_show_notice("%sの建築が進んだ（%d/3）" % [
+				plot["name"], int(plot["stage"]) + 1])
+		_refresh_plot_sign(i)
+	# smithy orders pay out while it stands
+	for plot in town_plots:
+		if String(plot["kind"]) == "smithy" and int(plot["state"]) == 2:
+			smithy_timer -= delta
+			if smithy_timer <= 0.0:
+				smithy_timer = 60.0
+				money += 300
+				_show_notice("鍛冶屋の注文が入った ¥300")
+				_update_hud()
+
 func _build_night_market() -> void:
 	# night market (v0.066): three festival stalls in the village
 	# centre. They only come alive when the waterwheel lamps are
@@ -3625,20 +3984,20 @@ func _build_night_market() -> void:
 	# v0.069: the tubes are real breakable blocks (hardness 3, so
 	# the spoon cannot do it); smash them all and the fireworks
 	# stop until villagers rebuild the tubes.
-	var mound_y := height_at(0.0, 6.0)
+	var mound_y := height_at(-25.0, 6.0)  # behind market (v0.105)
 	var sand := SphereMesh.new()
 	sand.radius = 2.6
 	sand.height = 1.1
 	sand.radial_segments = 14
 	sand.rings = 7
-	_part(self, sand, Vector3(0, mound_y + 0.1, 6.0), Color(0.76, 0.66, 0.45))
+	_part(self, sand, Vector3(-25.0, mound_y + 0.1, 6.0), Color(0.76, 0.66, 0.45))
 	var tube := CylinderMesh.new()
 	mortar_tube_mesh = tube
 	tube.top_radius = 0.16
 	tube.bottom_radius = 0.2
 	tube.height = 1.1
 	tube.radial_segments = 10
-	for tx in [-1.8, -0.9, 0.0, 0.9, 1.8]:
+	for tx in [-26.8, -25.9, -25.0, -24.1, -23.2]:
 		var mi := firework_mortars.size()
 		var mpos := Vector3(tx, height_at(tx, 6.0) + 0.75, 6.0)
 		var tube_body := _block(mpos, Vector3(0.4, 1.1, 0.4),
@@ -3655,9 +4014,9 @@ func _build_night_market() -> void:
 		firework_mortars.append({"pos": mpos,
 			"tilt": tube_body.rotation.z, "alive": true})
 	_sign("花火の打ち上げ場\n夜市場が開くと上がる\n筒を壊すと止まる",
-		Vector3(3.4, height_at(3.4, 7.5) + 1.5, 7.5), 0.0, 0.55)
+		Vector3(-21.6, height_at(-21.6, 7.5) + 1.5, 7.5), 0.0, 0.55)
 	fund_sign_labels = _sign(_fund_sign_text(),
-		Vector3(-2.1, height_at(-2.1, 20.5) + 1.7, 20.5), 0.0, 0.45)
+		Vector3(-12.5, height_at(-12.5, 10.5) + 1.7, 10.5), 0.0, 0.45)
 	firework_flash = OmniLight3D.new()
 	firework_flash.light_energy = 0.0
 	firework_flash.omni_range = 55.0
@@ -5796,7 +6155,7 @@ func _torch_at(pos: Vector3, normal := Vector3.UP) -> void:
 	# pos is the mount point (floor surface or wall surface); normal is
 	# the surface normal there. A wall torch leans out from the wall on
 	# a bracket so the flame and its light sit clear of the geometry
-	# (v0.104: before, the flame could end up inside/behind the wall
+	# (v0.105: before, the flame could end up inside/behind the wall
 	# and only its emissive mesh showed, white on black).
 	var root := Node3D.new()
 	root.position = pos
@@ -5875,7 +6234,7 @@ func _torch_at(pos: Vector3, normal := Vector3.UP) -> void:
 		"phase": rng.randf_range(0, TAU), "normal": normal})
 
 func _update_torch_lights(force := false) -> void:
-	# v0.104: keep only omni lights near the player enabled. The
+	# v0.105: keep only omni lights near the player enabled. The
 	# Compatibility renderer gives each object a capped light list;
 	# with ~20 pre-placed torches plus streetlamps always on, a big
 	# underground wall's list filled with far lights and the torch
@@ -6712,7 +7071,7 @@ func _build_player() -> void:
 	headlamp.spot_angle = 34.0
 	headlamp.visible = false
 	camera.add_child(headlamp)
-	# v0.104: a held torch really lights the wall in front of you
+	# v0.105: a held torch really lights the wall in front of you
 	held_torch_light = OmniLight3D.new()
 	held_torch_light.position = Vector3(0.25, 0.1, -0.4)
 	held_torch_light.light_color = Color(1.0, 0.6, 0.28)
@@ -9061,7 +9420,7 @@ func _add_villager(home: Vector2, shirt: Color) -> void:
 			+ Vector2(0.0, 1.9)})
 
 func _build_villagers() -> void:
-	var spots := [Vector2(-7.0, 14.0), Vector2(5.0, 2.0), Vector2(11.0, 13.0)]
+	var spots := [Vector2(-8.0, 15.0), Vector2(5.0, 2.0), Vector2(10.0, 10.0)]
 	var shirts := [Color(0.25, 0.5, 0.8), Color(0.8, 0.35, 0.25), Color(0.3, 0.65, 0.35)]
 	for i in spots.size():
 		_add_villager(spots[i], shirts[i])
@@ -9202,6 +9561,25 @@ func _update_villagers(delta: float) -> void:
 						v["work_t"] = 0.0
 						scaffold.visible = false
 						(v["plank"] as MeshInstance3D).visible = false
+			elif int(v.get("build", -1)) >= 0:
+				# town construction job (v0.105): carry planks to the
+				# plot, then hammer beside the scaffold
+				var bplot: Dictionary = town_plots[int(v["build"])]
+				var bp: Vector2 = bplot["pos"]
+				var stand2 := bp + Vector2(0, 4.2)
+				var to2 := stand2 - Vector2(node.position.x, node.position.z)
+				scaffold.visible = false
+				(v["plank"] as MeshInstance3D).visible = true
+				if to2.length() > 0.4:
+					var step4 := to2.normalized() * minf(delta * 2.6, to2.length())
+					node.position.x += step4.x
+					node.position.z += step4.y
+					node.rotation.y = atan2(step4.x, step4.y)
+					moving = true
+				else:
+					working = true
+					node.rotation.y = atan2(bp.x - node.position.x,
+						bp.y - node.position.z)
 			else:
 				scaffold.visible = false
 				(v["plank"] as MeshInstance3D).visible = false
@@ -9364,7 +9742,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.104 起動中…"
+	debug_label.text = "DEBUG v0.105 起動中…"
 	layer.add_child(debug_label)
 	# crosshair is only an aid (v0.103): tap/click anywhere digs there
 	var cross := Label.new()
@@ -9702,6 +10080,14 @@ func _update_shop_button(riding: bool) -> void:
 			if d < 3.6:
 				cands.append([1, d, "market", "買う %s ¥%d" % [
 					stall["food"], int(stall["price"])]])
+	shop_plot = -1
+	for i in town_plots.size():
+		var plot: Dictionary = town_plots[i]
+		if int(plot["state"]) == 0:
+			d = p2.distance_to(plot["pos"])
+			if d < 7.0:
+				cands.append([1, d, "build:%d" % i,
+					"建築を頼む %s ¥%d" % [plot["name"], int(plot["cost"])]])
 	var near_v := _nearest_vehicle()
 	if not near_v.is_empty() and not bool(near_v["owned"]):
 		cands.append([2, float(near_v["dist"]), "vehicle",
@@ -9720,6 +10106,8 @@ func _update_shop_button(riding: bool) -> void:
 	cands.sort_custom(func(a, b):
 		return a[0] < b[0] or (a[0] == b[0] and a[1] < b[1]))
 	shop_action = cands[0][2]
+	if String(shop_action).begins_with("build:"):
+		shop_plot = int(String(shop_action).trim_prefix("build:"))
 	shop_btn.visible = true
 	shop_btn.text = cands[0][3]
 	shop_btn_style.bg_color = Color(0.1, 0.55, 0.25, 0.95) \
@@ -9727,6 +10115,10 @@ func _update_shop_button(riding: bool) -> void:
 		else Color(0.85, 0.45, 0.08, 0.95)
 
 func _press_shop_btn() -> void:
+	if shop_action.begins_with("build:"):
+		_start_build(shop_plot)
+		_update_context_buttons()
+		return
 	match shop_action:
 		"bag": _use_bag()
 		"pump": _use_pump()
@@ -10477,6 +10869,7 @@ func _physics_process(delta: float) -> void:
 	_update_rubble_bag(delta)
 	_update_fires(delta)
 	_update_villagers(delta)
+	_update_town(delta)
 	_update_police(delta)
 	_update_lighthouse(delta)
 	_update_ship(delta)
@@ -10506,7 +10899,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.104 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.105 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -10648,7 +11041,7 @@ func _run_selftest() -> void:
 		and terrain_chunks.size() == CHUNKS * CHUNKS
 		and absf(WORLD / GRID - 0.125) < 0.001)
 	check.call("pre-placed torches lit (%d)" % placed_torches.size(), placed_torches.size() >= 10)
-	# v0.104 torch lighting: strong real point light, wall mount clears
+	# v0.105 torch lighting: strong real point light, wall mount clears
 	# the wall, far lights sleep so the per-object cap keeps near ones
 	var wall_torch_at := placed_torches.size()
 	_torch_at(Vector3(13.0, UNDER_Y + 1.7, 23.55), Vector3(0, 0, 1))
@@ -12787,6 +13180,36 @@ func _run_selftest() -> void:
 		shop_btn.mouse_filter == Control.MOUSE_FILTER_STOP
 		and (hotbar_btns[0] as Button).mouse_filter
 		== Control.MOUSE_FILTER_STOP)
+	# v0.105 town: districts apart, plots build in stages by villager
+	check.call("districts apart (market/yard/koban/gas)",
+		MARKET_SPOTS[0].distance_to(RUBBLE_SHOP_POS) > 10.0
+		and KOBAN_POS.distance_to(PUMP_POS) > 10.0
+		and RUBBLE_SHOP_POS.distance_to(Vector2(0, 27)) > 10.0
+		and MARKET_SPOTS[0].distance_to(Vector2(0, 20)) > 10.0)
+	check.call("building plots marked (%d)" % town_plots.size(),
+		town_plots.size() == 3)
+	money = 20000
+	player.position = Vector3(-9, height_at(-9, 2.5) + 0.2, 2.5)
+	_update_context_buttons()
+	check.call("build button at house plot (%s)" % shop_btn.text,
+		shop_btn.visible and shop_btn.text.begins_with("建築を頼む 新しい家 ¥8000"))
+	_press_shop_btn()
+	var hplot: Dictionary = town_plots[0]
+	check.call("paying starts construction, scaffold up",
+		money == 12000 and int(hplot["state"]) == 1
+		and (hplot["scaffold"] as Node3D).visible
+		and int(hplot["shown"]) == 0)
+	var villagers_before := villagers.size()
+	for i in 400:
+		_update_villagers(0.25)
+		_update_town(0.25)
+		if int(hplot["state"]) == 2:
+			break
+	check.call("villager builds house in stages (%d blocks)" % int(hplot["shown"]),
+		int(hplot["state"]) == 2 and int(hplot["shown"]) > 40
+		and not (hplot["scaffold"] as Node3D).visible)
+	check.call("new resident moved in (%d villagers)" % villagers.size(),
+		villagers.size() == villagers_before + 1)
 	print("SELFTEST DONE fails=%d" % fails.size())
 	get_tree().quit(1 if fails.size() > 0 else 0)
 
@@ -12812,15 +13235,40 @@ func _take_shot(place: String) -> void:
 			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
 			yaw = 0.0
 			pitch = -0.15
+		"rubble":
+			player.position = Vector3(RUBBLE_SHOP_POS.x + 6.5,
+				height_at(RUBBLE_SHOP_POS.x + 6.5, RUBBLE_SHOP_POS.y + 6.5) + 0.6,
+				RUBBLE_SHOP_POS.y + 6.5)
+			yaw = atan2(-(RUBBLE_SHOP_POS.x - player.position.x),
+				-(RUBBLE_SHOP_POS.y - player.position.z))
+			pitch = -0.08
+		"plot", "built":
+			money = 30000
+			_start_build(0)
+			for i in 400:
+				_update_villagers(0.25)
+				_update_town(0.25)
+				if place == "plot" and int(town_plots[0]["stage"]) >= 1:
+					break
+				if int(town_plots[0]["state"]) == 2:
+					break
+			player.position = Vector3(-2.0, height_at(-2.0, 7.0) + 2.2, 7.0)
+			yaw = atan2(-(-9.0 - player.position.x),
+				-(-2.0 - player.position.z))
+			pitch = -0.12
+		"ruins":
+			player.position = Vector3(4.0, height_at(4.0, 13.0) + 1.4, 13.0)
+			yaw = 0.0
+			pitch = -0.1
 		"spoon", "scoop":
 			# one real dig at close range: the hollow itself is the
 			# subject, spoon in hand at the edge of the frame
 			tool_level = 0 if place == "spoon" else 1
-			var dig_at := Vector3(1.0, height_at(1.0, 23.5), 23.5)
+			var dig_at := Vector3(2.4, height_at(2.4, 23.5), 23.5)  # grass, not the road (v0.105)
 			_explode(dig_at, float(TOOLS[tool_level]["radius"]),
 				int(TOOLS[tool_level]["power"]), tool_level, 0.0)
-			player.position = Vector3(1.25,
-				height_at(1.25, 24.85) + 0.2, 24.85)
+			player.position = Vector3(2.65,
+				height_at(2.65, 24.85) + 0.2, 24.85)
 			yaw = 0.15
 			pitch = -0.92
 			if help_label:
@@ -12841,15 +13289,16 @@ func _take_shot(place: String) -> void:
 			_update_streetlamps(0.01)
 			for i in 160:
 				_update_villagers(0.25)
-			player.position = Vector3(0.5, height_at(0.5, 27.0) + 3.4, 27.0)
-			yaw = 0.05
-			pitch = 0.16
+			player.position = Vector3(-11.0, height_at(-11.0, 15.0) + 3.2, 15.0)
+			yaw = atan2(-(-18.0 - player.position.x),
+				-(6.0 - player.position.z))
+			pitch = -0.05
 			village_fund = 2450
 			_fund_add(0)
 			_launch_firework()
-			_burst_firework(Vector3(0, height_at(0, 6.0) + 18.0, 4.0),
+			_burst_firework(Vector3(-25, height_at(-25, 6.0) + 18.0, 4.0),
 				FIREWORK_COLORS[0], true)
-			_burst_firework(Vector3(-7, height_at(-7, 2.0) + 14.5, 0.0),
+			_burst_firework(Vector3(-19, height_at(-19, 2.0) + 14.5, 0.0),
 				FIREWORK_COLORS[3], false)
 			for i in 4:
 				_update_fireworks(0.12)
@@ -12940,8 +13389,8 @@ func _take_shot(place: String) -> void:
 			yaw = PI / 2.0
 			pitch = 0.02
 		"dozer":
-			player.position = Vector3(1.5, height_at(1.5, 25.0) + 0.2, 25.0)
-			yaw = atan2(-(7.5 - player.position.x), -(19.0 - player.position.z))
+			player.position = Vector3(8.0, height_at(8.0, 25.0) + 0.2, 25.0)
+			yaw = atan2(-(14.0 - player.position.x), -(20.0 - player.position.z))
 			pitch = -0.1
 		"dozerride":
 			dozer_owned = true
@@ -13857,7 +14306,7 @@ func _take_shot(place: String) -> void:
 			if help_label:
 				help_label.visible = false
 		"torchwall", "torchfloor", "torchmulti", "torchfar":
-			# v0.104 user report repro: underground shaft, night,
+			# v0.105 user report repro: underground shaft, night,
 			# thunderstorm, torch against a wall/pillar. The wall
 			# behind the flame must show a warm pool of light.
 			day_hour = 22.18
@@ -13910,7 +14359,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v0.104 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.105 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
