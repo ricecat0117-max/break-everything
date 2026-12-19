@@ -61,7 +61,17 @@ var torches := 12              # placeable torches (cheap, early game)
 var torches_bought := 0        # v0.095: lifetime torches bought, selftest
 const TORCH_PACK_COST := 100   # v0.095: 10 torches for ¥100, buyable from hotbar
 const TORCH_PACK_COUNT := 10
-var placed_torches: Array = [] # {light, flame, phase}
+var placed_torches: Array = [] # {root, light, flame, phase, normal}
+# v0.104 (user report: torch flame white, wall behind it pitch black):
+# Compatibility renderer caps lights per object (default 8) and big
+# walls/floors intersect dozens of omni lights, so the nearest torch
+# was dropped from the list. Only lights near the player stay enabled
+# (see _update_torch_lights) and the cap is raised in project.godot.
+const TORCH_LIGHT_ENERGY := 2.4
+const TORCH_LIGHT_RANGE := 12.0
+const LIGHT_CULL_DIST := 20.0  # omni lights farther than this sleep
+var held_torch_light: OmniLight3D
+var light_cull_t := 0.0
 var has_headlamp := false      # mid-game: ¥15,000
 var headlamp_on := false
 var headlamp: SpotLight3D
@@ -5782,9 +5792,34 @@ func _ore(pos: Vector3, kind: String) -> void:
 		mat.emission_energy_multiplier = data["em"]
 	ore_count += 1
 
-func _torch_at(pos: Vector3) -> void:
+func _torch_at(pos: Vector3, normal := Vector3.UP) -> void:
+	# pos is the mount point (floor surface or wall surface); normal is
+	# the surface normal there. A wall torch leans out from the wall on
+	# a bracket so the flame and its light sit clear of the geometry
+	# (v0.104: before, the flame could end up inside/behind the wall
+	# and only its emissive mesh showed, white on black).
 	var root := Node3D.new()
 	root.position = pos
+	var wall := normal.y < 0.5
+	if wall:
+		var n := Vector3(normal.x, 0, normal.z).normalized()
+		if n.length() < 0.5:
+			n = Vector3(0, 0, 1)
+		var y_axis := (Vector3.UP + n * 0.62).normalized()
+		var x_axis := n.cross(y_axis).normalized()
+		var z_axis := x_axis.cross(y_axis).normalized()
+		root.transform = Transform3D(Basis(x_axis, y_axis, z_axis), pos)
+		# bracket from the wall to the stick base, so it reads as mounted
+		var bracket := MeshInstance3D.new()
+		var bbox := BoxMesh.new()
+		bbox.size = Vector3(0.09, 0.09, 0.42)
+		bracket.mesh = bbox
+		bracket.position = Vector3(0, 0.10, -0.16)
+		var bmat := _mat()
+		bmat.albedo_color = Color(0.22, 0.18, 0.15)
+		bracket.material_override = bmat
+		bracket.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(bracket)
 	var stick := MeshInstance3D.new()
 	var cyl := CylinderMesh.new()
 	cyl.radial_segments = 12  # low-poly: web FPS fix
@@ -5793,37 +5828,75 @@ func _torch_at(pos: Vector3) -> void:
 	cyl.height = 0.85
 	stick.mesh = cyl
 	stick.position.y = 0.42
-	stick.rotation.z = 0.18
 	var smat := _mat()
 	smat.albedo_color = Color(0.4, 0.28, 0.16)
 	stick.material_override = smat
 	stick.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(stick)
+	var head := MeshInstance3D.new()
+	var hcyl := CylinderMesh.new()
+	hcyl.radial_segments = 10
+	hcyl.top_radius = 0.085
+	hcyl.bottom_radius = 0.06
+	hcyl.height = 0.22
+	head.mesh = hcyl
+	head.position.y = 0.88
+	var hmat := _mat()
+	hmat.albedo_color = Color(0.16, 0.11, 0.07)
+	head.material_override = hmat
+	head.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(head)
 	var flame := MeshInstance3D.new()
 	var sph := SphereMesh.new()
 	sph.radial_segments = 14  # low-poly: web FPS fix
 	sph.rings = 10
-	sph.radius = 0.16
-	sph.height = 0.42
+	sph.radius = 0.11
+	sph.height = 0.34
 	flame.mesh = sph
-	flame.position = Vector3(-0.08, 0.98, 0)
+	flame.position = Vector3(0, 1.08, 0)
 	var fmat := _mat()
-	fmat.albedo_color = Color(1.0, 0.55, 0.15)
+	fmat.albedo_color = Color(1.0, 0.5, 0.12)
 	fmat.emission_enabled = true
-	fmat.emission = Color(1.0, 0.5, 0.12)
-	fmat.emission_energy_multiplier = 2.4
+	fmat.emission = Color(1.0, 0.45, 0.1)
+	fmat.emission_energy_multiplier = 1.15
 	flame.material_override = fmat
 	flame.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(flame)
 	var light := OmniLight3D.new()
-	light.position.y = 1.05
-	light.light_color = Color(1.0, 0.62, 0.3)
-	light.light_energy = 1.25
-	light.omni_range = 14.0
-	light.omni_attenuation = 0.85
+	light.position = Vector3(0, 1.18, 0)
+	light.light_color = Color(1.0, 0.6, 0.28)
+	light.light_energy = TORCH_LIGHT_ENERGY
+	light.omni_range = TORCH_LIGHT_RANGE
+	light.omni_attenuation = 1.05
+	light.shadow_enabled = false
 	root.add_child(light)
 	add_child(root)
-	placed_torches.append({"light": light, "flame": flame, "phase": rng.randf_range(0, TAU)})
+	placed_torches.append({"root": root, "light": light, "flame": flame,
+		"phase": rng.randf_range(0, TAU), "normal": normal})
+
+func _update_torch_lights(force := false) -> void:
+	# v0.104: keep only omni lights near the player enabled. The
+	# Compatibility renderer gives each object a capped light list;
+	# with ~20 pre-placed torches plus streetlamps always on, a big
+	# underground wall's list filled with far lights and the torch
+	# right against it never lit it (flame white, wall black).
+	# Sleeping far lights also saves web GPU time. Flames stay
+	# visible (emissive) so a distant torch still reads as lit.
+	if not player:
+		return
+	var pp := player.position
+	for t in placed_torches:
+		var light: OmniLight3D = t["light"]
+		light.visible = light.global_position.distance_to(pp) \
+			<= LIGHT_CULL_DIST
+	for lamp in streetlamps:
+		var ll: OmniLight3D = lamp["light"]
+		ll.visible = ll.global_position.distance_to(pp) <= LIGHT_CULL_DIST
+	for fire in fires:
+		var fl: OmniLight3D = fire["light"]
+		if is_instance_valid(fl):
+			fl.visible = fl.global_position.distance_to(pp) \
+				<= LIGHT_CULL_DIST + 6.0
 
 func _buy_torches() -> bool:
 	# v0.095: torches are buyable from the hotbar itself. Tapping
@@ -5851,14 +5924,20 @@ func place_torch() -> void:
 	query.exclude = [player.get_rid()]
 	var hit := space.intersect_ray(query)
 	var pos: Vector3
+	var normal := Vector3.UP
 	if hit:
-		pos = hit["position"] + hit["normal"] * 0.25
-		if hit["normal"].y < 0.5:
-			pos.y -= 0.7  # wall torch: flame above the mount point
+		# mount exactly on the tapped surface; _torch_at leans a wall
+		# torch out along the normal so flame/light clear the wall
+		pos = hit["position"]
+		normal = hit["normal"]
+		if normal.y > 0.5:
+			pos.y = hit["position"].y  # floor torch stands on the floor
 	else:
 		pos = player.position + Vector3(-sin(yaw), 0, -cos(yaw)) * 1.2
+		pos.y = height_at(pos.x, pos.z) if pos.y > -2.0 else UNDER_Y
 	torches -= 1
-	_torch_at(pos)
+	_torch_at(pos, normal)
+	_update_torch_lights(true)
 	_update_hud()
 
 func _under_mob(pos: Vector3, body_color: Color, scale_f: float, bounds: Rect2, crown := false) -> void:
@@ -6633,6 +6712,16 @@ func _build_player() -> void:
 	headlamp.spot_angle = 34.0
 	headlamp.visible = false
 	camera.add_child(headlamp)
+	# v0.104: a held torch really lights the wall in front of you
+	held_torch_light = OmniLight3D.new()
+	held_torch_light.position = Vector3(0.25, 0.1, -0.4)
+	held_torch_light.light_color = Color(1.0, 0.6, 0.28)
+	held_torch_light.light_energy = 1.5
+	held_torch_light.omni_range = 8.0
+	held_torch_light.omni_attenuation = 1.05
+	held_torch_light.shadow_enabled = false
+	held_torch_light.visible = false
+	camera.add_child(held_torch_light)
 	add_child(player)
 
 # ---------- mobs ----------
@@ -9275,7 +9364,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.103 起動中…"
+	debug_label.text = "DEBUG v0.104 起動中…"
 	layer.add_child(debug_label)
 	# crosshair is only an aid (v0.103): tap/click anywhere digs there
 	var cross := Label.new()
@@ -9571,7 +9660,7 @@ func _update_context_buttons() -> void:
 	if can_btn:
 		can_btn.visible = shop_action != "can" and (carrying_can or \
 			(not riding and \
-			(Vector2(player.position.x, player.position.z).distance_to(PUMP_POS) < 7.0 \
+			(player.position.y > -2.0 and Vector2(player.position.x, player.position.z).distance_to(PUMP_POS) < 7.0 \
 			or (dozer != null and player.position.distance_to(dozer.position) < 5.5) \
 			or not _low_fuel_nearby().is_empty())))
 		if carrying_can:
@@ -9591,8 +9680,8 @@ func _update_shop_button(riding: bool) -> void:
 	shop_action = ""
 	if shop_btn == null:
 		return
-	if riding or player == null:
-		shop_btn.visible = false
+	if riding or player == null or player.position.y < -2.0:
+		shop_btn.visible = false  # shops are on the surface, not underground
 		return
 	var p2 := Vector2(player.position.x, player.position.z)
 	var cands: Array = []  # [tier, dist, action, text]
@@ -10417,7 +10506,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.103 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.104 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -10438,15 +10527,26 @@ func _physics_process(delta: float) -> void:
 			debug_label.text += "\n" + str(debug_errors[debug_errors.size() - 1])
 	_update_daynight(delta)
 	_update_darkness(delta)
-	# torch flames flicker (real point lights)
+	# torch flames flicker (real point lights); far lights sleep so
+	# the Compatibility per-object light cap keeps the nearest ones
+	light_cull_t -= delta
+	if light_cull_t <= 0.0:
+		light_cull_t = 0.25
+		_update_torch_lights()
 	var tsec := Time.get_ticks_msec() / 1000.0
 	for t in placed_torches:
 		var light: OmniLight3D = t["light"]
-		light.light_energy = 1.25 + sin(tsec * 11.0 + t["phase"]) * 0.16 \
-			+ sin(tsec * 23.0 + t["phase"] * 2.0) * 0.08
+		if not light.visible:
+			continue
+		light.light_energy = TORCH_LIGHT_ENERGY \
+			+ sin(tsec * 11.0 + t["phase"]) * 0.3 \
+			+ sin(tsec * 23.0 + t["phase"] * 2.0) * 0.15
 		var flame: MeshInstance3D = t["flame"]
 		var s := 1.0 + sin(tsec * 13.0 + t["phase"]) * 0.15
 		flame.scale = Vector3(s, 2.0 - s, s)
+	if held_torch_light:
+		held_torch_light.visible = hotbar_slot == 3 and torches > 0
+		held_torch_light.light_energy = 1.5 + sin(tsec * 12.0) * 0.2
 	# magma burns and launches the player; HP regen elsewhere
 	var pp := player.position
 	if pp.y < UNDER_Y + 1.2 and MAGMA_RECT.has_point(Vector2(pp.x, pp.z)):
@@ -10548,6 +10648,30 @@ func _run_selftest() -> void:
 		and terrain_chunks.size() == CHUNKS * CHUNKS
 		and absf(WORLD / GRID - 0.125) < 0.001)
 	check.call("pre-placed torches lit (%d)" % placed_torches.size(), placed_torches.size() >= 10)
+	# v0.104 torch lighting: strong real point light, wall mount clears
+	# the wall, far lights sleep so the per-object cap keeps near ones
+	var wall_torch_at := placed_torches.size()
+	_torch_at(Vector3(13.0, UNDER_Y + 1.7, 23.55), Vector3(0, 0, 1))
+	var wt: Dictionary = placed_torches[wall_torch_at]
+	var wt_flame: MeshInstance3D = wt["flame"]
+	var wt_light: OmniLight3D = wt["light"]
+	check.call("wall torch flame clears wall (z %.2f)" % wt_flame.global_position.z,
+		wt_flame.global_position.z > 23.55 + 0.35)
+	check.call("torch light strong (energy %.1f range %.0f)" % [
+		wt_light.light_energy, wt_light.omni_range],
+		wt_light.light_energy >= 2.4 and wt_light.omni_range >= 10.0
+		and not wt_light.shadow_enabled)
+	player.position = Vector3(13.0, UNDER_Y + 0.2, 26.4)
+	_update_torch_lights(true)
+	check.call("near torch light enabled", wt_light.visible)
+	player.position = Vector3(60.0, 6.0, -60.0)
+	_update_torch_lights(true)
+	check.call("far torch light sleeps (cap room for near)", not wt_light.visible)
+	check.call("lights-per-object cap raised (%d)" % int(
+		ProjectSettings.get_setting(
+			"rendering/limits/opengl/max_lights_per_object", 8)),
+		int(ProjectSettings.get_setting(
+			"rendering/limits/opengl/max_lights_per_object", 8)) >= 16)
 	check.call("darkness surface=0", darkness_at(4.0) == 0.0)
 	check.call("darkness shaft mouth graded", darkness_at(-3.0) > 0.2 and darkness_at(-3.0) < 0.8)
 	check.call("darkness deep=1", darkness_at(UNDER_Y) == 1.0)
@@ -13732,6 +13856,47 @@ func _take_shot(place: String) -> void:
 				smash(Vector2(vp2.x * fx, vp2.y * 0.75))
 			if help_label:
 				help_label.visible = false
+		"torchwall", "torchfloor", "torchmulti", "torchfar":
+			# v0.104 user report repro: underground shaft, night,
+			# thunderstorm, torch against a wall/pillar. The wall
+			# behind the flame must show a warm pool of light.
+			day_hour = 22.18
+			raining = true
+			rain_level = 1.0
+			hotbar_slot = 3
+			_refresh_held_views()
+			if place == "torchwall":
+				# wall torch on the corridor north wall (z=23.5),
+				# mounted at eye height, player 2.6m back looking at it
+				_torch_at(Vector3(13.0, UNDER_Y + 1.7, 23.55),
+					Vector3(0, 0, 1))
+				player.position = Vector3(13.0, UNDER_Y + 0.2, 26.4)
+				yaw = 0.0
+				pitch = -0.06
+			elif place == "torchfloor":
+				_torch_at(Vector3(13.0, UNDER_Y, 24.6))
+				player.position = Vector3(13.0, UNDER_Y + 0.2, 27.6)
+				yaw = 0.0
+				pitch = -0.22
+			elif place == "torchmulti":
+				_torch_at(Vector3(10.5, UNDER_Y + 1.7, 23.55),
+					Vector3(0, 0, 1))
+				_torch_at(Vector3(13.0, UNDER_Y, 25.2))
+				_torch_at(Vector3(15.5, UNDER_Y + 1.7, 23.55),
+					Vector3(0, 0, 1))
+				player.position = Vector3(13.0, UNDER_Y + 0.2, 27.9)
+				yaw = 0.0
+				pitch = -0.1
+			else:  # torchfar: same wall torch from 9m, pool must fade
+				_torch_at(Vector3(13.0, UNDER_Y + 1.7, 23.55),
+					Vector3(0, 0, 1))
+				player.position = Vector3(19.5, UNDER_Y + 0.2, 27.0)
+				yaw = atan2(-(13.0 - 19.5), -(23.55 - 27.0))
+				pitch = -0.05
+			_update_torch_lights(true)
+			_update_daynight(0.0)
+			if help_label:
+				help_label.visible = false
 		"vault":
 			player.position = Vector3(-54.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
@@ -13745,7 +13910,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v0.103 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.104 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:

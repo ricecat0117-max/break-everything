@@ -16,6 +16,10 @@ window/handheld/orientation="landscape"
 3d/physics_engine="Jolt Physics"
 
 [rendering]
+; v0.104: default cap is 8 lights per object; big underground walls
+; intersect many omni lights and the nearest torch was dropped.
+; Far lights also sleep by distance in _update_torch_lights.
+limits/opengl/max_lights_per_object=24
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 textures/vram_compression/import_etc2_astc=false
