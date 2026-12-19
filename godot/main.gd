@@ -15,7 +15,7 @@ const BASE_GRID := 192         # analytic world shape, upsampled x8
 const CHUNK := 128             # heightfield cells per terrain chunk
 const CHUNKS := GRID / CHUNK   # 12 x 12 chunks of 16 m
 const SEA_Y := 1.2
-const SHAFT_POS := Vector2(26.0, 26.0)  # mine shaft entrance (x, z)
+const SHAFT_POS := Vector2(26.0, 26.0)  # former shaft site; now plain ground (v0.110)
 const UNDER_Y := -16.0                  # underground floor height
 const MAGMA_RECT := Rect2(-14.0, 30.0, 8.0, 6.0)  # x, z, w, d in the cavern
 # River (v3 fluid): a real carved channel from the NW hill to the SW sea.
@@ -76,6 +76,13 @@ var has_headlamp := false      # mid-game: ¥15,000
 var headlamp_on := false
 var headlamp: SpotLight3D
 var hp := 100.0
+# v0.110 underwater: oxygen, eye-under-surface state, cave discovery
+var oxygen := 100.0
+var eye_underwater := false
+var water_depth := 0.0
+var bubble_t := 0.0
+var cave_ceilings: Array = []  # {body, rect, ceil_y, opened}
+var bubbles: Array = []
 var day_hour := 9.0            # starts mid-morning; full cycle below
 const DAY_LENGTH_SEC := 480.0  # 8 real minutes = 1 game day
 var cloud_mat: StandardMaterial3D
@@ -1531,11 +1538,9 @@ func _generate_heights() -> void:
 				var bed: float = ri["water_y"] - 0.95
 				var t := smoothstep(1.9, 4.2, ri["dist"])
 				h = lerpf(bed, h, t)
-			# mine shaft: funnel carved down to the underground floor
-			var sd := Vector2(x, z).distance_to(SHAFT_POS)
-			if sd < 7.5:
-				var t := clampf((sd - 2.6) / 4.9, 0.0, 1.0)
-				h = minf(h, lerpf(UNDER_Y, h, t * t))
+			# v0.110: no pre-dug shaft. The ground above the cave is
+			# ordinary dry land (the old funnel dipped below sea level,
+			# so sea tiles pooled in the entrance). Dig down to find it.
 			coarse[iz * (BASE_GRID + 1) + ix] = h
 	heights = PackedFloat32Array()
 	heights.resize((GRID + 1) * (GRID + 1))
@@ -2000,7 +2005,6 @@ func _build_river() -> void:
 		post.set_meta("wood", true)
 		_register_rebuild(post, post.position, Vector3(0.55, 3.4, 0.55), wood.darkened(0.25))
 		dam_total += 1
-	_sign("地下世界への竪穴\n鉱脈・マグマ・大帝国", Vector3(SHAFT_POS.x - 4.5, height_at(SHAFT_POS.x - 4.5, SHAFT_POS.y) + 1.6, SHAFT_POS.y), -PI / 2)
 	_sign("ダム\n壊すと決壊して濁流！", dam_pos - dam_side * 4.6 + Vector3(0, 2.2, 0),
 		atan2(dam_side.x, dam_side.z))
 	# dam-lake sign on the upstream bank: this water can be taken out
@@ -3669,6 +3673,9 @@ func _build_town() -> void:
 	_road(Vector2(0, 20), Vector2(18, 16))           # east: koban/vehicles
 	_road(Vector2(12, 19), Vector2(17, 28))          # SE: gas station
 	_road(Vector2(0, 20), Vector2(0, 36))            # south gate plot
+	_road(Vector2(-6, 8), Vector2(-19, -1))         # NW: inn plot
+	_road(Vector2(10, 8), Vector2(25, 6))           # NE: warehouse plot
+	_road(Vector2(0, -4), Vector2(2, -11))          # north: castle plot
 	var gy := height_at(4.6, 22.0)
 	_static_box(Vector3(4.6, gy + 1.0, 22.0), Vector3(0.16, 2.0, 0.16),
 		Color(0.42, 0.32, 0.2))
@@ -3719,6 +3726,13 @@ func _build_town() -> void:
 		"注文で収入が入る")
 	_add_plot(Vector2(0, 36), "fence", "木の柵と門", 5000,
 		"南の入口を守る（将来の襲撃対策）")
+	# v0.106 town stage 2: inn / warehouse / castle long-term plot
+	_add_plot(Vector2(-19, -4), "inn", "宿屋", 15000,
+		"宿泊客で収入・住人が増える")
+	_add_plot(Vector2(25, 4), "warehouse", "倉庫", 12000,
+		"保管料の収入が入る")
+	_add_plot(Vector2(2, -15), "castle", "お城", 120000,
+		"天守と石垣・税収と住人（街の最終目標）")
 
 func _plot_specs(kind: String, c: Vector2) -> Array:
 	# [pos, size, color, hardness, wood] in build order; revealed
@@ -3743,10 +3757,12 @@ func _plot_specs(kind: String, c: Vector2) -> Array:
 		specs.append([Vector3(c.x, gy + 2.55, c.y),
 			Vector3(3.6, 0.24, 0.3), wood.darkened(0.25), 2, true])
 		return specs
-	var wall := Color(0.9, 0.82, 0.66) if kind == "house" \
-		else Color(0.72, 0.62, 0.52)
-	var roof := Color(0.35, 0.5, 0.7) if kind == "house" \
-		else Color(0.45, 0.3, 0.28)
+	var wall := Color(0.9, 0.82, 0.66)
+	var roof := Color(0.35, 0.5, 0.7)
+	match kind:
+		"smithy": wall = Color(0.72, 0.62, 0.52); roof = Color(0.45, 0.3, 0.28)
+		"inn": wall = Color(0.94, 0.78, 0.58); roof = Color(0.62, 0.3, 0.22)
+		"warehouse": wall = Color(0.62, 0.52, 0.4); roof = Color(0.38, 0.42, 0.46)
 	var stone := Color(0.5, 0.49, 0.46)
 	for i in 6:
 		var fx := c.x - 2.5 + float(i)
@@ -3778,6 +3794,64 @@ func _plot_specs(kind: String, c: Vector2) -> Array:
 				Vector3(0.95, 0.3, 1.5), roof, 1, true])
 			specs.append([Vector3(sx, gy + 3.45 + t * 0.9, c.y + 2.0 - t * 1.7),
 				Vector3(0.95, 0.3, 1.5), roof.darkened(0.08), 1, true])
+	if kind == "castle":
+		# stone curtain wall, corner towers, keep with tiled roof.
+		# All real blocks: breakable, rubble-sellable, rebuildable.
+		var cspecs: Array = []
+		var cstone := Color(0.55, 0.53, 0.5)
+		for row in 5:
+			var cy := gy + 0.4 + row * 0.72
+			for i in 12:
+				var cx := c.x - 5.5 + float(i)
+				if row < 4 and i in [5, 6]:
+					continue  # south gate
+				cspecs.append([Vector3(cx, cy, c.y + 4.0),
+					Vector3(0.95, 0.7, 0.7), cstone.darkened(0.05 * row), 3, false])
+				cspecs.append([Vector3(cx, cy, c.y - 4.0),
+					Vector3(0.95, 0.7, 0.7), cstone.darkened(0.05 * row), 3, false])
+			for i in 8:
+				var cz := c.y - 3.5 + float(i)
+				cspecs.append([Vector3(c.x - 5.5, cy, cz),
+					Vector3(0.7, 0.7, 0.95), cstone, 3, false])
+				cspecs.append([Vector3(c.x + 5.5, cy, cz),
+					Vector3(0.7, 0.7, 0.95), cstone, 3, false])
+		for tx in [-5.5, 5.5]:
+			for tz in [-4.0, 4.0]:
+				for row in 8:
+					cspecs.append([Vector3(c.x + tx, gy + 0.4 + row * 0.72, c.y + tz),
+						Vector3(1.3, 0.7, 1.3), cstone.darkened(0.03 * row), 3, false])
+				cspecs.append([Vector3(c.x + tx, gy + 6.5, c.y + tz),
+					Vector3(1.7, 0.5, 1.7), Color(0.25, 0.38, 0.5), 2, true])
+		for row in 6:
+			var ky := gy + 0.5 + row * 0.68
+			for i in 6:
+				var kx := c.x - 2.5 + float(i)
+				if row < 3 and i in [2, 3]:
+					continue
+				cspecs.append([Vector3(kx, ky, c.y + 1.8),
+					Vector3(0.95, 0.66, 0.5), Color(0.93, 0.9, 0.84), 2, false])
+				cspecs.append([Vector3(kx, ky, c.y - 1.8),
+					Vector3(0.95, 0.66, 0.5), Color(0.93, 0.9, 0.84), 2, false])
+		for i in 3:
+			var kt := float(i) / 2.0
+			for seg in 7:
+				var sx2 := c.x - 3.0 + float(seg)
+				cspecs.append([Vector3(sx2, gy + 4.9 + kt * 1.1, c.y - 1.9 + kt * 1.8),
+					Vector3(0.95, 0.32, 1.6), Color(0.25, 0.38, 0.5), 2, true])
+				cspecs.append([Vector3(sx2, gy + 4.9 + kt * 1.1, c.y + 1.9 - kt * 1.8),
+					Vector3(0.95, 0.32, 1.6), Color(0.25, 0.38, 0.5), 2, true])
+		return cspecs
+	if kind == "inn":
+		for lx in [-2.2, 2.2]:  # lantern posts by the door
+			specs.append([Vector3(c.x + lx, gy + 1.1, c.y + 3.1),
+				Vector3(0.22, 2.2, 0.22), Color(0.42, 0.3, 0.2), 1, true])
+			specs.append([Vector3(c.x + lx, gy + 2.45, c.y + 3.1),
+				Vector3(0.5, 0.55, 0.5), Color(0.95, 0.72, 0.3), 1, true])
+	if kind == "warehouse":
+		for ci in 6:  # crates stacked out front: reads as storage
+			specs.append([Vector3(c.x - 2.0 + float(ci % 3) * 1.1,
+				gy + 0.5 + float(ci / 3) * 1.0, c.y + 3.3),
+				Vector3(1.0, 0.95, 1.0), Color(0.66, 0.52, 0.34), 1, true])
 	if kind == "smithy":
 		# chimney + anvil block out front: reads as a smithy
 		for row in 5:
@@ -3793,8 +3867,8 @@ func _add_plot(c: Vector2, kind: String, plot_name: String,
 	# marked ground: pale gravel pad + corner stakes + rope line
 	var pad := BoxMesh.new()
 	pad.size = Vector3.ONE
-	var w := 17.0 if kind == "fence" else 7.0
-	var d := 2.4 if kind == "fence" else 6.0
+	var w := 17.0 if kind == "fence" else (13.0 if kind == "castle" else 7.0)
+	var d := 2.4 if kind == "fence" else (10.0 if kind == "castle" else 6.0)
 	var pm := _part(self, pad, Vector3(c.x, gy + 0.04, c.y),
 		Color(0.74, 0.68, 0.55), Vector3(w, 0.08, d))
 	pm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -3938,28 +4012,38 @@ func _update_town(delta: float) -> void:
 				if int(v.get("build", -1)) == i:
 					v["build"] = -1
 			town_built += 1
-			if String(plot["kind"]) == "house":
+			if String(plot["kind"]) in ["house", "inn", "castle"]:
 				_add_villager((plot["pos"] as Vector2) + Vector2(0, 4.5),
 					Color(0.85, 0.45, 0.6))
 				_show_notice("%sが完成！新しい住人が引っ越してきた（%d人）" % [
 					plot["name"], villagers.size()])
 			elif String(plot["kind"]) == "smithy":
 				_show_notice("鍛冶屋が完成！注文の収入が入るようになる")
+			elif String(plot["kind"]) == "warehouse":
+				_show_notice("倉庫が完成！保管料の収入が入るようになる")
 			else:
 				_show_notice("%sが完成！南の入口に門ができた" % plot["name"])
 		else:
 			_show_notice("%sの建築が進んだ（%d/3）" % [
 				plot["name"], int(plot["stage"]) + 1])
 		_refresh_plot_sign(i)
-	# smithy orders pay out while it stands
+	# finished town buildings pay out while they stand (v0.106)
+	var income := 0
 	for plot in town_plots:
-		if String(plot["kind"]) == "smithy" and int(plot["state"]) == 2:
-			smithy_timer -= delta
-			if smithy_timer <= 0.0:
-				smithy_timer = 60.0
-				money += 300
-				_show_notice("鍛冶屋の注文が入った ¥300")
-				_update_hud()
+		if int(plot["state"]) != 2:
+			continue
+		match String(plot["kind"]):
+			"smithy": income += 300
+			"inn": income += 400
+			"warehouse": income += 250
+			"castle": income += 800
+	if income > 0:
+		smithy_timer -= delta
+		if smithy_timer <= 0.0:
+			smithy_timer = 60.0
+			money += income
+			_show_notice("街の収入が入った ¥%d" % income)
+			_update_hud()
 
 func _build_night_market() -> void:
 	# night market (v0.066): three festival stalls in the village
@@ -4797,6 +4881,79 @@ func _in_water(pos: Vector3) -> bool:
 		return true
 	var pool := _pool_at(Vector2(pos.x, pos.z), 0.0, pos.y)
 	return not pool.is_empty() and pos.y < _pool_surface_y(pool) + 0.25
+
+func _water_surface_y(pos: Vector3) -> float:
+	# surface height of the real water body at this spot, or -999 dry.
+	# Same sources as _in_water: sea / river / bounded pools only.
+	if height_at(pos.x, pos.z) < SEA_Y - 0.05 \
+			and Vector2(pos.x, pos.z).length() > 50.0:
+		return SEA_Y
+	var ri := river_info(Vector2(pos.x, pos.z))
+	if ri["dist"] < 2.0:
+		if float(ri["s"]) >= dam_lake_s0 and float(ri["s"]) <= dam_lake_s1 \
+				and not dam_lake.is_empty():
+			return _pool_surface_y(dam_lake) if float(dam_lake["volume"]) > 0.5 else -999.0
+		return float(ri["water_y"])
+	var pool := _pool_at(Vector2(pos.x, pos.z), 0.0, pos.y)
+	if not pool.is_empty():
+		return _pool_surface_y(pool)
+	return -999.0
+
+func _update_underwater(delta: float) -> void:
+	# v0.110: being underwater is a real state, not walking on the bed.
+	# Eye below a real water surface -> teal fog (in _update_darkness),
+	# oxygen drains (~35 s), then drowning damage; surfacing refills.
+	if not player:
+		return
+	var surf := _water_surface_y(player.position)
+	var eye_y := player.position.y + 1.62
+	eye_underwater = surf > -900.0 and eye_y < surf
+	water_depth = maxf(0.0, surf - eye_y) if eye_underwater else 0.0
+	if eye_underwater:
+		oxygen = maxf(0.0, oxygen - delta * 100.0 / 35.0)
+		if oxygen <= 0.0:
+			hp -= 8.0 * delta
+			if hp <= 0.0:
+				hp = 100.0
+				oxygen = 100.0
+				money = int(money * 0.75)
+				player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
+				player.velocity = Vector3.ZERO
+				_show_notice("溺れて岸に打ち上げられた…")
+		bubble_t -= delta
+		if bubble_t <= 0.0:
+			bubble_t = 0.18
+			var bub := MeshInstance3D.new()
+			var sph := SphereMesh.new()
+			sph.radius = 0.045
+			sph.height = 0.09
+			sph.radial_segments = 8
+			sph.rings = 6
+			bub.mesh = sph
+			var bm := _mat()
+			bm.albedo_color = Color(0.85, 0.95, 1.0, 0.55)
+			bm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			bub.material_override = bm
+			bub.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			bub.position = player.position + Vector3(rng.randf_range(-0.25, 0.25),
+				1.45, rng.randf_range(-0.25, 0.25))
+			bub.set_meta("bubble", 0.0)
+			add_child(bub)
+			bubbles.append(bub)
+	else:
+		oxygen = minf(100.0, oxygen + delta * 45.0)
+	for i in range(bubbles.size() - 1, -1, -1):
+		var bub2: MeshInstance3D = bubbles[i]
+		if not is_instance_valid(bub2):
+			bubbles.remove_at(i)
+			continue
+		bub2.position.y += delta * 1.1
+		bub2.position.x += sin(Time.get_ticks_msec() * 0.01 + float(i)) * delta * 0.15
+		var age := float(bub2.get_meta("bubble")) + delta
+		bub2.set_meta("bubble", age)
+		if age > 1.6 or bub2.position.y > _water_surface_y(bub2.position):
+			bub2.queue_free()
+			bubbles.remove_at(i)
 
 func _spawn_steam(pos: Vector3) -> void:
 	# white steam where bucket/pump water hits fire: puffs rise, swell
@@ -6048,7 +6205,7 @@ func _build_trees() -> void:
 	tree_mms.append(_multimesh(cone_mesh, Color(0.13, 0.38, 0.22), conifer_ts, true))
 
 # ---------- underground world (v2) ----------
-## Mine shaft -> corridor -> cavern (ore veins, magma pool, underground lake)
+## Buried cave: corridor -> cavern (ore veins, magma pool, underground lake)
 ## -> hall of the underground empire. Rock walls/ceilings are static; ore,
 ## pillars, throne, chests and bridge planks are destructible rigid blocks.
 ## Water exists only in the underground lake (and the sea) - it never wells
@@ -6130,7 +6287,31 @@ func _wall_z(z: float, x0: float, x1: float, ceil_y: float, gx0 := 999.0, gx1 :=
 
 func _room(cx: float, cz: float, w: float, d: float, ceil_y: float, floor_color: Color) -> void:
 	_static_box(Vector3(cx, UNDER_Y - 0.5, cz), Vector3(w + 2, 1, d + 2), floor_color)
-	_static_box(Vector3(cx, ceil_y + 0.5, cz), Vector3(w + 2, 1, d + 2), Color(0.24, 0.23, 0.26))
+	var ceil_body := _static_box(Vector3(cx, ceil_y + 0.5, cz), Vector3(w + 2, 1, d + 2), Color(0.24, 0.23, 0.26))
+	# v0.110: digging the surface down to this ceiling breaks through
+	# into the cave below; until then it is solid rock overhead.
+	cave_ceilings.append({"body": ceil_body,
+		"rect": Rect2(cx - w * 0.5, cz - d * 0.5, w, d),
+		"ceil_y": ceil_y, "opened": false})
+
+func _check_cave_breakthrough(center: Vector3) -> bool:
+	for c in cave_ceilings:
+		if c["opened"]:
+			continue
+		var rect: Rect2 = c["rect"]
+		if rect.has_point(Vector2(center.x, center.z)) \
+				and height_at(center.x, center.z) < float(c["ceil_y"]) + 1.2:
+			c["opened"] = true
+			(c["body"] as Node3D).queue_free()
+			_show_notice("掘り抜けた！洞窟を発見した（松明を持って進もう。帰りは掘った斜面を登る）")
+			for i in 7:
+				var rock := _block(Vector3(center.x + rng.randf_range(-1.2, 1.2),
+					float(c["ceil_y"]) + 0.4, center.z + rng.randf_range(-1.2, 1.2)),
+					Vector3(0.55, 0.45, 0.5), Color(0.38, 0.36, 0.38), 2.0)
+				rock.set_meta("value", 30)
+				rock.set_meta("frag_color", Color(0.42, 0.4, 0.44))
+			return true
+	return false
 
 func _ore(pos: Vector3, kind: String) -> void:
 	var kinds := {
@@ -6349,49 +6530,10 @@ func _build_underground() -> void:
 		jp_font = load("res://fonts/NotoSansJP.ttf")
 	var rock := Color(0.3, 0.29, 0.32)
 	var dark_floor := Color(0.26, 0.25, 0.28)
-	# --- shaft: spiral stone steps around a central pillar ---
-	var pillar := MeshInstance3D.new()
-	var pcyl := CylinderMesh.new()
-	pcyl.radial_segments = 12  # low-poly: web FPS fix
-	pcyl.top_radius = 1.0
-	pcyl.bottom_radius = 1.4
-	pcyl.height = 21.0
-	pillar.mesh = pcyl
-	pillar.position = Vector3(SHAFT_POS.x, UNDER_Y + 10.5, SHAFT_POS.y)
-	var pmat := _mat()
-	pmat.albedo_color = rock
-	pmat.roughness = 0.95
-	pillar.material_override = pmat
-	add_child(pillar)
-	var pillar_body := StaticBody3D.new()
-	pillar_body.position = pillar.position
-	var pcol := CollisionShape3D.new()
-	var pshape := CylinderShape3D.new()
-	pshape.radius = 1.25
-	pshape.height = 21.0
-	pcol.shape = pshape
-	pillar_body.add_child(pcol)
-	add_child(pillar_body)
-	for i in 22:
-		var angle := float(i) * 0.62
-		var y := 2.6 - float(i) * 0.86
-		var step := _static_box(
-			Vector3(SHAFT_POS.x + cos(angle) * 2.6, y, SHAFT_POS.y + sin(angle) * 2.6),
-			Vector3(2.4, 0.35, 1.5), Color(0.42, 0.4, 0.42))
-		step.rotation.y = -angle
-	# sloped bridge from the rim (terrain ~5.9) down to the top step (2.6),
-	# so the player can always climb back out + entrance arch and sign
-	var bridge := _static_box(Vector3(SHAFT_POS.x + 5.6, 4.2, SHAFT_POS.y),
-		Vector3(7.2, 0.35, 1.8), Color(0.5, 0.38, 0.24))
-	bridge.rotation.z = 0.44
-	_static_box(Vector3(SHAFT_POS.x + 8.6, 5.6, SHAFT_POS.y - 2.2), Vector3(1, 5.2, 1), rock)
-	_static_box(Vector3(SHAFT_POS.x + 8.6, 5.6, SHAFT_POS.y + 2.2), Vector3(1, 5.2, 1), rock)
-	_static_box(Vector3(SHAFT_POS.x + 8.6, 8.4, SHAFT_POS.y), Vector3(1.2, 0.8, 5.6), rock)
-	_sign("地下世界 ↓\n洞窟・鉱脈・マグマ・地下帝国",
-		Vector3(SHAFT_POS.x + 8.6, 9.6, SHAFT_POS.y), PI / 2.0)
-	_torch_at(Vector3(SHAFT_POS.x + 8.6, 7.0, SHAFT_POS.y - 2.2))
-	_torch_at(Vector3(SHAFT_POS.x + 8.6, 7.0, SHAFT_POS.y + 2.2))
-	# --- shaft-bottom chamber and corridor west ---
+	# v0.110: no shaft, no spiral stairs, no entrance sign. The cave
+	# system below is found by digging down through the surface; the
+	# ceiling of whichever room you dig into breaks open (see _room).
+	# --- east chamber and corridor west ---
 	_room(SHAFT_POS.x, SHAFT_POS.y, 13, 13, -10.5, dark_floor)
 	_wall_x(SHAFT_POS.x - 6.5, 19.5, 32.5, -10.5, 23.5, 28.5)
 	_room(13, 26, 13, 5, -11.0, dark_floor)          # corridor x 6.5..19.5
@@ -6692,6 +6834,18 @@ func _update_darkness(delta: float) -> void:
 		Color(0.02, 0.02, 0.04), darkness)
 	world_env.fog_light_color = Color(0.75, 0.85, 0.95).lerp(Color(0.05, 0.05, 0.08), darkness)
 	world_env.fog_density = lerpf(0.0035, 0.012, darkness)
+	# v0.110: underwater the view itself changes - blue-green fog that
+	# thickens and darkens with depth, so far things fade out.
+	if eye_underwater:
+		var deep := clampf(water_depth / 6.0, 0.0, 1.0)
+		world_env.fog_enabled = true
+		world_env.fog_light_color = Color(0.1, 0.38, 0.45).lerp(Color(0.01, 0.08, 0.14), deep)
+		world_env.fog_density = 0.028 + water_depth * 0.010
+		world_env.background_color = world_env.fog_light_color
+		world_env.ambient_light_color = Color(0.35, 0.65, 0.7).lerp(Color(0.05, 0.2, 0.28), deep)
+		world_env.ambient_light_energy = lerpf(0.5, 0.16, deep)
+	else:
+		world_env.fog_enabled = false
 
 func _toggle_headlamp() -> void:
 	if not has_headlamp:
@@ -9742,7 +9896,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.105 起動中…"
+	debug_label.text = "DEBUG v0.110 起動中…"
 	layer.add_child(debug_label)
 	# crosshair is only an aid (v0.103): tap/click anywhere digs there
 	var cross := Label.new()
@@ -9756,6 +9910,16 @@ func _build_hud() -> void:
 	cross.add_theme_constant_override("shadow_offset_x", 1)
 	cross.add_theme_constant_override("shadow_offset_y", 1)
 	layer.add_child(cross)
+	# v0.108: spherical planet prototype scene (docs/PLANET.md)
+	var planet_btn = Button.new()
+	planet_btn.text = "惑星試作"
+	planet_btn.custom_minimum_size = Vector2(130, 58)
+	planet_btn.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	planet_btn.position = Vector2(-146, 10)
+	planet_btn.pressed.connect(func() -> void:
+		get_tree().change_scene_to_file("res://planet.tscn"))
+	if jp_font: planet_btn.add_theme_font_override("font", jp_font)
+	layer.add_child(planet_btn)
 	jump_btn = Button.new()
 	jump_btn.text = "ジャンプ"
 	jump_btn.custom_minimum_size = Vector2(130, 64)
@@ -10156,6 +10320,10 @@ func _update_hud() -> void:
 	hud_label.text += "\n袋 %s %.1f/%.0fkg ¥%d %s%s" % [
 		bag_now["name"], bag_kg, bag_now["cap"], _bag_payout(),
 		_bag_breakdown_text(), heavy]
+	if eye_underwater or oxygen < 99.0:
+		var bars := int(round(oxygen / 10.0))
+		hud_label.text += "\n酸素 %s%s %d%%（Space浮上・C潜行）" % [
+			"●".repeat(bars), "○".repeat(10 - bars), int(oxygen)]
 	if flour_kg >= FLOUR_SACK_KG:
 		hud_label.text += "\n水車小屋に小麦粉%.0fkg（近づくと売れる）" % flour_kg
 	if pump_owned:
@@ -10401,8 +10569,14 @@ func _explode(center: Vector3, radius: float, power: int = 99,
 	# structures down there break as rigid blocks instead.)
 	var changed := false
 	if center.y < -8.0:
-		_explode_blocks(center, radius, power)
-		return
+		# still deform terrain when digging down toward a cave ceiling
+		var above_cave := false
+		for c in cave_ceilings:
+			if not c["opened"] and center.y > float(c["ceil_y"]) - 2.5 and (c["rect"] as Rect2).has_point(Vector2(center.x, center.z)):
+				above_cave = true
+		if not above_cave:
+			_explode_blocks(center, radius, power)
+			return
 	var dw := radius * 0.75
 	var dl := radius * 0.75
 	var dd := 0.3 + radius * 0.35
@@ -10446,6 +10620,7 @@ func _explode(center: Vector3, radius: float, power: int = 99,
 		elif tool_idx >= 0:
 			_play_sfx("dig", 1.15 - float(tool_idx) * 0.09)
 		_rebuild_terrain_region(center, dig_r)
+		_check_cave_breakthrough(center)
 		money += maxi(2, int(radius * 14))
 		destroyed += maxi(1, int(radius * 6))
 		# the dug-out soil itself breaks into chunks and flies out;
@@ -10760,7 +10935,20 @@ func _walk(delta: float, input_dir: Vector2) -> void:
 		if player.position.y < float_y:
 			player.velocity.y = maxf(player.velocity.y,
 				(float_y - player.position.y) * 3.5)
-	if not player.is_on_floor():
+	# v0.110 swimming: in real water, drag slows you, buoyancy lifts
+	# you slowly, Space swims up, C dives. Not walking on the bed.
+	var swim_surf := _water_surface_y(player.position)
+	var swimming := swim_surf > -900.0 and player.position.y < swim_surf - 0.25
+	if swimming:
+		player.velocity.x *= 0.55
+		player.velocity.z *= 0.55
+		var vy_target := 1.1  # gentle buoyancy
+		if Input.is_key_pressed(KEY_SPACE):
+			vy_target = 3.0
+		elif Input.is_key_pressed(KEY_C):
+			vy_target = -2.6
+		player.velocity.y = move_toward(player.velocity.y, vy_target, delta * 7.0)
+	elif not player.is_on_floor():
 		player.velocity.y -= 24.0 * delta
 	elif Input.is_key_pressed(KEY_SPACE):
 		player.velocity.y = 8.5 * (0.75 + 0.25 * _bag_load_factor())
@@ -10899,7 +11087,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.105 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.110 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -10953,6 +11141,7 @@ func _physics_process(delta: float) -> void:
 		_update_hud()
 	elif hp < 100.0:
 		hp = minf(100.0, hp + 2.0 * delta)
+	_update_underwater(delta)
 	_update_context_buttons()  # every frame: shop buttons track walking
 	if Engine.get_physics_frames() % 30 == 0:
 		_update_hud()
@@ -11006,6 +11195,9 @@ func _physics_process(delta: float) -> void:
 # ---------- dev checks (only with --selftest / --shot=<place> user args) ----------
 func _handle_dev_args() -> void:
 	var args := OS.get_cmdline_user_args()
+	if "--planet" in args:
+		get_tree().change_scene_to_file("res://planet.tscn")
+		return
 	if "--selftest" in args:
 		_run_selftest()
 	for a in args:
@@ -11066,7 +11258,7 @@ func _run_selftest() -> void:
 		int(ProjectSettings.get_setting(
 			"rendering/limits/opengl/max_lights_per_object", 8)) >= 16)
 	check.call("darkness surface=0", darkness_at(4.0) == 0.0)
-	check.call("darkness shaft mouth graded", darkness_at(-3.0) > 0.2 and darkness_at(-3.0) < 0.8)
+	check.call("darkness graded by depth", darkness_at(-3.0) > 0.2 and darkness_at(-3.0) < 0.8)
 	check.call("darkness deep=1", darkness_at(UNDER_Y) == 1.0)
 	check.call("day factor noon=1", day_factor(12.0) > 0.99)
 	check.call("day factor midnight=0", day_factor(0.0) < 0.01)
@@ -11079,8 +11271,31 @@ func _run_selftest() -> void:
 	_update_daynight(0.0)
 	check.call("morning stars hidden", star_mat.albedo_color.a < 0.05)
 	check.call("magma rect inside cavern", MAGMA_RECT.has_point(Vector2(-10, 33)))
-	check.call("shaft carved to underground floor",
-		height_at(SHAFT_POS.x, SHAFT_POS.y) < UNDER_Y + 1.0)
+	# v0.110: no pre-dug shaft/stairs; former site is dry ground above
+	# sea level, so no water pools there. Cave is found by digging.
+	check.call("no shaft funnel: former site is dry land (h=%.1f)" % height_at(SHAFT_POS.x, SHAFT_POS.y),
+		height_at(SHAFT_POS.x, SHAFT_POS.y) > SEA_Y + 0.5)
+	check.call("cave ceilings registered (%d)" % cave_ceilings.size(),
+		cave_ceilings.size() >= 5)
+	var cavern_c: Dictionary = {}
+	for c in cave_ceilings:
+		if absf(float(c["ceil_y"]) + 7.0) < 0.01:
+			cavern_c = c
+	check.call("cavern ceiling solid before digging", not cavern_c.is_empty() and not cavern_c["opened"])
+	_carve_disc(-8.0, 26.0, -8.5, 1.6)  # dig down through the surface
+	check.call("digging down breaks into the cave", _check_cave_breakthrough(Vector3(-8, -8, 26)) and cavern_c["opened"])
+	# underwater: real state with oxygen + fog
+	player.position = Vector3(78.0, -2.2, 0.0)
+	oxygen = 100.0
+	_update_underwater(2.0)
+	check.call("eye underwater in the sea, oxygen drains (%.0f)" % oxygen,
+		eye_underwater and oxygen < 96.0)
+	_update_darkness(1.0)
+	check.call("underwater fog on, teal", world_env.fog_enabled and world_env.fog_density > 0.03)
+	player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+	_update_underwater(2.0)
+	_update_darkness(1.0)
+	check.call("surfacing refills oxygen, fog off", not eye_underwater and oxygen > 99.0 and not world_env.fog_enabled)
 	# placing a torch consumes one and adds a real light
 	player.position = Vector3(-8, UNDER_Y + 0.2, 26)
 	yaw = PI / 2.0
@@ -13187,7 +13402,7 @@ func _run_selftest() -> void:
 		and RUBBLE_SHOP_POS.distance_to(Vector2(0, 27)) > 10.0
 		and MARKET_SPOTS[0].distance_to(Vector2(0, 20)) > 10.0)
 	check.call("building plots marked (%d)" % town_plots.size(),
-		town_plots.size() == 3)
+		town_plots.size() == 6)
 	money = 20000
 	player.position = Vector3(-9, height_at(-9, 2.5) + 0.2, 2.5)
 	_update_context_buttons()
@@ -13210,6 +13425,26 @@ func _run_selftest() -> void:
 		and not (hplot["scaffold"] as Node3D).visible)
 	check.call("new resident moved in (%d villagers)" % villagers.size(),
 		villagers.size() == villagers_before + 1)
+	# v0.106: inn/warehouse/castle plots exist, inn builds + pays
+	var kinds := []
+	for tp in town_plots:
+		kinds.append(String(tp["kind"]))
+	check.call("town stage2 plots %s" % str(kinds),
+		"inn" in kinds and "warehouse" in kinds and "castle" in kinds
+		and (town_plots[5]["specs"] as Array).size() > 150)
+	money = 20000
+	_start_build(3)
+	for i in 400:
+		_update_villagers(0.25)
+		_update_town(0.25)
+		if int(town_plots[3]["state"]) == 2:
+			break
+	var money_before_income := money
+	smithy_timer = 0.01
+	_update_town(0.1)
+	check.call("inn built and town income pays",
+		int(town_plots[3]["state"]) == 2
+		and money == money_before_income + 400)
 	print("SELFTEST DONE fails=%d" % fails.size())
 	get_tree().quit(1 if fails.size() > 0 else 0)
 
@@ -13256,6 +13491,22 @@ func _take_shot(place: String) -> void:
 			yaw = atan2(-(-9.0 - player.position.x),
 				-(-2.0 - player.position.z))
 			pitch = -0.12
+		"inn", "castle":
+			var idx := 3 if place == "inn" else 5
+			money = 200000
+			_start_build(idx)
+			for i in 600:
+				_update_villagers(0.25)
+				_update_town(0.25)
+				if int(town_plots[idx]["state"]) == 2:
+					break
+			var cpos: Vector2 = town_plots[idx]["pos"]
+			var cam_off := Vector2(9.0, 11.0) if place == "inn" else Vector2(4.0, 19.0)
+			player.position = Vector3(cpos.x + cam_off.x,
+				height_at(cpos.x + cam_off.x, cpos.y + cam_off.y) + 4.0, cpos.y + cam_off.y)
+			yaw = atan2(-(cpos.x - player.position.x),
+				-(cpos.y - player.position.z))
+			pitch = -0.14
 		"ruins":
 			player.position = Vector3(4.0, height_at(4.0, 13.0) + 1.4, 13.0)
 			yaw = 0.0
@@ -13358,6 +13609,22 @@ func _take_shot(place: String) -> void:
 			pitch = -0.12
 		"shaft":
 			player.position = Vector3(SHAFT_POS.x + 11.0, 6.5, SHAFT_POS.y)
+			yaw = PI / 2.0
+		"underwater":
+			player.position = Vector3(72.0, -2.6, 34.0)
+			yaw = 0.5
+			pitch = -0.08
+			oxygen = 62.0
+			_update_underwater(0.5)
+			_update_darkness(1.0)
+			_update_hud()
+		"cavehole":
+			_carve_disc(1.0, 30.0, -15.0, 2.6)
+			_rebuild_terrain_region(Vector3(1, -8, 30), 3.2)
+			_check_cave_breakthrough(Vector3(1, -8, 30))
+			player.position = Vector3(1.0, height_at(1.0, 21.5) + 1.6, 21.5)
+			yaw = PI
+			pitch = -0.38
 			yaw = PI / 2.0
 			pitch = -0.28
 		"waterway":
@@ -14359,7 +14626,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v0.105 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.110 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
