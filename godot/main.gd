@@ -492,6 +492,16 @@ var market_rumor_material := ""    # material last announced as high
 var rubble_collected := 0      # pieces sucked up, selftest
 var rubble_sold_yen := 0       # lifetime rubble income, selftest
 var bag_btn: Button
+var shop_btn: Button          # v0.103: one big sell/buy button at shops
+var shop_btn_style: StyleBoxFlat
+var shop_action := ""         # bag/pump/can/market/vehicle (nearest shop)
+var tap_touches := {}         # index -> {pos, moved, t, role} v0.103
+var mouse_tap_pos := Vector2.ZERO
+var mouse_tap_moved := 0.0
+var mouse_tap_t := 0.0
+var mouse_held := false
+var mouse_dragged := false
+var mouse_look_held := false
 var ride_btn: Button
 var jump_btn: Button
 var torch_btn: Button
@@ -3053,7 +3063,7 @@ func _use_water_tool() -> void:
 
 func _near_pump_sale() -> bool:
 	return player != null and Vector2(player.position.x,
-		player.position.z).distance_to(POND_POS + Vector2(2.6, -1.6)) < 5.0
+		player.position.z).distance_to(POND_POS + Vector2(2.6, -1.6)) < 4.0
 
 func _use_bucket() -> void:
 	if riding_dozer or riding_tank:
@@ -3718,13 +3728,8 @@ func _update_night_market(delta: float) -> void:
 			var stall: Dictionary = market_stalls[
 				rng.randi() % market_stalls.size()]
 			_fund_add(int(stall["price"]))
-	if market_btn and player:
-		var near := false
-		if market_active:
-			for stall in market_stalls:
-				if player.position.distance_to(stall["pos"]) < 3.2:
-					near = true
-		market_btn.visible = near
+	if market_btn:
+		market_btn.visible = false  # v0.103: shop_btn is the buy button
 
 func _mortars_alive() -> int:
 	var n := 0
@@ -3872,7 +3877,7 @@ func _buy_festival_food() -> void:
 		_show_notice("夜市場は閉まっている。夜に水車の電灯がつけば開く")
 		return
 	var best: Dictionary = {}
-	var best_d := 3.2
+	var best_d := 4.0
 	for stall in market_stalls:
 		var d := player.position.distance_to(stall["pos"])
 		if d < best_d:
@@ -4207,7 +4212,7 @@ func _use_bag() -> void:
 	if riding_dozer or riding_tank or player == null:
 		return
 	var near := Vector2(player.position.x, player.position.z) \
-		.distance_to(RUBBLE_SHOP_POS) < 4.5
+		.distance_to(RUBBLE_SHOP_POS) < 5.0
 	var bag: Dictionary = BAGS[bag_level]
 	if not near:
 		_show_notice("%s %.0f/%.0fkg（今売れば¥%d %s）。壊した破片は近づくと吸い込まれる。売るのは村の瓦礫買取所でV"
@@ -9218,6 +9223,7 @@ func _build_hud() -> void:
 	if jp_font == null and ResourceLoader.exists("res://fonts/NotoSansJP.ttf"):
 		jp_font = load("res://fonts/NotoSansJP.ttf")
 	hud_label = Label.new()
+	hud_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud_label.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	hud_label.offset_left = 16
 	hud_label.offset_right = -16
@@ -9231,14 +9237,15 @@ func _build_hud() -> void:
 	layer.add_child(hud_label)
 	var help := Label.new()
 	help_label = help
+	help.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	help.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	help.offset_left = 16
 	help.offset_right = -16
 	help.offset_top = 172
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	help.text = "タップで手持ちを使う（装備なら真ん中を壊す）
-下のホットバーで持ち物切替（1〜6）袋があれば瓦礫は袋へ
-E装備強化 B水道具 R松明（0本ならタップで購入） F乗降 V袋を売る"
+	help.text = "ボタン以外をタップ／クリック：その場所を掘る（長押しで掘り続ける）
+左ドラッグ移動・右ドラッグ視点／ホットバーで持ち物切替（1〜6）
+店に近づくと大きな売る／買うボタンが出る E装備強化 B水道具 R松明 F乗降"
 	help.add_theme_font_size_override("font_size", 17)
 	help.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
 	help.add_theme_constant_override("shadow_offset_x", 1)
@@ -9246,6 +9253,7 @@ E装備強化 B水道具 R松明（0本ならタップで購入） F乗降 V袋�
 	if jp_font: help.add_theme_font_override("font", jp_font)
 	layer.add_child(help)
 	debug_label = Label.new()
+	debug_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	debug_label.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	debug_label.offset_left = 12
 	debug_label.offset_right = -186
@@ -9267,15 +9275,16 @@ E装備強化 B水道具 R松明（0本ならタップで購入） F乗降 V袋�
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.102 起動中…"
+	debug_label.text = "DEBUG v0.103 起動中…"
 	layer.add_child(debug_label)
-	# crosshair: attacks hit the centre of the screen
+	# crosshair is only an aid (v0.103): tap/click anywhere digs there
 	var cross := Label.new()
+	cross.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cross.text = "+"
 	cross.set_anchors_preset(Control.PRESET_CENTER)
 	cross.position = Vector2(-11, -26)
-	cross.add_theme_font_size_override("font_size", 36)
-	cross.add_theme_color_override("font_color", Color(1, 1, 1, 0.9))
+	cross.add_theme_font_size_override("font_size", 30)
+	cross.add_theme_color_override("font_color", Color(1, 1, 1, 0.5))
 	cross.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
 	cross.add_theme_constant_override("shadow_offset_x", 1)
 	cross.add_theme_constant_override("shadow_offset_y", 1)
@@ -9371,6 +9380,34 @@ E装備強化 B水道具 R松明（0本ならタップで購入） F乗降 V袋�
 	if jp_font: market_btn.add_theme_font_override("font", jp_font)
 	market_btn.visible = false
 	layer.add_child(market_btn)
+	# v0.103 (user report: no sell/buy button at shops): one big
+	# button, centre-bottom above the hotbar, that appears the moment
+	# you walk up to any shop/sell spot and vanishes when you leave.
+	# It always says the amount: 売る ¥X / 買う (name) ¥Y.
+	shop_btn = Button.new()
+	shop_btn.text = "売る"
+	shop_btn.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	shop_btn.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	shop_btn.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	shop_btn.offset_left = -195
+	shop_btn.offset_right = 195
+	shop_btn.offset_top = -178
+	shop_btn.offset_bottom = -92
+	shop_btn.add_theme_font_size_override("font_size", 30)
+	shop_btn.add_theme_color_override("font_color", Color.WHITE)
+	shop_btn_style = StyleBoxFlat.new()
+	shop_btn_style.bg_color = Color(0.1, 0.55, 0.25, 0.95)
+	shop_btn_style.set_border_width_all(3)
+	shop_btn_style.border_color = Color.WHITE
+	shop_btn_style.set_corner_radius_all(14)
+	shop_btn.add_theme_stylebox_override("normal", shop_btn_style)
+	shop_btn.add_theme_stylebox_override("hover", shop_btn_style)
+	shop_btn.add_theme_stylebox_override("pressed", shop_btn_style)
+	shop_btn.add_theme_stylebox_override("focus", shop_btn_style)
+	shop_btn.pressed.connect(func() -> void: _press_shop_btn())
+	if jp_font: shop_btn.add_theme_font_override("font", jp_font)
+	shop_btn.visible = false
+	layer.add_child(shop_btn)
 	ride_prompt = Label3D.new()
 	ride_prompt.text = "乗る"
 	ride_prompt.font_size = 128
@@ -9405,8 +9442,9 @@ E装備強化 B水道具 R松明（0本ならタップで購入） F乗降 V袋�
 	bag_popup_label.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	bag_popup_label.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	bag_popup_label.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	bag_popup_label.offset_top = -152
-	bag_popup_label.offset_bottom = -116
+	bag_popup_label.offset_top = -240
+	bag_popup_label.offset_bottom = -204
+	bag_popup_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bag_popup_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	bag_popup_label.add_theme_font_size_override("font_size", 24)
 	bag_popup_label.add_theme_color_override("font_color",
@@ -9522,15 +9560,91 @@ func _update_context_buttons() -> void:
 	_refresh_held_views()
 	if water_btn:
 		water_btn.visible = not riding
-		if pump_owned:
-			water_btn.text = "ポンプ"
-		elif _near_pump_sale():
-			water_btn.text = "ポンプを買う ¥%d" % PUMP_COST
-		else:
-			water_btn.text = "バケツ"
+		water_btn.text = "ポンプ" if pump_owned else "バケツ"
 	if bag_btn:
-		bag_btn.visible = not riding and Vector2(player.position.x,
-			player.position.z).distance_to(RUBBLE_SHOP_POS) < 4.5
+		bag_btn.visible = false  # v0.103: shop_btn is the sell button
+	if market_btn:
+		market_btn.visible = false
+	_update_shop_button(riding)
+	# jerrycan button also refreshes every frame now (it used to wait
+	# for the slower HUD update, so it lagged behind walking)
+	if can_btn:
+		can_btn.visible = shop_action != "can" and (carrying_can or \
+			(not riding and \
+			(Vector2(player.position.x, player.position.z).distance_to(PUMP_POS) < 7.0 \
+			or (dozer != null and player.position.distance_to(dozer.position) < 5.5) \
+			or not _low_fuel_nearby().is_empty())))
+		if carrying_can:
+			can_btn.text = "携行缶を注ぐ" if (dozer != null and player.position.distance_to(dozer.position) < 5.5) or (tank != null and player.position.distance_to(tank.position) < 6.0) or (airship != null and player.position.distance_to(airship.position) < 8.0) else "携行缶20L"
+		elif Vector2(player.position.x, player.position.z).distance_to(PUMP_POS) < 7.0:
+			can_btn.text = "携行缶を買う ¥%d" % CAN_COST
+		else:
+			can_btn.text = "携行缶の買い方"
+
+func _update_shop_button(riding: bool) -> void:
+	# v0.103: called every physics frame while walking, so the button
+	# pops in as you arrive and is gone the moment you step away -
+	# never waiting on a HUD refresh. Shops cluster in the village,
+	# so when two are in range the more urgent one wins: selling a
+	# full bag first, then a festival stall, a vehicle, the pump,
+	# a jerrycan, and only then buying the next bag.
+	shop_action = ""
+	if shop_btn == null:
+		return
+	if riding or player == null:
+		shop_btn.visible = false
+		return
+	var p2 := Vector2(player.position.x, player.position.z)
+	var cands: Array = []  # [tier, dist, action, text]
+	var d := p2.distance_to(RUBBLE_SHOP_POS)
+	if d < 5.0:
+		if bag_kg > 0.05:
+			cands.append([0, d, "bag",
+				"売る ¥%d（%.1fkg）" % [_bag_payout(), bag_kg]])
+		elif bag_level + 1 < BAGS.size():
+			cands.append([5, d, "bag", "買う %s ¥%d" % [
+				BAGS[bag_level + 1]["name"],
+				int(BAGS[bag_level + 1]["cost"])]])
+		else:
+			cands.append([5, d, "bag", "袋は最高級（詰めて売ろう）"])
+	if market_active:
+		for stall in market_stalls:
+			d = player.position.distance_to(stall["pos"])
+			if d < 3.6:
+				cands.append([1, d, "market", "買う %s ¥%d" % [
+					stall["food"], int(stall["price"])]])
+	var near_v := _nearest_vehicle()
+	if not near_v.is_empty() and not bool(near_v["owned"]):
+		cands.append([2, float(near_v["dist"]), "vehicle",
+			"%sを買って乗る ¥%d" % [near_v["name"], int(near_v["cost"])]])
+	if not pump_owned:
+		d = p2.distance_to(POND_POS + Vector2(2.6, -1.6))
+		if d < 4.0:
+			cands.append([3, d, "pump", "ポンプを買う ¥%d" % PUMP_COST])
+	if not carrying_can:
+		d = p2.distance_to(PUMP_POS)
+		if d < 6.0:
+			cands.append([4, d, "can", "携行缶を買う ¥%d" % CAN_COST])
+	if cands.is_empty():
+		shop_btn.visible = false
+		return
+	cands.sort_custom(func(a, b):
+		return a[0] < b[0] or (a[0] == b[0] and a[1] < b[1]))
+	shop_action = cands[0][2]
+	shop_btn.visible = true
+	shop_btn.text = cands[0][3]
+	shop_btn_style.bg_color = Color(0.1, 0.55, 0.25, 0.95) \
+		if String(cands[0][3]).begins_with("売る") \
+		else Color(0.85, 0.45, 0.08, 0.95)
+
+func _press_shop_btn() -> void:
+	match shop_action:
+		"bag": _use_bag()
+		"pump": _use_pump()
+		"can": _use_jerrycan()
+		"market": _buy_festival_food()
+		"vehicle": _toggle_vehicle()
+	_update_context_buttons()
 
 func _update_hud() -> void:
 	_refresh_hotbar()
@@ -9551,18 +9665,7 @@ func _update_hud() -> void:
 	if air_up_btn:
 		air_up_btn.visible = riding_airship
 		air_down_btn.visible = riding_airship
-	if can_btn and player:
-		can_btn.visible = carrying_can or (not riding_dozer and not riding_tank and not riding_airship and \
-			(Vector2(player.position.x, player.position.z).distance_to(PUMP_POS) < 7.0 \
-			or (dozer != null and player.position.distance_to(dozer.position) < 5.5) \
-			or not _low_fuel_nearby().is_empty()))
-		# v0.096: the button says what tapping it does right now
-		if carrying_can:
-			can_btn.text = "携行缶を注ぐ" if (dozer != null and player.position.distance_to(dozer.position) < 5.5) or (tank != null and player.position.distance_to(tank.position) < 6.0) or (airship != null and player.position.distance_to(airship.position) < 8.0) else "携行缶20L"
-		elif Vector2(player.position.x, player.position.z).distance_to(PUMP_POS) < 7.0:
-			can_btn.text = "携行缶を買う ¥%d" % CAN_COST
-		else:
-			can_btn.text = "携行缶の買い方"
+	# can/shop buttons refresh in _update_context_buttons (every frame)
 	if not pump_owned:
 		hud_label.text += "\nバケツ %d/%dL%s（Bで汲む／注ぐ）" % [int(bucket_litres), int(BUCKET_MAX), "・魚入り！" if bucket_fish else ""]
 	var bag_now: Dictionary = BAGS[bag_level]
@@ -9734,7 +9837,7 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 						piece.queue_free())
 
 
-func smash() -> void:
+func smash(screen_pos := Vector2(-1, -1)) -> void:
 	if riding_airship:
 		_drop_bomb()
 		return
@@ -9752,7 +9855,7 @@ func smash() -> void:
 	match hotbar_slot:
 		1:
 			if Vector2(player.position.x, player.position.z) \
-					.distance_to(RUBBLE_SHOP_POS) < 4.5:
+					.distance_to(RUBBLE_SHOP_POS) < 5.0:
 				_use_bag()
 			else:
 				_show_notice("袋 %s %.1f/%.0fkg（今売れば¥%d）村の瓦礫買取所で売れる"
@@ -9775,14 +9878,22 @@ func smash() -> void:
 	var tool: Dictionary = TOOLS[tool_level]
 	var radius: float = tool["radius"]
 	var reach: float = tool.get("reach", 4.5)
+	# v0.103 (user correction): dig where the finger/cursor pressed,
+	# anywhere on screen except buttons. The + is only an aid; with
+	# no screen position (keys / captured mouse) the centre is used.
 	var from := camera.global_position
 	var dir := -camera.global_transform.basis.z
+	if screen_pos.x >= 0.0:
+		from = camera.project_ray_origin(screen_pos)
+		dir = camera.project_ray_normal(screen_pos)
 	var target := from + dir * 14.0
 	var space := get_world_3d().direct_space_state
 	var query := PhysicsRayQueryParameters3D.create(from, target)
 	query.exclude = [player.get_rid()]
 	var hit := space.intersect_ray(query)
 	if not hit:
+		if screen_pos.x >= 0.0:
+			_show_notice("そこには届かない。近くの地面・壁・物をタップ")
 		return
 	var center: Vector3 = hit["position"]
 	# v0.092: a hand tool only reaches so far. Digging ground 10 m
@@ -9792,7 +9903,9 @@ func smash() -> void:
 		_show_notice("遠すぎる！%sは%.0fm先まで。近づいて掘ろう"
 			% [tool["name"], reach])
 		return
-	_explode(center, radius, int(tool["power"]), tool_level, yaw)
+	var dig_yaw := atan2(-(center.x - player.position.x),
+		-(center.z - player.position.z))
+	_explode(center, radius, int(tool["power"]), tool_level, dig_yaw)
 
 func _explode(center: Vector3, radius: float, power: int = 99,
 		tool_idx := -1, facing := 0.0) -> void:
@@ -10009,15 +10122,40 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
 
 # ---------- input & movement ----------
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton and event.pressed:
+	# Buttons and the hotbar consume their own taps before this runs,
+	# so anything reaching here is "not a button" and may dig (v0.103).
+	if event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_LEFT:
-			if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
-				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+			if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+				if event.pressed:
+					smash()
+			elif event.pressed:
+				mouse_held = true
+				mouse_dragged = false
+				mouse_tap_pos = event.position
+				mouse_tap_moved = 0.0
+				mouse_tap_t = 0.0
 			else:
-				smash()
-	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-		yaw -= event.relative.x * 0.0026
-		pitch = clampf(pitch - event.relative.y * 0.0026, -1.35, 1.35)
+				if mouse_held and not mouse_dragged \
+						and mouse_tap_moved < 24.0 and mouse_tap_t < 0.35:
+					smash(event.position)  # click digs where clicked
+				mouse_held = false
+		elif event.button_index == MOUSE_BUTTON_RIGHT:
+			mouse_look_held = event.pressed
+	if event is InputEventMouseMotion:
+		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+			yaw -= event.relative.x * 0.0026
+			pitch = clampf(pitch - event.relative.y * 0.0026, -1.35, 1.35)
+		elif mouse_look_held:
+			yaw -= event.relative.x * 0.005
+			pitch = clampf(pitch - event.relative.y * 0.005, -1.35, 1.35)
+		elif mouse_held:
+			mouse_tap_moved += event.relative.length()
+			mouse_tap_pos = event.position
+			if mouse_tap_moved > 24.0:
+				mouse_dragged = true  # a drag looks around, not digs
+				yaw -= event.relative.x * 0.005
+				pitch = clampf(pitch - event.relative.y * 0.005, -1.35, 1.35)
 	if event is InputEventKey and event.pressed \
 			and event.keycode >= KEY_1 and event.keycode <= KEY_6:
 		_select_hotbar(event.keycode - KEY_1)
@@ -10048,28 +10186,62 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
 		var vp := get_viewport().get_visible_rect().size
 		if event.pressed:
+			var role := "tap"
 			if event.position.x < vp.x * 0.45 and move_touch_id == -1:
 				move_touch_id = event.index
+				role = "move"
 			elif look_touch_id == -1:
 				look_touch_id = event.index
 				last_look_pos = event.position
 				look_touch_start = event.position
 				look_touch_moved = 0.0
+				role = "look"
+			tap_touches[event.index] = {"pos": event.position,
+				"moved": 0.0, "t": 0.0, "role": role}
 		else:
+			var info: Dictionary = tap_touches.get(event.index, {})
+			tap_touches.erase(event.index)
 			if event.index == move_touch_id:
 				move_touch_id = -1
 				touch_move = Vector2.ZERO
 			if event.index == look_touch_id:
 				look_touch_id = -1
-				if look_touch_moved < 24.0:
-					smash()  # tap attacks the centre of the screen
+			# a short still tap digs at that spot, left/centre/right
+			# alike; a drag was movement/look, a long hold already dug
+			if not info.is_empty() and float(info["moved"]) < 24.0 \
+					and float(info["t"]) < 0.35:
+				smash(event.position)
 	if event is InputEventScreenDrag:
+		if tap_touches.has(event.index):
+			var info2: Dictionary = tap_touches[event.index]
+			info2["moved"] = float(info2["moved"]) + event.relative.length()
+			info2["pos"] = event.position
+			tap_touches[event.index] = info2
 		if event.index == move_touch_id:
 			touch_move = (touch_move + event.relative * 0.02).limit_length(1.0)
 		elif event.index == look_touch_id:
 			look_touch_moved += event.relative.length()
-			yaw -= event.relative.x * 0.005
-			pitch = clampf(pitch - event.relative.y * 0.005, -1.35, 1.35)
+			if look_touch_moved > 12.0:
+				yaw -= event.relative.x * 0.005
+				pitch = clampf(pitch - event.relative.y * 0.005, -1.35, 1.35)
+
+func _update_held_taps(delta: float) -> void:
+	# v0.103: holding a finger/cursor still keeps digging that spot
+	# (smash cooldown paces it). Only the tool slot repeats, so a
+	# long press never eats a stack of festival food by accident.
+	var can_repeat := hotbar_slot == 0 or riding_tank or riding_airship
+	for idx in tap_touches.keys():
+		var info: Dictionary = tap_touches[idx]
+		info["t"] = float(info["t"]) + delta
+		tap_touches[idx] = info
+		if can_repeat and float(info["t"]) >= 0.35 \
+				and float(info["moved"]) < 24.0:
+			smash(info["pos"])
+	if mouse_held:
+		mouse_tap_t += delta
+		if can_repeat and mouse_tap_t >= 0.35 and not mouse_dragged \
+				and mouse_tap_moved < 24.0:
+			smash(mouse_tap_pos)
 
 func _upgrade() -> void:
 	if tool_level + 1 >= TOOLS.size():
@@ -10245,7 +10417,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.102 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.103 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -10288,12 +10460,20 @@ func _physics_process(delta: float) -> void:
 		_update_hud()
 	elif hp < 100.0:
 		hp = minf(100.0, hp + 2.0 * delta)
-	if Engine.get_physics_frames() % 6 == 0:
-		_update_context_buttons()
+	_update_context_buttons()  # every frame: shop buttons track walking
 	if Engine.get_physics_frames() % 30 == 0:
 		_update_hud()
-	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+	_update_held_taps(delta)
+	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) \
+			and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		smash()
+	# arrow keys look around on desktop (click now digs, not captures)
+	if Input.is_key_pressed(KEY_LEFT): yaw += delta * 1.8
+	if Input.is_key_pressed(KEY_RIGHT): yaw -= delta * 1.8
+	if Input.is_key_pressed(KEY_UP):
+		pitch = clampf(pitch + delta * 1.4, -1.35, 1.35)
+	if Input.is_key_pressed(KEY_DOWN):
+		pitch = clampf(pitch - delta * 1.4, -1.35, 1.35)
 	# mobs wander / flee / fly
 	for m in mobs:
 		var node: Node3D = m["node"]
@@ -11367,8 +11547,8 @@ func _run_selftest() -> void:
 	player.position = Vector3(PUMP_POS.x + 3.0, height_at(PUMP_POS.x + 3.0, PUMP_POS.y + 2.0) + 0.4, PUMP_POS.y + 2.0)
 	money = 900
 	_update_hud()
-	check.call("near station button says buy (%s)" % can_btn.text,
-		can_btn.visible and can_btn.text.contains("買う"))
+	check.call("near station big button says buy (%s)" % shop_btn.text,
+		shop_btn.visible and shop_btn.text.contains("携行缶を買う"))
 	smash_cooldown = 0.0
 	smash()
 	check.call("tapping can slot at station buys, can in hand (¥%d)" % money,
@@ -12335,6 +12515,154 @@ func _run_selftest() -> void:
 	_select_hotbar(0)
 	check.call("tool slot holds spoon in hand",
 		tool_view.visible and not bag_root.visible)
+	# v0.103 shop button: appears on approach with the amount, sells,
+	# then offers the next bag, and is gone when you walk away
+	riding_dozer = false
+	riding_tank = false
+	riding_airship = false
+	pump_owned = false
+	carrying_can = false
+	market_active = false
+	player.position = Vector3(24, height_at(24, 42) + 0.2, 42)
+	_update_context_buttons()
+	check.call("shop button hidden far from shops", not shop_btn.visible)
+	bag_level = 0
+	bag_kg = 10.0
+	bag_value = 20
+	bag_contents = {"土": {"kg": 10.0, "yen": 20}}
+	money = 1000
+	player.position = Vector3(RUBBLE_SHOP_POS.x,
+		height_at(RUBBLE_SHOP_POS.x, RUBBLE_SHOP_POS.y + 3.0) + 0.2,
+		RUBBLE_SHOP_POS.y + 3.0)
+	_update_context_buttons()
+	check.call("sell button at yard with amount (%s)" % shop_btn.text,
+		shop_btn.visible and shop_btn.text.begins_with("売る ¥"))
+	var money_before_sell := money
+	_press_shop_btn()
+	check.call("sell button sells, then buy next bag offered (%s)"
+		% shop_btn.text, money > money_before_sell and bag_kg == 0.0
+		and shop_btn.visible and shop_btn.text.begins_with("買う エコバッグ ¥200"))
+	var money_before_bag := money
+	_press_shop_btn()
+	check.call("buy button buys the next bag",
+		bag_level == 1 and money == money_before_bag - 200)
+	player.position = Vector3(24, height_at(24, 42) + 0.2, 42)
+	_update_context_buttons()
+	check.call("shop button gone after leaving", not shop_btn.visible)
+	# pump sale, jerrycan, night-market stall, vehicle sale
+	player.position = Vector3(POND_POS.x + 2.6,
+		height_at(POND_POS.x + 2.6, POND_POS.y - 1.6) + 0.2,
+		POND_POS.y - 1.6)
+	_update_context_buttons()
+	check.call("pump buy button at pump sale (%s)" % shop_btn.text,
+		shop_btn.visible and shop_btn.text.begins_with("ポンプを買う ¥"))
+	money = PUMP_COST
+	_press_shop_btn()
+	check.call("pump buy button buys pump (bucket replaced)",
+		pump_owned and money == 0)
+	player.position = Vector3(PUMP_POS.x,
+		height_at(PUMP_POS.x, PUMP_POS.y) + 0.2, PUMP_POS.y)
+	money = 1000
+	_update_context_buttons()
+	check.call("jerrycan buy button at station (%s)" % shop_btn.text,
+		shop_btn.visible and shop_btn.text.begins_with("携行缶を買う ¥"))
+	_press_shop_btn()
+	check.call("jerrycan buy button buys can",
+		carrying_can and money == 1000 - CAN_COST)
+	market_active = true
+	var stall0: Dictionary = market_stalls[0]
+	player.position = (stall0["pos"] as Vector3) + Vector3(0, 0.2, 2.5)
+	money = 1000
+	var food_before := festival_food_carried
+	_update_context_buttons()
+	check.call("stall buy button at night market (%s)" % shop_btn.text,
+		shop_btn.visible and shop_btn.text.begins_with("買う ")
+		and shop_btn.text.contains("¥"))
+	_press_shop_btn()
+	check.call("stall buy button buys food",
+		festival_food_carried == food_before + 1)
+	market_active = false
+	dozer_owned = false
+	player.position = dozer.position + Vector3(3.0, 0.5, 0)
+	money = DOZER_COST
+	_update_context_buttons()
+	check.call("vehicle buy button beside dozer (%s)" % shop_btn.text,
+		shop_btn.visible
+		and shop_btn.text.begins_with("ブルドーザーを買って乗る ¥"))
+	_press_shop_btn()
+	check.call("vehicle buy button buys and rides",
+		dozer_owned and riding_dozer)
+	_toggle_dozer()
+	# v0.103 tap anywhere digs there: left / centre / right of screen
+	player.position = Vector3(24, height_at(24, 42) + 0.2, 42)
+	yaw = 0.0
+	pitch = -0.85
+	player.rotation.y = yaw
+	camera.rotation.x = pitch
+	player.velocity = Vector3.ZERO
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	player.velocity = Vector3.ZERO
+	var vp_size := get_viewport().get_visible_rect().size
+	for fx in [0.2, 0.5, 0.8]:
+		var destroyed_before_tap := destroyed
+		smash_cooldown = 0.0
+		smash(Vector2(vp_size.x * fx, vp_size.y * 0.75))
+		check.call("tap at screen x=%.1f digs there" % fx,
+			destroyed > destroyed_before_tap)
+	var destroyed_before_sky := destroyed
+	pitch = -0.05
+	camera.rotation.x = pitch
+	smash_cooldown = 0.0
+	smash(Vector2(vp_size.x * 0.5, vp_size.y * 0.08))
+	check.call("tap at sky/far digs nothing, says unreachable (%s)" % notice,
+		destroyed == destroyed_before_sky
+		and (notice.contains("届かない") or notice.contains("遠すぎる")))
+	pitch = -0.85
+	camera.rotation.x = pitch
+	# a drag is look/move, not a dig; a still tap is a dig
+	var destroyed_before_drag := destroyed
+	var yaw_before_drag := yaw
+	var touch_down := InputEventScreenTouch.new()
+	touch_down.index = 7
+	touch_down.position = Vector2(vp_size.x * 0.8, vp_size.y * 0.6)
+	touch_down.pressed = true
+	_unhandled_input(touch_down)
+	var touch_drag := InputEventScreenDrag.new()
+	touch_drag.index = 7
+	touch_drag.position = Vector2(vp_size.x * 0.6, vp_size.y * 0.6)
+	touch_drag.relative = Vector2(-80, 0)
+	_unhandled_input(touch_drag)
+	var touch_up := InputEventScreenTouch.new()
+	touch_up.index = 7
+	touch_up.position = touch_drag.position
+	touch_up.pressed = false
+	_unhandled_input(touch_up)
+	check.call("right drag looks around, does not dig",
+		destroyed == destroyed_before_drag and yaw != yaw_before_drag)
+	yaw = 0.0
+	player.rotation.y = yaw
+	await get_tree().physics_frame
+	player.velocity = Vector3.ZERO
+	var destroyed_before_tap2 := destroyed
+	var tap_down := InputEventScreenTouch.new()
+	tap_down.index = 8
+	tap_down.position = Vector2(vp_size.x * 0.25, vp_size.y * 0.75)
+	tap_down.pressed = true
+	_unhandled_input(tap_down)
+	var tap_up := InputEventScreenTouch.new()
+	tap_up.index = 8
+	tap_up.position = tap_down.position
+	tap_up.pressed = false
+	smash_cooldown = 0.0
+	_unhandled_input(tap_up)
+	check.call("left-side still tap digs there",
+		destroyed > destroyed_before_tap2)
+	# buttons/hotbar eat their own taps before _unhandled_input
+	check.call("shop/hotbar buttons consume taps (no dig through)",
+		shop_btn.mouse_filter == Control.MOUSE_FILTER_STOP
+		and (hotbar_btns[0] as Button).mouse_filter
+		== Control.MOUSE_FILTER_STOP)
 	print("SELFTEST DONE fails=%d" % fails.size())
 	get_tree().quit(1 if fails.size() > 0 else 0)
 
@@ -13012,7 +13340,7 @@ func _take_shot(place: String) -> void:
 				-(12.0 - player.position.z))
 			pitch = -0.16
 		"portexpanded":
-			# v0.102: annex built, crates stacked in both warehouses
+			# v0.103: annex built, crates stacked in both warehouses
 			export_income = 9000
 			_maybe_expand_warehouse()
 			while warehouse_crates.size() < 9:
@@ -13341,6 +13669,69 @@ func _take_shot(place: String) -> void:
 			player.position = Vector3(6.8, height_at(6.8, 27.5) + 2.2, 27.5)
 			yaw = atan2(-(0.8 - player.position.x), -(21.5 - player.position.z))
 			pitch = -0.18
+		"shopsell", "shopbuy":
+			# v0.103: big sell/buy button above the hotbar at the yard
+			bag_level = 0
+			money = 1000
+			if place == "shopsell":
+				bag_kg = 38.0
+				bag_value = 121
+				bag_contents = {"土": {"kg": 24.0, "yen": 48},
+					"木": {"kg": 9.0, "yen": 27}, "石": {"kg": 5.0, "yen": 46}}
+			else:
+				bag_kg = 0.0
+				bag_value = 0
+				bag_contents = {}
+			player.position = Vector3(RUBBLE_SHOP_POS.x + 0.5,
+				height_at(RUBBLE_SHOP_POS.x + 0.5, RUBBLE_SHOP_POS.y + 4.2) + 0.2,
+				RUBBLE_SHOP_POS.y + 4.2)
+			yaw = atan2(-(RUBBLE_SHOP_POS.x - player.position.x),
+				-(RUBBLE_SHOP_POS.y - player.position.z))
+			pitch = -0.22
+		"pumpbuy":
+			pump_owned = false
+			money = 9000
+			player.position = Vector3(POND_POS.x + 2.6,
+				height_at(POND_POS.x + 2.6, POND_POS.y + 1.6) + 0.2,
+				POND_POS.y + 1.6)
+			yaw = 0.0
+			pitch = -0.25
+		"canbuybtn":
+			carrying_can = false
+			money = 1000
+			player.position = Vector3(PUMP_POS.x - 1.0,
+				height_at(PUMP_POS.x - 1.0, PUMP_POS.y + 4.5) + 0.2,
+				PUMP_POS.y + 4.5)
+			yaw = atan2(-(PUMP_POS.x - player.position.x),
+				-(PUMP_POS.y - player.position.z))
+			pitch = -0.2
+		"marketbuy":
+			day_hour = 21.5
+			waterwheel_speed = 0.85
+			lamp_level = 1.0
+			_update_streetlamps(0.01)
+			market_active = true
+			money = 1000
+			var stall_pos: Vector3 = market_stalls[0]["pos"]
+			player.position = stall_pos + Vector3(0, 0.2, 3.0)
+			yaw = 0.0
+			pitch = -0.15
+			_update_daynight(0.0)
+		"tapdig":
+			# v0.103: three taps (left/centre/right) dig three spots
+			player.position = Vector3(24, height_at(24, 42) + 0.2, 42)
+			yaw = 0.0
+			pitch = -0.85
+			player.rotation.y = yaw
+			camera.rotation.x = pitch
+			player.force_update_transform()
+			camera.force_update_transform()
+			var vp2 := get_viewport().get_visible_rect().size
+			for fx in [0.2, 0.5, 0.8]:
+				smash_cooldown = 0.0
+				smash(Vector2(vp2.x * fx, vp2.y * 0.75))
+			if help_label:
+				help_label.visible = false
 		"vault":
 			player.position = Vector3(-54.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
@@ -13354,7 +13745,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v0.102 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.103 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
