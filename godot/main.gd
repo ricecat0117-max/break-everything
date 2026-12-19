@@ -58,6 +58,9 @@ var sun: DirectionalLight3D
 var world_env: Environment
 var darkness := 0.0            # 0 = surface daylight, 1 = deep underground
 var torches := 12              # placeable torches (cheap, early game)
+var torches_bought := 0        # v0.095: lifetime torches bought, selftest
+const TORCH_PACK_COST := 100   # v0.095: 10 torches for ¥100, buyable from hotbar
+const TORCH_PACK_COUNT := 10
 var placed_torches: Array = [] # {light, flame, phase}
 var has_headlamp := false      # mid-game: ¥15,000
 var headlamp_on := false
@@ -125,12 +128,29 @@ var engine_level := 0.0   # smoothed 0..1 loudness
 var sfx_players: Array = []
 var sfx_streams := {}
 var sfx_counts := {"dig": 0, "crack": 0, "boom": 0,
-	"launch": 0, "burst": 0, "baa": 0}
+	"launch": 0, "burst": 0, "baa": 0, "whistle": 0}
 # siren & sheep (v0.088): patrol siren is its own wailing loop, on
 # only while the car is dispatched, louder as it closes in; a sheep
 # near the player bleats now and then
 var siren_player: AudioStreamPlayer
 var siren_level := 0.0   # smoothed 0..1 loudness, for selftest
+# army horn & whistle (v0.098): the truck blares a low two-tone horn
+# (nothing like the patrol wail) with an amber beacon flashing on the
+# cab roof; once deployed, the squad leader whistles in bursts while
+# chasing, right arm up to his mouth
+var army_horn_player: AudioStreamPlayer
+var army_horn_level := 0.0
+var army_beacon: MeshInstance3D
+var army_beacon_mat: StandardMaterial3D
+var army_beacon_phase := 0.0
+var soldier_whistle_timer := 0.0
+var soldier_whistle_flash := 0.0  # arm-up time left after a whistle
+var soldier_whistles := 0         # lifetime whistles, selftest
+var police_yielding := false      # v0.099: army in, police stand down
+var police_yields := 0            # times police yielded, selftest
+var villagers_evacuated := 0      # villagers sent fleeing by whistle
+var priority_repairs := 0         # v0.100: jobs claimed first by a well-fed villager
+var priority_notice_t := 0.0      # v0.100: notice cooldown for priority repairs
 var sheep_bleat_timer := 6.0
 var sfx_last_msec := {}
 var sfx_next := 0
@@ -163,7 +183,11 @@ var market_stalls: Array = []      # night-market stalls (v0.066)
 var market_active := false         # festival open: night + lamps lit
 var market_lantern_mat: StandardMaterial3D
 var market_btn: Button
-var festival_food_eaten := 0       # stall food bought, selftest
+var festival_food_eaten := 0       # stall food eaten, selftest
+var festival_food_carried := 0     # v0.093: food in hotbar slot 5
+var festival_food_shared := 0      # v0.094: food shared with villagers
+var festival_food_kinds: Array = []  # v0.101: what each carried food is
+var favorite_shares := 0           # v0.101: shares that hit a favorite
 var village_fund := 0              # festival sales fund (v0.068)
 var fund_lamps_built := 0          # extra lamps the fund paid for
 var fund_houses_built := 0         # new houses the fund paid for (v0.071)
@@ -185,6 +209,10 @@ const FUND_VILLAGER_SHIRTS := [Color(0.85, 0.6, 0.2), Color(0.55, 0.3, 0.75),
 const FUND_STALL_SPOTS := [Vector2(-8.5, 16.0), Vector2(8.0, 16.0),
 	Vector2(-7.0, 10.5)]
 const FUND_STALL_NAMES := ["綿あめ ¥250", "フランク ¥350", "りんごあめ ¥300"]
+# v0.101: every villager has one favorite festival food; sharing
+# that one raises favor twice as fast as any other food
+const FAV_FOODS := ["たこ焼き", "焼きそば", "かき氷",
+	"綿あめ", "フランク", "りんごあめ"]
 const FUND_STALL_PRICES := [250, 350, 300]
 const FUND_STALL_CANOPIES := [Color(0.9, 0.45, 0.7), Color(0.9, 0.55, 0.15),
 	Color(0.75, 0.2, 0.35)]
@@ -367,6 +395,12 @@ var export_active := false
 var export_loaded := 0  # crates loaded aboard this export
 var export_income := 0  # lifetime export yen, selftest
 var export_fund_total := 0  # export yen paid into village fund (v0.082)
+# warehouse expansion (v0.102): once lifetime export income reaches
+# ¥9,000 (one full 6-crate export) the port builds a second real
+# warehouse annex north of the first; capacity 6 -> 12 crates, and
+# the forklift hauls into / out of the annex through its own door
+var warehouse_expanded := false
+var warehouse_annex_blocks := 0  # annex blocks built, selftest
 var fork_dest := "warehouse"  # where the carried crate is bound
 var rebuild_queue: Array = []     # {pos,size,color,hardness,wood,wait} broken house parts
 var blocks_rebuilt := 0           # house parts villagers put back, selftest
@@ -470,14 +504,15 @@ var bag_root: Node3D
 # you carry lives in a slot; the selected slot is what your hand
 # holds on screen (with forearm and hand, not floating objects).
 # The bag collects rubble because it sits in the hotbar.
-const HOTBAR_SLOTS := 5
-var hotbar_slot := 0            # 0 tool, 1 bag, 2 water, 3 torch, 4 can
+const HOTBAR_SLOTS := 6
+var hotbar_slot := 0            # 0 tool, 1 bag, 2 water, 3 torch, 4 can, 5 food
 var hotbar_btns: Array = []     # the slot Buttons, bottom centre
 var bag_popup_label: Label      # "+1.6kg 袋へ" feedback above the hotbar
 var bag_popup_kg := 0.0
 var bag_popup_timer := 0.0
 var torch_view: Node3D          # held torch (hotbar slot 3)
 var can_view: Node3D            # held jerrycan (hotbar slot 4)
+var food_view: Node3D           # held festival food (hotbar slot 5)
 var pump_view: Node3D           # held pump unit after the upgrade
 const PUMP_COST := 8000
 const PUMP_RATE := 400.0           # litres per second = 8 buckets a second
@@ -570,6 +605,7 @@ func _ready() -> void:
 	_build_engine_audio()
 	_build_sfx()
 	_build_siren_audio()
+	_build_army_audio()
 	_build_rain()
 	_build_rainbow()
 	_update_daynight(0.0)
@@ -652,6 +688,7 @@ func _synth_sfx(kind: String) -> AudioStreamWAV:
 	elif kind == "launch": dur = 0.7
 	elif kind == "burst": dur = 0.85
 	elif kind == "baa": dur = 0.55
+	elif kind == "whistle": dur = 0.5
 	var frames := int(rate * dur)
 	var data := PackedByteArray()
 	data.resize(frames * 2)
@@ -683,6 +720,13 @@ func _synth_sfx(kind: String) -> AudioStreamWAV:
 			var crackle := 1.0 if fmod(t * 23.0, 1.0) < 0.3 else 0.15
 			v = sin(TAU * lerpf(150.0, 60.0, u) * t) * exp(-t * 9.0) * 0.8 \
 				+ noise * crackle * exp(-t * 3.2) * 0.75
+		elif kind == "whistle":
+			# two sharp peeps (v0.098): 2.35kHz with a fast vibrato and
+			# a breath of noise, gated so the gap reads as a real whistle
+			var gate := 1.0 if (t < 0.16 or (t > 0.24 and t < 0.44)) else 0.0
+			var edge := clampf(minf(t, 0.5 - t) / 0.02, 0.0, 1.0)
+			var wf := 2350.0 + 90.0 * sin(TAU * 31.0 * t)
+			v = (sin(TAU * wf * t) * 0.62 + noise * 0.3) * gate * edge
 		else:  # baa: wobbling voice, tremolo like a real bleat
 			var f0 := 510.0 + 45.0 * sin(TAU * 11.0 * t)
 			var trem := 0.55 + 0.45 * sin(TAU * 24.0 * t)
@@ -698,7 +742,7 @@ func _synth_sfx(kind: String) -> AudioStreamWAV:
 	return stream
 
 func _build_sfx() -> void:
-	for kind in ["dig", "crack", "boom", "launch", "burst", "baa"]:
+	for kind in ["dig", "crack", "boom", "launch", "burst", "baa", "whistle"]:
 		sfx_streams[kind] = _synth_sfx(kind)
 	for i in 8:
 		var pl := AudioStreamPlayer.new()
@@ -722,6 +766,7 @@ func _play_sfx(kind: String, pitch := 1.0) -> void:
 	pl.pitch_scale = pitch * rng.randf_range(0.92, 1.08)
 	pl.volume_db = -6.0 if kind in ["boom", "burst"] else -10.0
 	if kind == "baa": pl.volume_db = -13.0
+	if kind == "whistle": pl.volume_db = -12.0
 	pl.play()
 
 # ---------- patrol siren (v0.088) ----------
@@ -777,6 +822,85 @@ func _update_siren_audio(delta: float) -> void:
 	elif siren_player.playing:
 		siren_player.volume_db = lerpf(-30.0, -11.0,
 			clampf(siren_level, 0.0, 1.0))
+
+# ---------- army horn (v0.098) ----------
+func _build_army_audio() -> void:
+	# 1.6-second two-tone horn loop: 392Hz / 311Hz alternating every
+	# 0.4s with a short dip at each switch, phase integrated so the
+	# tone change does not click. Low and blunt, unlike the patrol
+	# car's wail, so you know which one is coming by ear.
+	var rate := 22050
+	var frames := int(rate * 1.6)
+	var data := PackedByteArray()
+	data.resize(frames * 2)
+	var phase := 0.0
+	for i in frames:
+		var t := float(i) / rate
+		var seg := int(t / 0.4) % 2
+		var freq := 392.0 if seg == 0 else 311.0
+		phase += freq / rate
+		var in_seg := fmod(t, 0.4)
+		var gate := clampf(minf(in_seg, 0.4 - in_seg) / 0.03, 0.25, 1.0)
+		var v := (sin(TAU * phase) * 0.66
+			+ sin(TAU * phase * 2.0) * 0.24
+			+ sin(TAU * phase * 3.0) * 0.1) * gate
+		var sample := int(clampf(v, -1.0, 1.0) * 7600.0)
+		data.encode_s16(i * 2, sample)
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = rate
+	stream.data = data
+	stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	stream.loop_begin = 0
+	stream.loop_end = frames
+	army_horn_player = AudioStreamPlayer.new()
+	army_horn_player.stream = stream
+	army_horn_player.volume_db = -60.0
+	add_child(army_horn_player)
+
+func _update_army_audio(delta: float) -> void:
+	# Horn blares only while the truck is dispatched, louder as it
+	# closes in; heat off or caught: it winds down and stops.
+	var target := 0.0
+	if army_active and army_truck and player:
+		var dist := army_truck.position.distance_to(player.position)
+		target = clampf(1.15 - dist / 95.0, 0.22, 1.0)
+	army_horn_level = lerpf(army_horn_level, target,
+		clampf(delta * 3.0, 0.0, 1.0))
+	if army_horn_player == null:
+		return
+	if target > 0.0:
+		if not army_horn_player.playing:
+			army_horn_player.play()
+		army_horn_player.volume_db = lerpf(-30.0, -12.0,
+			clampf(army_horn_level, 0.0, 1.0))
+	elif army_horn_level < 0.03 and army_horn_player.playing:
+		army_horn_player.stop()
+	elif army_horn_player.playing:
+		army_horn_player.volume_db = lerpf(-30.0, -12.0,
+			clampf(army_horn_level, 0.0, 1.0))
+
+func _soldier_whistle() -> void:
+	# Squad leader's whistle burst (v0.098): sound plus his right arm
+	# up to his mouth for a moment, so it reads on screen too.
+	soldier_whistles += 1
+	soldier_whistle_flash = 0.55
+	_play_sfx("whistle", rng.randf_range(0.97, 1.05))
+	# v0.099: the whistle is also an evacuation order - villagers
+	# within earshot of the leader throw their hands up and run
+	# clear of the squad (and of you), then go back to rebuilding
+	if army_deployed and not soldiers.is_empty():
+		var leader: Node3D = soldiers[0]["node"]
+		for v in villagers:
+			var vnode: Node3D = v["node"]
+			var away := Vector2(vnode.position.x - leader.position.x,
+				vnode.position.z - leader.position.z)
+			if away.length() < 20.0 and float(v["flee"]) <= 0.0:
+				if away.length() < 0.2:
+					away = Vector2(0, 1)
+				v["flee"] = 2.8
+				v["flee_dir"] = atan2(away.x, away.y)
+				villagers_evacuated += 1
 
 func _update_sheep_bleats(delta: float) -> void:
 	# A sheep within earshot bleats every so often; far sheep stay
@@ -1130,6 +1254,44 @@ func _build_can_view() -> void:
 	handle.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	can_view.add_child(handle)
 	_build_hand(can_view, Vector3(0, 0.26, 0))
+
+func _build_food_view() -> void:
+	# held festival food (hotbar slot 5, v0.093): paper tray with
+	# takoyaki balls, sauce and green flakes, held from below
+	food_view = _held_root()
+	food_view.position.y = -0.42
+	var tray := MeshInstance3D.new()
+	var tb := BoxMesh.new()
+	tb.size = Vector3(0.34, 0.035, 0.24)
+	tray.mesh = tb
+	tray.material_override = _hand_mat(Color(0.92, 0.88, 0.78))
+	tray.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	food_view.add_child(tray)
+	for i in 6:
+		var ball := MeshInstance3D.new()
+		var bs := SphereMesh.new()
+		bs.radius = 0.045
+		bs.height = 0.09
+		bs.radial_segments = 10
+		bs.rings = 6
+		ball.mesh = bs
+		ball.material_override = _hand_mat(Color(0.72, 0.45, 0.22))
+		ball.position = Vector3(-0.11 + float(i % 3) * 0.11, 0.045,
+			-0.055 + float(i / 3) * 0.11)
+		ball.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		food_view.add_child(ball)
+		var sauce := MeshInstance3D.new()
+		var ss := SphereMesh.new()
+		ss.radius = 0.038
+		ss.height = 0.05
+		ss.radial_segments = 8
+		ss.rings = 5
+		sauce.mesh = ss
+		sauce.material_override = _hand_mat(Color(0.35, 0.16, 0.08))
+		sauce.position = ball.position + Vector3(0, 0.028, 0)
+		sauce.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		food_view.add_child(sauce)
+	_build_hand(food_view, Vector3(0, -0.06, 0.05))
 
 func _build_pump_view() -> void:
 	# held pump unit (hotbar slot 2 after the upgrade replaces the
@@ -3417,7 +3579,8 @@ func _add_market_stall(xz: Vector2, stall_name: String, price: int,
 		_part(root, mound, Vector3(gx, 1.3, 0.1), goods_c)
 	_sign(stall_name, Vector3(xz.x, gy + 2.0, xz.y + 0.62), 0.0, 0.55)
 	market_stalls.append({"pos": Vector3(xz.x, gy, xz.y),
-		"name": stall_name, "price": price})
+		"name": stall_name, "price": price,
+		"food": stall_name.split(" ")[0]})
 
 func _build_night_market() -> void:
 	# night market (v0.066): three festival stalls in the village
@@ -3690,6 +3853,20 @@ func _update_fireworks(delta: float) -> void:
 		firework_flash_t -= delta
 		firework_flash.light_energy = 2.2 * clampf(firework_flash_t / 0.45, 0.0, 1.0)
 
+func _next_food_kind() -> String:
+	# v0.101: the food on top of the hotbar stack; food granted
+	# without a kind (old saves / dev shots) reads as takoyaki,
+	# which is what the held tray has always shown
+	if festival_food_kinds.is_empty():
+		return "たこ焼き"
+	return String(festival_food_kinds[0])
+
+func _take_food_kind() -> String:
+	var kind := _next_food_kind()
+	if not festival_food_kinds.is_empty():
+		festival_food_kinds.pop_front()
+	return kind
+
 func _buy_festival_food() -> void:
 	if not market_active:
 		_show_notice("夜市場は閉まっている。夜に水車の電灯がつけば開く")
@@ -3709,10 +3886,69 @@ func _buy_festival_food() -> void:
 		_show_notice("%s が買えない（¥%d必要）" % [best["name"], price])
 		return
 	money -= price
+	# v0.093: bought food goes into hotbar slot 5 to carry; select
+	# it and tap to eat whenever HP is low, not only at the stall
+	festival_food_carried += 1
+	festival_food_kinds.append(String(best.get("food", "たこ焼き")))
+	_fund_add(price)
+	_show_notice("%s を買った！ホットバー6番に入った（%d個）選んでタップで食べる" % [best["name"], festival_food_carried])
+	_update_hud()
+
+func _eat_festival_food() -> void:
+	if festival_food_carried <= 0:
+		_show_notice("祭り飯がない。夜市場の屋台で買うとホットバーに入る")
+		return
+	if hp >= 100.0:
+		# v0.094: full HP and a villager beside you -> share it.
+		# Favor grows, a heart pops over their head, every third
+		# share to the same villager earns a thank-you gift, and
+		# well-fed villagers rebuild faster (see _update_villagers).
+		var best: Dictionary = {}
+		var best_d := 3.4
+		for v in villagers:
+			var vn: Node3D = v["node"]
+			var d := Vector2(player.position.x - vn.position.x,
+				player.position.z - vn.position.z).length()
+			if d < best_d:
+				best_d = d
+				best = v
+		if best.is_empty():
+			_show_notice("体力は満タン。村人のそばでタップすると祭り飯を分けられる（%d個）" % festival_food_carried)
+			return
+		festival_food_carried -= 1
+		festival_food_shared += 1
+		var kind := _take_food_kind()
+		var fav := String(best.get("fav_food", ""))
+		var is_fav := kind == fav
+		var favor_before := int(best.get("favor", 0))
+		best["favor"] = favor_before + (2 if is_fav else 1)
+		best["heart_t"] = 3.2 if is_fav else 2.4
+		best["heart_big"] = is_fav
+		var heart: Node3D = best.get("heart")
+		if heart:
+			heart.visible = true
+		var favor := int(best["favor"])
+		var gift := favor / 3 > favor_before / 3
+		if gift:
+			money += 400
+		if is_fav:
+			favorite_shares += 1
+			best["fav_known"] = true
+			_show_notice("大好物の%sを分けた！村人が大喜び（好感度+2で%d・残り%d個）%s" % [kind, favor, festival_food_carried, "お礼¥400！" if gift else ""])
+		elif gift:
+			_show_notice("%sを分けた！村人が喜んでお礼¥400（好感度%d・残り%d個）" % [kind, favor, festival_food_carried])
+		elif not bool(best.get("fav_known", false)):
+			best["fav_known"] = true
+			_show_notice("%sを分けた！村人は%sが大好物らしい（好感度%d・残り%d個）" % [kind, fav, favor, festival_food_carried])
+		else:
+			_show_notice("%sを分けた！村人が喜んでいる（好感度%d・残り%d個）" % [kind, favor, festival_food_carried])
+		_update_hud()
+		return
+	festival_food_carried -= 1
+	var eaten_kind := _take_food_kind()
 	hp = minf(100.0, hp + 25.0)
 	festival_food_eaten += 1
-	_fund_add(price)
-	_show_notice("%s を食べた！体力回復（HP %.0f）" % [best["name"], hp])
+	_show_notice("%sを食べた！体力回復（HP %.0f・残り%d個）" % [eaten_kind, hp, festival_food_carried])
 	_update_hud()
 
 func _build_bag_view() -> void:
@@ -4756,8 +4992,19 @@ func _use_jerrycan() -> void:
 			carrying_can = true
 			_show_notice("携行缶20Lを買った。ブルドーザーまで運んでそばでG")
 	else:
-		_show_notice("携行缶は給油所でGを押すと¥500で買える（20L）")
+		# v0.096: fuel is a real thing bought at the station, so the
+		# empty slot guides you there (distance + compass) instead
+		# of selling a can from thin air wherever you stand.
+		var to_station := PUMP_POS - Vector2(player.position.x, player.position.z)
+		_show_notice("携行缶は給油所で¥%d（%sへ約%dm先）" % [CAN_COST,
+			_compass_name(to_station), int(round(to_station.length()))])
 	_update_hud()
+
+func _compass_name(d: Vector2) -> String:
+	# -z is north (yaw 0 faces it), +x is east
+	var ns := "北" if d.y < -0.38 * d.length() else ("南" if d.y > 0.38 * d.length() else "")
+	var ew := "東" if d.x > 0.38 * d.length() else ("西" if d.x < -0.38 * d.length() else "")
+	return ns + ew if ns + ew != "" else "すぐそば"
 
 func _show_notice(text: String) -> void:
 	notice = text
@@ -4779,10 +5026,13 @@ func _refresh_held_views() -> void:
 		pump_view.visible = not riding and hotbar_slot == 2 \
 			and pump_owned
 	if torch_view:
-		torch_view.visible = not riding and hotbar_slot == 3
+		torch_view.visible = not riding and hotbar_slot == 3 and torches > 0
 	if can_view:
 		can_view.visible = not riding and hotbar_slot == 4 \
 			and carrying_can
+	if food_view:
+		food_view.visible = not riding and hotbar_slot == 5 \
+			and festival_food_carried > 0
 
 func _set_hand_views_visible(v: bool) -> void:
 	# in a vehicle the held item would float over the chase view
@@ -4790,7 +5040,7 @@ func _set_hand_views_visible(v: bool) -> void:
 		_refresh_held_views()
 	else:
 		for view in [tool_view, bag_root, bucket_root, pump_view,
-				torch_view, can_view]:
+				torch_view, can_view, food_view]:
 			if view:
 				view.visible = false
 
@@ -5570,8 +5820,24 @@ func _torch_at(pos: Vector3) -> void:
 	add_child(root)
 	placed_torches.append({"light": light, "flame": flame, "phase": rng.randf_range(0, TAU)})
 
+func _buy_torches() -> bool:
+	# v0.095: torches are buyable from the hotbar itself. Tapping
+	# the empty torch slot (or the buy button / T key) buys a pack,
+	# so a phone player who runs out underground is never stuck.
+	if money < TORCH_PACK_COST:
+		_show_notice("松明%d本は¥%d。お金が足りない（¥%d）瓦礫を袋で売ろう" % [TORCH_PACK_COUNT, TORCH_PACK_COST, money])
+		return false
+	money -= TORCH_PACK_COST
+	torches += TORCH_PACK_COUNT
+	torches_bought += TORCH_PACK_COUNT
+	_show_notice("松明%d本を¥%dで買った！（%d本）タップで設置" % [TORCH_PACK_COUNT, TORCH_PACK_COST, torches])
+	_refresh_held_views()
+	_update_hud()
+	return true
+
 func place_torch() -> void:
 	if torches <= 0:
+		_buy_torches()  # empty slot tap buys instead of doing nothing
 		return
 	var from := camera.global_position
 	var dir := -camera.global_transform.basis.z
@@ -6351,6 +6617,7 @@ func _build_player() -> void:
 	_build_bag_view()
 	_build_torch_view()
 	_build_can_view()
+	_build_food_view()
 	_build_pump_view()
 	_refresh_held_views()
 	headlamp = SpotLight3D.new()  # bought mid-game with H (¥15,000)
@@ -6808,7 +7075,8 @@ func _build_patrol_car() -> void:
 func _update_patrol_car(delta: float, stars: int) -> void:
 	if not patrol_car or not player:
 		return
-	var chasing := stars >= 2 and player.position.y > -2.0 \
+	var chasing := stars >= 2 and not police_yielding \
+		and player.position.y > -2.0 \
 		and not (riding_airship and airship.position.y > height_at(airship.position.x, airship.position.z) + 6.0)
 	if chasing and not patrol_active:
 		patrol_active = true
@@ -6911,6 +7179,24 @@ func _build_army_truck() -> void:
 		lamp.height = 0.3
 		_part(army_truck, lamp, Vector3(sx, 1.05, 3.92),
 			Color(1.0, 0.92, 0.6))
+	# amber beacon on the cab roof (v0.098): flashes while dispatched
+	var beacon_base := CylinderMesh.new()
+	beacon_base.top_radius = 0.16
+	beacon_base.bottom_radius = 0.19
+	beacon_base.height = 0.34
+	_part(army_truck, beacon_base, Vector3(0, 2.28, 2.35),
+		Color(0.16, 0.16, 0.18))
+	var beacon_dome := SphereMesh.new()
+	beacon_dome.radius = 0.19
+	beacon_dome.height = 0.38
+	army_beacon = _part(army_truck, beacon_dome,
+		Vector3(0, 2.58, 2.35), Color(0.55, 0.32, 0.05))
+	army_beacon_mat = _mat()
+	army_beacon_mat.albedo_color = Color(0.85, 0.5, 0.08)
+	army_beacon_mat.emission_enabled = true
+	army_beacon_mat.emission = Color(1.0, 0.62, 0.1)
+	army_beacon_mat.emission_energy_multiplier = 0.05
+	army_beacon.material_override = army_beacon_mat
 	army_wheels.clear()
 	for sx in [-1.05, 1.05]:
 		for sz in [-2.3, 2.6]:
@@ -6991,6 +7277,8 @@ func _update_army(delta: float, stars: int) -> void:
 			snode.position.y = height_at(snode.position.x,
 				snode.position.z)
 		_show_notice("兵士が降りた！警察より速い。捕まれば罰金¥1,800")
+		_soldier_whistle()  # v0.098: leader whistles the squad forward
+		soldier_whistle_timer = rng.randf_range(2.8, 4.5)
 	var want_speed := 0.0
 	if army_active and army_deployed:
 		want_speed = 0.0
@@ -7024,6 +7312,24 @@ func _update_army(delta: float, stars: int) -> void:
 		army_truck.visible = false
 		for sd in soldiers:
 			(sd["node"] as Node3D).visible = false
+	# beacon flash (v0.098): bright pulses while dispatched, dark parked
+	army_beacon_phase += delta * 7.0
+	if army_beacon_mat:
+		var pulse := 0.0
+		if army_active:
+			pulse = pow(maxf(sin(army_beacon_phase), 0.0), 3.0)
+		army_beacon_mat.emission_energy_multiplier = 0.05 + 2.0 * pulse
+		if army_beacon:
+			var bs := 1.0 + 0.45 * pulse
+			army_beacon.scale = Vector3(bs, bs, bs)
+	# whistle cadence (v0.098): while deployed and chasing, the leader
+	# whistles every few seconds; quiet in the bed and walking back
+	soldier_whistle_flash = maxf(soldier_whistle_flash - delta, 0.0)
+	if army_active and army_deployed and reachable:
+		soldier_whistle_timer -= delta
+		if soldier_whistle_timer <= 0.0:
+			_soldier_whistle()
+			soldier_whistle_timer = rng.randf_range(2.8, 4.5)
 	# soldiers: ride in the bed, chase once deployed, walk back after
 	for sd in soldiers:
 		var node: Node3D = sd["node"]
@@ -7092,6 +7398,10 @@ func _update_army(delta: float, stars: int) -> void:
 			(legs[1] as Node3D).rotation.x = 0.0
 			(arms[0] as Node3D).rotation.x = -0.15
 			(arms[1] as Node3D).rotation.x = -0.15
+		# v0.098: leader (first soldier) holds his right arm up to his
+		# mouth while the whistle sounds
+		if soldier_whistle_flash > 0.0 and sd == soldiers[0]:
+			(arms[1] as Node3D).rotation.x = -2.35
 
 
 func _update_police(delta: float) -> void:
@@ -7115,11 +7425,26 @@ func _update_police(delta: float) -> void:
 			flash = 1.6 + sin(Time.get_ticks_msec() / 1000.0 * 9.0) * 1.3
 		koban_lamp_mat.emission_energy_multiplier = flash
 		koban_light.light_energy = maxf(0.0, flash - 0.7) * 0.8
+	# v0.099: once the army is called in, the police yield - the
+	# patrol car turns for the koban and officers stop chasing, so
+	# only the soldiers are after you (and only their fine applies)
+	var army_coming := stars >= 4 and player \
+		and player.position.y > -2.0 and not (riding_airship \
+		and airship.position.y > height_at(airship.position.x,
+			airship.position.z) + 6.0)
+	if army_coming and not police_yielding:
+		police_yielding = true
+		police_yields += 1
+		patrol_active = false
+		_show_notice("軍隊が来た！警察は下がって交番へ戻る。追うのは兵士だけだ")
+	elif not army_coming:
+		police_yielding = false
 	_update_patrol_car(delta, stars)
 	stars = _wanted_stars()  # the car may have caught you
 	_update_army(delta, stars)
 	stars = _wanted_stars()  # the soldiers may have caught you
-	var chasing := stars > 0 and player and player.position.y > -2.0 \
+	var chasing := stars > 0 and not police_yielding and player \
+		and player.position.y > -2.0 \
 		and not (riding_airship and airship.position.y > height_at(airship.position.x, airship.position.z) + 6.0)
 	var speed := 5.4 + float(stars) * 0.7  # 6.1 / 6.8 / 7.5 m/s
 	var i := officers.size() - 1
@@ -7699,7 +8024,9 @@ func _port_sign_text() -> String:
 	if both_broken:
 		fork_line = "フォークリフト故障中…作業員1が修理"
 		crane_line = "クレーン故障中…作業員2が並行修理"
-	return "港\n船が着くとクレーンが荷降ろし\n倉庫の積荷%d/6個 輸出収入¥%d\n輸出1個で発展基金に¥500\n%s\n%s" % [warehouse_crates.size(), export_income, crane_line, fork_line]
+	var expand_line := "倉庫拡張済み（2号棟・12個まで）" if warehouse_expanded \
+			else "輸出収入¥9,000で倉庫が拡張する"
+	return "港\n船が着くとクレーンが荷降ろし\n倉庫の積荷%d/%d個 輸出収入¥%d\n輸出1個で発展基金に¥500\n%s\n%s\n%s" % [warehouse_crates.size(), _warehouse_capacity(), export_income, expand_line, crane_line, fork_line]
 
 func _update_port_sign() -> void:
 	for label in port_sign_labels:
@@ -7800,11 +8127,63 @@ func _build_forklift() -> void:
 		"arms": built2["arms"], "phase": 1.3, "timer": 2.0,
 		"dir": PI / 2.0}
 
+func _warehouse_capacity() -> int:
+	return 12 if warehouse_expanded else 6
+
+func _maybe_expand_warehouse() -> void:
+	# v0.102: export success grows the port. The annex is real
+	# breakable/burnable blocks on its own concrete deck north of
+	# the first warehouse, with a wide east door for the forklift.
+	if warehouse_expanded or export_active or export_income < 9000:
+		return
+	warehouse_expanded = true
+	var before := port_blocks.size()
+	var concrete := Color(0.55, 0.54, 0.5)
+	var wall := Color(0.55, 0.5, 0.38)
+	var roof := Color(0.3, 0.42, 0.5)
+	_port_block(Vector3(61.0, PORT_DECK_Y - 0.25, 4.0),
+			Vector3(8.4, 0.5, 8.4), concrete, 3, 100)
+	for px in [57.5, 64.5]:
+		for pz in [0.5, 7.5]:
+			var gy := height_at(px, pz)
+			var top := PORT_DECK_Y - 0.5
+			var bottom := minf(gy - 1.0, top - 0.4)
+			_port_block(Vector3(px, (top + bottom) / 2.0, pz),
+					Vector3(0.65, top - bottom, 0.65),
+					Color(0.42, 0.41, 0.38), 3, 80)
+	var wy := PORT_DECK_Y + 1.8
+	for i in 4:
+		var wz := 0.9 + float(i) * 2.1
+		_port_block(Vector3(57.6, wy, wz), Vector3(0.5, 3.6, 2.05),
+				wall, 2, 120, true)
+		if i == 1 or i == 2:
+			continue  # wide doorway facing the pier / forklift lane
+		_port_block(Vector3(64.4, wy, wz), Vector3(0.5, 3.6, 2.05),
+				wall, 2, 120, true)
+	_port_block(Vector3(64.4, PORT_DECK_Y + 3.25, 4.0),
+			Vector3(0.5, 0.7, 4.2), wall, 2, 120, true)
+	for i in 3:
+		var wx := 59.3 + float(i) * 2.15
+		_port_block(Vector3(wx, wy, 0.1), Vector3(2.1, 3.6, 0.5),
+				wall, 2, 120, true)
+	for side in [-1.0, 1.0]:
+		var slab := _port_block(Vector3(61.0, PORT_DECK_Y + 4.15,
+				4.0 + side * 2.05), Vector3(7.6, 0.3, 4.9), roof, 2, 150)
+		slab.rotation.x = side * 0.4
+	_sign("倉庫2号棟\n積荷12個まで", Vector3(64.8, PORT_DECK_Y + 2.7, 4.0),
+			-PI / 2.0, 0.8)
+	warehouse_annex_blocks = port_blocks.size() - before
+	_update_port_sign()
+	_show_notice("輸出収入¥9,000達成！港に倉庫2号棟が建ち、積荷12個まで入るようになった")
+
 func _warehouse_slot() -> Vector3:
 	# first free slot inside the warehouse: two rows either side of
-	# the door lane, stacking three high. ZERO when full (6 crates)
+	# the door lane, stacking three high; the annex (v0.102) adds
+	# two more rows. ZERO when full (6, or 12 once expanded)
+	var rows := [11.0, 13.0, 3.0, 5.0] if warehouse_expanded \
+			else [11.0, 13.0]
 	for lvl in 3:
-		for sz in [11.0, 13.0]:
+		for sz in rows:
 			var slot := Vector3(60.8, PORT_DECK_Y + 0.8 + float(lvl) * 1.65, sz)
 			var taken := false
 			for c in warehouse_crates:
@@ -8355,8 +8734,10 @@ func _update_port(delta: float) -> void:
 	_update_falling_loads(delta)
 	if crane_frame == null:
 		return
+	_maybe_expand_warehouse()
 	if ship_state == "docked" and not ship_grounded \
-			and not export_active and warehouse_crates.size() >= 6:
+			and not export_active \
+			and warehouse_crates.size() >= _warehouse_capacity():
 		export_active = true
 		export_loaded = 0
 		crane_phase = 0
@@ -8537,6 +8918,21 @@ func _villager(shirt: Color, hat: Color) -> Dictionary:
 	crown.bottom_radius = 0.3
 	crown.height = 0.26
 	_part(node, crown, Vector3(0, 2.27, 0), hat.darkened(0.08))
+	# heart that pops up when shared festival food (v0.094)
+	var heart := Node3D.new()
+	heart.position = Vector3(0, 2.75, 0)
+	var heart_col := Color(0.95, 0.3, 0.45)
+	for hx in [-0.13, 0.13]:
+		var lobe := SphereMesh.new()
+		lobe.radius = 0.16
+		lobe.height = 0.32
+		_part(heart, lobe, Vector3(hx, 0.1, 0), heart_col)
+	var tip := BoxMesh.new()
+	tip.size = Vector3(0.3, 0.3, 0.16)
+	var tip_mi := _part(heart, tip, Vector3(0, -0.12, 0), heart_col)
+	tip_mi.rotation_degrees.z = 45.0
+	heart.visible = false
+	node.add_child(heart)
 	# scaffold the builder stands on for high work (roof rows)
 	var scaffold := Node3D.new()
 	var deck := BoxMesh.new()
@@ -8552,7 +8948,7 @@ func _villager(shirt: Color, hat: Color) -> Dictionary:
 	scaffold.visible = false
 	add_child(scaffold)
 	return {"node": node, "legs": legs, "arms": arms, "plank": plank_mi,
-		"scaffold": scaffold}
+		"scaffold": scaffold, "heart": heart}
 
 func _add_villager(home: Vector2, shirt: Color) -> void:
 	var built := _villager(shirt, Color(0.92, 0.78, 0.42))
@@ -8561,6 +8957,9 @@ func _add_villager(home: Vector2, shirt: Color) -> void:
 	add_child(node)
 	villagers.append({"node": node, "legs": built["legs"], "arms": built["arms"],
 		"plank": built["plank"], "scaffold": built["scaffold"],
+		"heart": built["heart"], "favor": 0, "heart_t": 0.0,
+		"fav_food": FAV_FOODS[villagers.size() % FAV_FOODS.size()],
+		"fav_known": false, "heart_big": false,
 		"home": home, "target": {}, "work_t": 0.0, "phase": rng.randf_range(0, TAU),
 		"dir": rng.randf_range(0, TAU), "timer": rng.randf_range(1.0, 3.0),
 		"flee": 0.0, "flee_dir": 0.0, "stand": Vector3.ZERO,
@@ -8573,6 +8972,44 @@ func _build_villagers() -> void:
 	for i in spots.size():
 		_add_villager(spots[i], shirts[i])
 
+func _assign_rebuild_job(v: Dictionary) -> bool:
+	# v0.100: a villager you have fed (favor 2+) claims broken parts
+	# first and starts sooner - the 14 s wait that keeps a fresh hole
+	# yours shrinks with favor (2: after 7 s, 3: after 3.5 s, 4+: at
+	# once). Everyone else still waits the full 14 s.
+	if not (v["target"] as Dictionary).is_empty() or rebuild_queue.is_empty():
+		return false
+	var favor := int(v.get("favor", 0))
+	var max_wait := 0.0
+	if favor >= 2:
+		max_wait = minf(14.0, 3.5 * float(favor))
+	var best_i := -1
+	var best_y := 1e9
+	for qi in rebuild_queue.size():
+		var e: Dictionary = rebuild_queue[qi]
+		if float(e["wait"]) <= max_wait and (e["pos"] as Vector3).y < best_y:
+			best_y = (e["pos"] as Vector3).y
+			best_i = qi
+	if best_i < 0:
+		return false
+	v["target"] = rebuild_queue[best_i]
+	rebuild_queue.remove_at(best_i)
+	v["work_t"] = 0.0
+	var node: Node3D = v["node"]
+	var tp: Vector3 = v["target"]["pos"]
+	var out := Vector2(node.position.x - tp.x, node.position.z - tp.z)
+	if out.length() < 0.2:
+		out = Vector2(0, 1)
+	out = out.normalized() * 1.15
+	v["stand"] = Vector3(tp.x + out.x, 0, tp.z + out.y)
+	if favor >= 2:
+		priority_repairs += 1
+		v["heart_t"] = maxf(float(v.get("heart_t", 0.0)), 1.6)
+		if priority_notice_t <= 0.0:
+			priority_notice_t = 20.0
+			_show_notice("祭り飯を分けた村人が、壊れた物を優先して直しに来た！")
+	return true
+
 func _update_villagers(delta: float) -> void:
 	# broken house parts queue up; builders take the lowest ready part
 	# first (foundation, walls, then roof), walk to it, hammer a few
@@ -8580,13 +9017,23 @@ func _update_villagers(delta: float) -> void:
 	# back in its exact place - breakable and burnable again.
 	for entry in rebuild_queue:
 		entry["wait"] = maxf(0.0, float(entry["wait"]) - delta)
+	priority_notice_t = maxf(0.0, priority_notice_t - delta)
+	# v0.100: well-fed villagers pick their repair job before anyone
+	# else, even mid-festival or after dark - gratitude outranks idle
+	var by_favor := villagers.duplicate()
+	by_favor.sort_custom(func(a, b): return int(a.get("favor", 0)) > int(b.get("favor", 0)))
+	for v in by_favor:
+		if float(v["flee"]) <= 0.0:
+			_assign_rebuild_job(v)
 	for v in villagers:
 		var node: Node3D = v["node"]
 		var scaffold: Node3D = v["scaffold"]
 		var moving := false
 		var working := false
 		var dancing := false
+		var fleeing := false
 		if float(v["flee"]) > 0.0:
+			fleeing = true
 			v["flee"] = float(v["flee"]) - delta
 			var fd: float = v["flee_dir"]
 			node.position.x += sin(fd) * delta * 4.2
@@ -8596,30 +9043,14 @@ func _update_villagers(delta: float) -> void:
 			scaffold.visible = false
 			(v["plank"] as MeshInstance3D).visible = false
 		else:
-			if (v["target"] as Dictionary).is_empty() and not rebuild_queue.is_empty():
-				var best_i := -1
-				var best_y := 1e9
-				for qi in rebuild_queue.size():
-					var e: Dictionary = rebuild_queue[qi]
-					if float(e["wait"]) <= 0.0 and (e["pos"] as Vector3).y < best_y:
-						best_y = (e["pos"] as Vector3).y
-						best_i = qi
-				if best_i >= 0:
-					v["target"] = rebuild_queue[best_i]
-					rebuild_queue.remove_at(best_i)
-					v["work_t"] = 0.0
-					var tp: Vector3 = v["target"]["pos"]
-					var out := Vector2(node.position.x - tp.x, node.position.z - tp.z)
-					if out.length() < 0.2:
-						out = Vector2(0, 1)
-					out = out.normalized() * 1.15
-					v["stand"] = Vector3(tp.x + out.x, 0, tp.z + out.y)
+			_assign_rebuild_job(v)  # normally done in the favor pre-pass
 			var target: Dictionary = v["target"]
 			if not target.is_empty():
 				var stand: Vector3 = v["stand"]
 				var to := Vector2(stand.x - node.position.x, stand.z - node.position.z)
 				if to.length() > 0.3:
-					var step := to.normalized() * minf(delta * 2.3, to.length())
+					var run_speed := 3.4 if int(v.get("favor", 0)) >= 2 else 2.3  # v0.100: hurries over
+					var step := to.normalized() * minf(delta * run_speed, to.length())
 					node.position.x += step.x
 					node.position.z += step.y
 					node.rotation.y = atan2(step.x, step.y)
@@ -8632,7 +9063,7 @@ func _update_villagers(delta: float) -> void:
 					node.rotation.y = atan2(tp2.x - node.position.x, tp2.z - node.position.z)
 					(v["plank"] as MeshInstance3D).visible = true
 					v["work_t"] = float(v["work_t"]) + delta
-					if float(v["work_t"]) >= 2.2:
+					if float(v["work_t"]) >= maxf(1.2, 2.2 - 0.25 * float(v.get("favor", 0))):  # fed villagers work faster (v0.094)
 						var size: Vector3 = target["size"]
 						var color: Color = target["color"]
 						var nb := _block(tp2, size, color, 1.0)
@@ -8739,7 +9170,13 @@ func _update_villagers(delta: float) -> void:
 		var ph: float = v["phase"]
 		var legs: Array = v["legs"]
 		var arms: Array = v["arms"]
-		if dancing:
+		if fleeing:
+			# v0.099: hands up while evacuating, legs pumping
+			(arms[0] as Node3D).rotation.x = -2.6 + sin(ph) * 0.3
+			(arms[1] as Node3D).rotation.x = -2.6 - sin(ph) * 0.3
+			(legs[0] as Node3D).rotation.x = sin(ph) * 0.85
+			(legs[1] as Node3D).rotation.x = -sin(ph) * 0.85
+		elif dancing:
 			(arms[0] as Node3D).rotation.x = -2.7 + sin(ph * 1.6) * 0.45
 			(arms[1] as Node3D).rotation.x = -2.7 - sin(ph * 1.6) * 0.45
 			(legs[0] as Node3D).rotation.x = sin(ph * 1.6) * 0.4
@@ -8760,6 +9197,18 @@ func _update_villagers(delta: float) -> void:
 			(legs[1] as Node3D).rotation.x = 0.0
 			(arms[0] as Node3D).rotation.x = sin(ph * 0.4) * 0.08
 			(arms[1] as Node3D).rotation.x = -sin(ph * 0.4) * 0.08
+		# shared-food heart floats and fades (v0.094)
+		var heart2: Node3D = v.get("heart")
+		if heart2:
+			if float(v.get("heart_t", 0.0)) > 0.0:
+				v["heart_t"] = float(v["heart_t"]) - delta
+				heart2.visible = true
+				heart2.position.y = 2.75 + sin(ph * 0.8) * 0.12
+				var hs := clampf(float(v["heart_t"]) / 0.5, 0.2, 1.0) \
+				* (1.6 if bool(v.get("heart_big", false)) else 1.0)
+				heart2.scale = Vector3.ONE * hs
+			else:
+				heart2.visible = false
 
 # ---------- HUD ----------
 func _build_hud() -> void:
@@ -8788,8 +9237,8 @@ func _build_hud() -> void:
 	help.offset_top = 172
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	help.text = "タップで手持ちを使う（装備なら真ん中を壊す）
-下のホットバーで持ち物切替（1〜5）袋があれば瓦礫は袋へ
-E装備強化 B水道具 R松明 F乗降 V袋を売る"
+下のホットバーで持ち物切替（1〜6）袋があれば瓦礫は袋へ
+E装備強化 B水道具 R松明（0本ならタップで購入） F乗降 V袋を売る"
 	help.add_theme_font_size_override("font_size", 17)
 	help.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
 	help.add_theme_constant_override("shadow_offset_x", 1)
@@ -8818,7 +9267,7 @@ E装備強化 B水道具 R松明 F乗降 V袋を売る"
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.092 起動中…"
+	debug_label.text = "DEBUG v0.102 起動中…"
 	layer.add_child(debug_label)
 	# crosshair: attacks hit the centre of the screen
 	var cross := Label.new()
@@ -8945,8 +9394,8 @@ E装備強化 B水道具 R松明 F乗降 V袋を売る"
 	layer.add_child(bar)
 	for i in HOTBAR_SLOTS:
 		var slot_btn := Button.new()
-		slot_btn.custom_minimum_size = Vector2(64, 64)
-		slot_btn.add_theme_font_size_override("font_size", 15)
+		slot_btn.custom_minimum_size = Vector2(58, 64)
+		slot_btn.add_theme_font_size_override("font_size", 13)
 		if jp_font: slot_btn.add_theme_font_override("font", jp_font)
 		var idx := i
 		slot_btn.pressed.connect(func() -> void: _select_hotbar(idx))
@@ -8971,24 +9420,67 @@ E装備強化 B水道具 R松明 F乗降 V袋を売る"
 	layer.add_child(bag_popup_label)
 	_refresh_hotbar()
 
+func _low_fuel_nearby() -> Dictionary:
+	# v0.097: an owned vehicle beside you running low on fuel, so
+	# the jerrycan slot and HUD can warn/guide before it strands you
+	if player == null:
+		return {}
+	var best := {}
+	var cands := [
+		{"name": "ブルドーザー", "node": dozer, "fuel": fuel,
+			"owned": dozer_owned, "range": 10.0},
+		{"name": "戦車", "node": tank, "fuel": tank_fuel,
+			"owned": tank_owned, "range": 11.0},
+		{"name": "飛行船", "node": airship, "fuel": airship_fuel,
+			"owned": airship_owned, "range": 13.0},
+	]
+	for c in cands:
+		var n: Node3D = c["node"]
+		if n == null or not bool(c["owned"]) or float(c["fuel"]) >= 20.0:
+			continue
+		var d := player.position.distance_to(n.position)
+		if d < float(c["range"]) and (best.is_empty()
+				or d < float(best["dist"])):
+			c["dist"] = d
+			best = c
+	return best
+
 func _refresh_hotbar() -> void:
 	if hotbar_btns.size() != HOTBAR_SLOTS:
 		return
+	# v0.093: bag slot also shows payout and the heaviest material
+	var top_mat := ""
+	var top_kg := 0.0
+	for mat_name in bag_contents:
+		var mkg := float(bag_contents[mat_name]["kg"])
+		if mkg > top_kg:
+			top_kg = mkg
+			top_mat = String(mat_name)
+	var bag_line := "%.1fkg ¥%d" % [bag_kg, _bag_payout()]
+	if top_mat != "":
+		bag_line += "\n%s%.1f" % [top_mat, top_kg]
+	var low_fuel := _low_fuel_nearby()
+	var can_text := "携行缶\n20L" if carrying_can else "携行缶\nなし\n給油所¥%d" % CAN_COST
+	if not low_fuel.is_empty():
+		can_text = "携行缶\n注げる!\n燃料%dL" % int(float(low_fuel["fuel"])) if carrying_can else "携行缶\nなし!\n給油所¥%d" % CAN_COST
 	var texts := [
 		"%s\n装備" % TOOLS[tool_level]["name"],
-		"%s\n%.1fkg" % [BAGS[bag_level]["name"], bag_kg],
+		"%s\n%s" % [BAGS[bag_level]["name"], bag_line],
 		"ポンプ\n水道具" if pump_owned else "バケツ\n%dL" % int(bucket_litres),
-		"松明\n%d本" % torches,
-		"携行缶\n20L" if carrying_can else "携行缶\nなし",
+		"松明\n残り%d本!" % torches if torches > 0 and torches <= 3 else ("松明\n%d本" % torches if torches > 0 else "松明\n0本\n¥%d/%d本" % [TORCH_PACK_COST, TORCH_PACK_COUNT]),
+		can_text,
+		"%s\n%d個" % [_next_food_kind(), festival_food_carried] if festival_food_carried > 0 else "祭り飯\n0個",
 	]
 	for i in HOTBAR_SLOTS:
 		var btn: Button = hotbar_btns[i]
 		btn.text = texts[i]
 		var style := StyleBoxFlat.new()
 		style.bg_color = Color(0.08, 0.08, 0.1, 0.62)
-		style.set_border_width_all(3 if i == hotbar_slot else 1)
+		var warn := (i == 3 and torches > 0 and torches <= 3) or (i == 4 and not low_fuel.is_empty())
+		style.set_border_width_all(3 if i == hotbar_slot or warn else 1)
 		style.border_color = Color(1.0, 0.85, 0.25) \
-			if i == hotbar_slot else Color(0.75, 0.75, 0.75, 0.8)
+			if i == hotbar_slot else (Color(1.0, 0.45, 0.1) \
+			if warn else Color(0.75, 0.75, 0.75, 0.8))
 		style.set_corner_radius_all(4)
 		btn.add_theme_stylebox_override("normal", style)
 		btn.add_theme_stylebox_override("hover", style)
@@ -9006,7 +9498,8 @@ func _update_context_buttons() -> void:
 	if jump_btn:
 		jump_btn.visible = not riding
 	if torch_btn:
-		torch_btn.visible = not riding and torches > 0
+		torch_btn.visible = not riding and (torches > 0 or money >= TORCH_PACK_COST)
+		torch_btn.text = "松明" if torches > 0 else "松明を買う ¥%d" % TORCH_PACK_COST
 	if ride_btn:
 		if riding:
 			ride_btn.visible = true
@@ -9061,7 +9554,15 @@ func _update_hud() -> void:
 	if can_btn and player:
 		can_btn.visible = carrying_can or (not riding_dozer and not riding_tank and not riding_airship and \
 			(Vector2(player.position.x, player.position.z).distance_to(PUMP_POS) < 7.0 \
-			or (dozer != null and player.position.distance_to(dozer.position) < 5.5)))
+			or (dozer != null and player.position.distance_to(dozer.position) < 5.5) \
+			or not _low_fuel_nearby().is_empty()))
+		# v0.096: the button says what tapping it does right now
+		if carrying_can:
+			can_btn.text = "携行缶を注ぐ" if (dozer != null and player.position.distance_to(dozer.position) < 5.5) or (tank != null and player.position.distance_to(tank.position) < 6.0) or (airship != null and player.position.distance_to(airship.position) < 8.0) else "携行缶20L"
+		elif Vector2(player.position.x, player.position.z).distance_to(PUMP_POS) < 7.0:
+			can_btn.text = "携行缶を買う ¥%d" % CAN_COST
+		else:
+			can_btn.text = "携行缶の買い方"
 	if not pump_owned:
 		hud_label.text += "\nバケツ %d/%dL%s（Bで汲む／注ぐ）" % [int(bucket_litres), int(BUCKET_MAX), "・魚入り！" if bucket_fish else ""]
 	var bag_now: Dictionary = BAGS[bag_level]
@@ -9080,6 +9581,13 @@ func _update_hud() -> void:
 		hud_label.text += "\nポンプ %s" % pstate
 	if carrying_can:
 		hud_label.text += "\n携行缶20L所持：ブルドーザーのそばでGで注ぐ" 
+	var low_fuel := _low_fuel_nearby()
+	if not low_fuel.is_empty() and not riding_dozer and not riding_tank and not riding_airship:
+		if carrying_can:
+			hud_label.text += "\n%sの燃料残り%dL！携行缶スロットで注げる" % [low_fuel["name"], int(float(low_fuel["fuel"]))]
+		else:
+			var to_station := PUMP_POS - Vector2(player.position.x, player.position.z)
+			hud_label.text += "\n%sの燃料残り%dL！給油所（%sへ約%dm）で携行缶¥%dを買って注ごう" % [low_fuel["name"], int(float(low_fuel["fuel"])), _compass_name(to_station), int(round(to_station.length())), CAN_COST]
 	if riding_airship:
 		hud_label.text += "\n飛行船操縦中 %.1fm/s 高度%.0fm 爆弾%s 燃料%dL（Space上昇 C降下 タップで爆弾）" % [airship_speed, airship.position.y - height_at(airship.position.x, airship.position.z), "装填中" if bomb_cooldown > 0.0 else "投下可", int(airship_fuel)]
 	if riding_tank:
@@ -9259,6 +9767,9 @@ func smash() -> void:
 			return
 		4:
 			_use_jerrycan()
+			return
+		5:
+			_eat_festival_food()
 			return
 	swing_t = 0.0
 	var tool: Dictionary = TOOLS[tool_level]
@@ -9508,17 +10019,14 @@ func _unhandled_input(event: InputEvent) -> void:
 		yaw -= event.relative.x * 0.0026
 		pitch = clampf(pitch - event.relative.y * 0.0026, -1.35, 1.35)
 	if event is InputEventKey and event.pressed \
-			and event.keycode >= KEY_1 and event.keycode <= KEY_5:
+			and event.keycode >= KEY_1 and event.keycode <= KEY_6:
 		_select_hotbar(event.keycode - KEY_1)
 	if event is InputEventKey and event.pressed and event.keycode == KEY_E:
 		_upgrade()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_R:
 		place_torch()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_T:
-		if money >= 100:  # torches are cheap: ¥10 each, 10 at a time
-			money -= 100
-			torches += 10
-			_update_hud()
+		_buy_torches()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_F:
 		_toggle_vehicle()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_B:
@@ -9734,9 +10242,10 @@ func _physics_process(delta: float) -> void:
 		_walk(delta, input_dir)
 	_update_engine_audio(delta)
 	_update_siren_audio(delta)
+	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.092 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.102 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -10776,8 +11285,139 @@ func _run_selftest() -> void:
 	hp = 50.0
 	player.position = market_stalls[0]["pos"] + Vector3(0, 0.5, 1.8)
 	_buy_festival_food()
-	check.call("festival food sells and heals (¥%d, HP %.0f)" % [money, hp],
-		festival_food_eaten == 1 and money == 700 and hp == 75.0)
+	check.call("festival food bought into hotbar (¥%d, carried %d)" % [money, festival_food_carried],
+		festival_food_carried == 1 and money == 700 and hp == 50.0
+		and _next_food_kind() == "焼きそば"
+		and String(hotbar_btns[5].text).contains("焼きそば"))
+	_select_hotbar(5)
+	check.call("food slot holds festival food in hand",
+		food_view.visible and not tool_view.visible)
+	smash_cooldown = 0.0
+	smash()
+	check.call("tapping food slot eats and heals (HP %.0f, carried %d)" % [hp, festival_food_carried],
+		festival_food_eaten == 1 and festival_food_carried == 0 and hp == 75.0)
+	# v0.094: full HP beside a villager shares the food instead.
+	# v0.101: three non-favorite foods, +1 favor each
+	hp = 100.0
+	festival_food_carried = 3
+	festival_food_kinds = ["かき氷", "かき氷", "かき氷"]
+	var share_v: Dictionary = villagers[0]
+	share_v["fav_known"] = false
+	var share_node: Node3D = share_v["node"]
+	player.position = share_node.position + Vector3(1.2, 0.5, 0)
+	var money_before_share := money
+	for i in 3:
+		_eat_festival_food()
+	check.call("sharing festival food raises favor and pays gift (favor %d, shared %d, ¥%d)" % [int(share_v["favor"]), festival_food_shared, money],
+		festival_food_shared == 3 and festival_food_carried == 0
+		and int(share_v["favor"]) == 3 and money == money_before_share + 400
+		and (share_v["heart"] as Node3D).visible
+		and bool(share_v.get("fav_known", false)))
+	# v0.101: the favorite food raises favor by 2 at once, with a
+	# big heart, and crossing a multiple of 3 still pays the gift
+	share_v["favor"] = 2
+	festival_food_carried = 1
+	festival_food_kinds = [String(share_v["fav_food"])]
+	var money_before_fav := money
+	_eat_festival_food()
+	check.call("favorite food share is +2 favor with gift (favor %d, ¥%d, %s)" % [int(share_v["favor"]), money, notice],
+		int(share_v["favor"]) == 4 and money == money_before_fav + 400
+		and favorite_shares >= 1 and bool(share_v.get("heart_big", false))
+		and notice.contains("大好物"))
+	var fav_set := {}
+	for v in villagers:
+		fav_set[String(v.get("fav_food", ""))] = true
+	check.call("villagers have their own favorite foods (%d kinds)" % fav_set.size(),
+		fav_set.size() >= 3)
+	# v0.095: empty torch slot buys a pack from the hotbar
+	var money_before_torch := money
+	var torches_before_buy := torches
+	torches = 0
+	money = 250
+	_select_hotbar(3)
+	check.call("empty torch slot shows price, hand empty (%s)" % String(hotbar_btns[3].text).replace("\n", "/"),
+		not torch_view.visible and String(hotbar_btns[3].text).contains("¥100"))
+	smash_cooldown = 0.0
+	smash()
+	check.call("tapping empty torch slot buys 10 for ¥100 (torches %d, ¥%d)" % [torches, money],
+		torches == 10 and money == 150 and torch_view.visible)
+	var placed_before_torch := placed_torches.size()
+	smash_cooldown = 0.0
+	smash()
+	check.call("next tap places the bought torch (torches %d, placed %d)" % [torches, placed_torches.size()],
+		torches == 9 and placed_torches.size() == placed_before_torch + 1)
+	torches = 0
+	money = 50
+	place_torch()
+	check.call("cannot buy torches without money (torches %d, ¥%d)" % [torches, money],
+		torches == 0 and money == 50)
+	money = money_before_torch
+	torches = torches_before_buy
+	# v0.096: empty can slot shows where/how much; far tap guides,
+	# near tap buys; low torches warn in the slot
+	var money_before_can := money
+	carrying_can = false
+	player.position = Vector3(0, height_at(0, 27) + 0.4, 27)
+	_select_hotbar(4)
+	check.call("empty can slot shows station price, hand empty (%s)" % String(hotbar_btns[4].text).replace("\n", "/"),
+		not can_view.visible and String(hotbar_btns[4].text).contains("給油所¥500"))
+	_use_jerrycan()
+	check.call("far tap guides to station, no can from thin air (%s)" % notice,
+		not carrying_can and notice.contains("m先"))
+	player.position = Vector3(PUMP_POS.x + 3.0, height_at(PUMP_POS.x + 3.0, PUMP_POS.y + 2.0) + 0.4, PUMP_POS.y + 2.0)
+	money = 900
+	_update_hud()
+	check.call("near station button says buy (%s)" % can_btn.text,
+		can_btn.visible and can_btn.text.contains("買う"))
+	smash_cooldown = 0.0
+	smash()
+	check.call("tapping can slot at station buys, can in hand (¥%d)" % money,
+		carrying_can and money == 400 and can_view.visible)
+	carrying_can = false
+	money = money_before_can
+	torches = 2
+	_refresh_hotbar()
+	check.call("low torches warn in slot (%s)" % String(hotbar_btns[3].text).replace("\n", "/"),
+		String(hotbar_btns[3].text).contains("残り2本!"))
+	torches = torches_before_buy
+	# v0.097: beside a low-fuel owned vehicle the can slot warns and
+	# the HUD guides to the station; with a can it says pourable;
+	# full tank or far away, no warning
+	var fuel_before_low := fuel
+	var tank_fuel_before_low := tank_fuel
+	var air_fuel_before_low := airship_fuel
+	var dozer_owned_before_low := dozer_owned
+	dozer_owned = true
+	fuel = 12.0
+	tank_fuel = 100.0
+	airship_fuel = 100.0
+	carrying_can = false
+	player.position = dozer.position + Vector3(3.0, 0.6, 3.0)
+	_select_hotbar(0)
+	_update_hud()
+	check.call("low fuel beside dozer warns in can slot + HUD guide (%s / %s)" % [String(hotbar_btns[4].text).replace("\n", "/"), hud_label.text.contains("燃料残り12L")],
+		String(hotbar_btns[4].text).contains("なし!") and hud_label.text.contains("燃料残り12L") and hud_label.text.contains("給油所"))
+	carrying_can = true
+	_update_hud()
+	check.call("with can, slot says pourable (%s)" % String(hotbar_btns[4].text).replace("\n", "/"),
+		String(hotbar_btns[4].text).contains("注げる!") and hud_label.text.contains("注げる"))
+	fuel = 80.0
+	_update_hud()
+	check.call("full-enough tank clears warning (%s)" % String(hotbar_btns[4].text).replace("\n", "/"),
+		String(hotbar_btns[4].text).contains("20L") and not hud_label.text.contains("燃料残り"))
+	fuel = 12.0
+	carrying_can = false
+	player.position = Vector3(-30, height_at(-30, 45) + 0.4, 45)
+	_update_hud()
+	check.call("low fuel far away does not warn (%s)" % String(hotbar_btns[4].text).replace("\n", "/"),
+		not String(hotbar_btns[4].text).contains("なし!") and not hud_label.text.contains("燃料残り"))
+	fuel = fuel_before_low
+	tank_fuel = tank_fuel_before_low
+	airship_fuel = air_fuel_before_low
+	dozer_owned = dozer_owned_before_low
+	carrying_can = false
+	player.position = Vector3(0, height_at(0, 27) + 0.4, 27)
+	_select_hotbar(0)
 	# village fund (v0.068): stall takings build new street lamps
 	check.call("festival takings feed the village fund (¥%d)" % village_fund,
 		village_fund >= 300)
@@ -10979,7 +11619,32 @@ func _run_selftest() -> void:
 	check.call("army truck rolls in at four stars (%.1f->%.1fm)"
 		% [truck_d0, truck_d1],
 		army_active and army_truck.visible and truck_d1 < truck_d0 - 5.0)
+	# v0.098: horn blares while dispatched, beacon flashes on the cab
+	for i in 12:
+		_update_army_audio(0.25)
+	check.call("army horn sounds while dispatched (level %.2f)"
+		% army_horn_level,
+		army_horn_level > 0.3 and army_horn_player != null
+		and army_horn_player.playing)
+	var beacon_peak := 0.0
+	army_truck.position = player.position + Vector3(42.0, 0, 0)
+	army_truck.position.y = height_at(army_truck.position.x,
+		army_truck.position.z)
+	for i in 20:
+		_update_army(0.08, 4)
+		beacon_peak = maxf(beacon_peak,
+			army_beacon_mat.emission_energy_multiplier)
+	check.call("army beacon flashes while dispatched (peak %.1f)"
+		% beacon_peak, beacon_peak > 1.5)
+	check.call("police yield once the army is in (yields %d)"
+		% police_yields,
+		police_yielding and police_yields >= 1 and not patrol_active)
 	# stage the deployment: truck close, soldiers jump off and chase
+	var evac_v: Dictionary = villagers[0]
+	(evac_v["node"] as Node3D).position = player.position \
+		+ Vector3(4.0, 0, 4.0)
+	evac_v["flee"] = 0.0
+	var evacuated_before := villagers_evacuated
 	army_truck.position = player.position + Vector3(11.0, 0, 0)
 	army_truck.position.y = height_at(army_truck.position.x,
 		army_truck.position.z)
@@ -11002,6 +11667,29 @@ func _run_selftest() -> void:
 	check.call("soldiers deploy and chase (%.1f->%.1fm)"
 		% [sol_d0, sol_d1],
 		army_deployed and soldiers.size() == 3 and sol_d1 < sol_d0 - 3.0)
+	# v0.098: deploying whistles, and the chase keeps whistling
+	check.call("soldier whistles on deploy (%d)" % soldier_whistles,
+		soldier_whistles >= 1 and int(sfx_counts.get("whistle", 0)) >= 1)
+	check.call("whistle evacuates nearby villagers (%d)"
+		% villagers_evacuated,
+		villagers_evacuated > evacuated_before
+		and float(evac_v["flee"]) > 0.0)
+	var evac_pos0: Vector3 = (evac_v["node"] as Node3D).position
+	for i in 10:
+		_update_villagers(0.1)
+	check.call("evacuating villager runs clear with hands up",
+		(evac_v["node"] as Node3D).position.distance_to(evac_pos0) > 2.0
+		and (evac_v["arms"][0] as Node3D).rotation.x < -2.0)
+	var whistles_before := soldier_whistles
+	soldier_whistle_timer = 0.01
+	for o in officers:
+		(o["node"] as Node3D).position = Vector3(KOBAN_POS.x - 6.0,
+			height_at(KOBAN_POS.x - 6.0, KOBAN_POS.y), KOBAN_POS.y)
+	_update_police(0.1)
+	check.call("soldier keeps whistling while chasing (%d->%d)"
+		% [whistles_before, soldier_whistles],
+		soldier_whistles > whistles_before
+		and soldier_whistle_flash > 0.0)
 	money = 5000
 	soldier0.position = player.position + Vector3(1.0, 0, 0)
 	for o in officers:
@@ -11011,6 +11699,17 @@ func _run_selftest() -> void:
 	check.call("soldier catch: heavy fine, heat cleared (¥%d left)" % money,
 		army_catches >= 1 and money == 5000 - 1800
 		and _wanted_stars() == 0 and not army_active)
+	# v0.098: caught = horn winds down, beacon goes dark
+	for i in 20:
+		_update_army_audio(0.25)
+		_update_army(0.08, 0)
+	check.call("army horn and beacon stop after catch (level %.2f, beacon %.2f)"
+		% [army_horn_level, army_beacon_mat.emission_energy_multiplier],
+		army_horn_level < 0.05
+		and army_beacon_mat.emission_energy_multiplier < 0.2)
+	_update_police(0.1)
+	check.call("police stand back up after the army leaves",
+		not police_yielding)
 	patrol_active = false
 	patrol_speed = 0.0
 	# airship (v0.075): bought at the mooring, rises, flies forward,
@@ -11129,6 +11828,33 @@ func _run_selftest() -> void:
 		and export_fund_total >= 1000)
 	export_active = false
 	ship_state = "sail"
+	# warehouse expansion (v0.102): ¥9,000 lifetime export income
+	# builds the annex; capacity 6 -> 12 and slots reach into it
+	export_income = 9000
+	_update_port(0.25)
+	while warehouse_crates.size() < 12:
+		var aslot := _warehouse_slot()
+		if aslot == Vector3.ZERO:
+			break
+		var acrate := _port_block(aslot, Vector3(3.4, 1.6, 1.8),
+				Color(0.6, 0.25, 0.55), 2, 900)
+		acrate.set_meta("port_cargo", true)
+		warehouse_crates.append(acrate)
+	var annex_crates := 0
+	for c in warehouse_crates:
+		if is_instance_valid(c) and (c as Node3D).position.z < 8.0:
+			annex_crates += 1
+	check.call("export income expands warehouse (annex %d blocks stock %d/%d in annex %d)" % [warehouse_annex_blocks, warehouse_crates.size(), _warehouse_capacity(), annex_crates],
+			warehouse_expanded and warehouse_annex_blocks >= 15
+			and _warehouse_capacity() == 12
+			and warehouse_crates.size() == 12
+			and annex_crates == 6
+			and _warehouse_slot() == Vector3.ZERO
+			and _port_sign_text().contains("/12個"))
+	while warehouse_crates.size() > 3:
+		var extra: RigidBody3D = warehouse_crates.pop_back()
+		if is_instance_valid(extra):
+			extra.queue_free()
 	# lighthouse (v0.077): giant tower on the coast, beams at night,
 	# and breaking enough of it topples the whole structure
 	check.call("lighthouse tower built (%d blocks)" % lighthouse_total,
@@ -11574,6 +12300,38 @@ func _run_selftest() -> void:
 	check.call("bag slot holds bag in hand",
 		bag_root.visible and not bucket_root.visible
 		and bag_fill_view.visible)
+	# v0.100: a well-fed villager claims a fresh break first and
+	# hurries to it; unfed villagers still respect the 14 s wait
+	rebuild_queue.clear()
+	for v in villagers:
+		v["target"] = {}
+		v["flee"] = 0.0
+		v["favor"] = 0
+	var prio_v: Dictionary = villagers[1]
+	(prio_v["node"] as Node3D).position = Vector3(0.0, height_at(0.0, 18.0), 18.0)
+	var prio_before := priority_repairs
+	rebuild_queue.append({"pos": Vector3(0.0, height_at(0.0, 10.0) + 0.6, 10.0),
+		"size": Vector3(0.7, 0.75, 1.05), "color": Color(0.9, 0.85, 0.7),
+		"hardness": 2, "wood": false, "kind": "house", "wait": 10.0})
+	_update_villagers(0.1)
+	check.call("unfed villagers respect the rebuild wait",
+		villagers.all(func(v): return (v["target"] as Dictionary).is_empty())
+		and rebuild_queue.size() == 1)
+	prio_v["favor"] = 3
+	priority_notice_t = 0.0
+	_update_villagers(0.1)
+	check.call("well-fed villager claims the break first (priority %d)" % priority_repairs,
+		not (prio_v["target"] as Dictionary).is_empty()
+		and priority_repairs > prio_before
+		and float(prio_v.get("heart_t", 0.0)) > 0.0)
+	var prio_pos0: Vector3 = (prio_v["node"] as Node3D).position
+	_update_villagers(1.0)
+	check.call("well-fed villager hurries to the repair (%.1fm in 1s)"
+		% (prio_v["node"] as Node3D).position.distance_to(prio_pos0),
+		(prio_v["node"] as Node3D).position.distance_to(prio_pos0) > 3.0)
+	prio_v["target"] = {}
+	prio_v["favor"] = 0
+	rebuild_queue.clear()
 	_select_hotbar(0)
 	check.call("tool slot holds spoon in hand",
 		tool_view.visible and not bag_root.visible)
@@ -12132,6 +12890,50 @@ func _take_shot(place: String) -> void:
 						KOBAN_POS.y)
 				patrol_warmup = 99.0
 				_update_police(0.12)
+			# v0.098: catch the beacon at full flash, leader whistling
+			army_beacon_phase = PI / 2.0 - 0.07
+			_update_army(0.01, 4)
+			soldier_whistle_flash = 0.55
+			(soldiers[0]["arms"][1] as Node3D).rotation.x = -2.35
+		"evacuate":
+			# v0.099: army deployed, whistle sent the villagers
+			# running hands-up, patrol car turning back to the koban
+			player.position = Vector3(8, height_at(8, 33) + 4.6, 33)
+			yaw = atan2(-(-6.0 - player.position.x),
+				-(17.0 - player.position.z))
+			pitch = -0.3
+			_add_crime(80.0)
+			army_truck.position = Vector3(-10.0,
+				height_at(-10.0, 16.0), 16.0)
+			army_yaw = atan2(player.position.x + 10.0,
+				player.position.z - 16.0)
+			army_speed = 0.0
+			army_active = true
+			army_truck.visible = true
+			for sd in soldiers:
+				(sd["node"] as Node3D).visible = true
+			var evac_spots := [Vector2(-4.0, 20.0), Vector2(-1.0, 22.0),
+				Vector2(2.0, 19.0)]
+			for vi in villagers.size():
+				var vv: Dictionary = villagers[vi]
+				(vv["node"] as Node3D).position = Vector3(
+					evac_spots[vi % evac_spots.size()].x, 0,
+					evac_spots[vi % evac_spots.size()].y)
+				vv["flee"] = 0.0
+			patrol_car.position = Vector3(6.0, height_at(6.0, 18.0), 18.0)
+			patrol_active = true
+			for i in 11:
+				for o in officers:
+					(o["node"] as Node3D).position = Vector3(
+						KOBAN_POS.x - 6.0,
+						height_at(KOBAN_POS.x - 6.0, KOBAN_POS.y),
+						KOBAN_POS.y)
+				_update_police(0.12)
+				_update_villagers(0.12)
+			army_beacon_phase = PI / 2.0 - 0.07
+			_update_army(0.01, 4)
+			soldier_whistle_flash = 0.55
+			(soldiers[0]["arms"][1] as Node3D).rotation.x = -2.35
 		"lighthouse":
 			# night on the headland: red/white tower, beams sweeping
 			day_hour = 22.0
@@ -12209,6 +13011,28 @@ func _take_shot(place: String) -> void:
 			yaw = atan2(-(74.0 - player.position.x),
 				-(12.0 - player.position.z))
 			pitch = -0.16
+		"portexpanded":
+			# v0.102: annex built, crates stacked in both warehouses
+			export_income = 9000
+			_maybe_expand_warehouse()
+			while warehouse_crates.size() < 9:
+				var pslot := _warehouse_slot()
+				if pslot == Vector3.ZERO:
+					break
+				var pcrate := _port_block(pslot, Vector3(3.4, 1.6, 1.8),
+						Color(0.85, 0.45, 0.12), 2, 900)
+				pcrate.set_meta("port_cargo", true)
+				warehouse_crates.append(pcrate)
+			ship_state = "docked"
+			ship_dock_timer = 999.0
+			ship_pos = Vector3(83.0, SEA_Y, 12.0)
+			ship_yaw = PI
+			ship.position = ship_pos
+			ship.rotation.y = PI
+			player.position = Vector3(79.0, 10.5, -9.0)
+			yaw = atan2(-(61.0 - player.position.x),
+					-(6.0 - player.position.z))
+			pitch = -0.2
 		"export":
 			# warehouse full, ship docked: forklift hauling a crate
 			# back to the pier for the crane to load aboard
@@ -12414,6 +13238,109 @@ func _take_shot(place: String) -> void:
 			_select_hotbar(1)
 			if help_label:
 				help_label.visible = false
+		"foodheld":
+			# festival food tray held in hand (v0.093)
+			festival_food_carried = 2
+			_select_hotbar(5)
+			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+			yaw = 0.0
+			pitch = -0.3
+		"foodshare":
+			# v0.094: villager with heart after shared festival food
+			day_hour = 21.5
+			lamp_level = 1.0
+			_update_streetlamps(0.01)
+			for i in 160:
+				_update_villagers(0.25)
+			hp = 100.0
+			festival_food_carried = 2
+			var sv: Dictionary = villagers[0]
+			festival_food_kinds = [String(sv["fav_food"]), "かき氷"]
+			var sn: Node3D = sv["node"]
+			player.position = sn.position + Vector3(1.4, 0.6, 1.4)
+			_select_hotbar(5)
+			_eat_festival_food()
+			player.position = sn.position + Vector3(3.4, 0.9, 3.4)
+			yaw = atan2(-(sn.position.x - player.position.x), -(sn.position.z - player.position.z))
+			pitch = -0.12
+			_update_villagers(0.1)
+		"torchbuy":
+			# v0.095: empty torch slot shows the pack price, hand empty
+			torches = 0
+			money = 250
+			_select_hotbar(3)
+			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+			yaw = 0.0
+			pitch = -0.3
+			_update_hud()
+		"torchbought":
+			# v0.095: tapping the empty slot bought 10, torch in hand
+			torches = 0
+			money = 250
+			_select_hotbar(3)
+			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+			yaw = 0.0
+			pitch = -0.3
+			place_torch()
+		"canguide":
+			# v0.096: empty can slot + guidance notice, low torch slot
+			carrying_can = false
+			torches = 2
+			_select_hotbar(4)
+			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+			yaw = 0.0
+			pitch = -0.3
+			_use_jerrycan()
+		"canbuy":
+			# v0.096: bought at the station, can held by its handle
+			carrying_can = false
+			money = 900
+			player.position = Vector3(PUMP_POS.x + 3.0, height_at(PUMP_POS.x + 3.0, PUMP_POS.y + 2.0) + 0.2, PUMP_POS.y + 2.0)
+			_select_hotbar(4)
+			_use_jerrycan()
+			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+			yaw = 0.0
+			pitch = -0.3
+		"lowfuel", "lowfuelcan":
+			# v0.097: low-fuel dozer beside you, can slot warning /
+			# pourable with a can in the hotbar
+			dozer_owned = true
+			fuel = 12.0
+			tank_fuel = 100.0
+			airship_fuel = 100.0
+			carrying_can = place == "lowfuelcan"
+			dozer.position = Vector3(2.0, height_at(2.0, 38.0) + 0.05, 38.0)
+			player.position = dozer.position + Vector3(-5.8, 1.9, 4.2)
+			yaw = atan2(-(dozer.position.x - player.position.x), -(dozer.position.z - player.position.z))
+			pitch = -0.22
+			_select_hotbar(4 if carrying_can else 0)
+		"priorityrepair":
+			# v0.100: rubble where a wall part broke; the villager you
+			# fed runs over with a plank and a heart to fix it first
+			rebuild_queue.clear()
+			for v in villagers:
+				v["target"] = {}
+				v["favor"] = 0
+				(v["node"] as Node3D).position = Vector3(-14.0, height_at(-14.0, 30.0), 30.0)
+			var rubble_at := Vector3(0.0, height_at(0.0, 20.0), 20.0)
+			for ri in 3:
+				var rb := _block(rubble_at + Vector3(-0.5 + 0.5 * ri, 0.18, 0.3 * ri),
+					Vector3(0.55, 0.35, 0.4), Color(0.9, 0.85, 0.7), 1.0)
+				rb.rotation = Vector3(0.3 * ri, 0.7 * ri, 0.2)
+			rebuild_queue.append({"pos": rubble_at + Vector3(0, 0.6, 0),
+				"size": Vector3(0.7, 0.75, 1.05), "color": Color(0.9, 0.85, 0.7),
+				"hardness": 2, "wood": false, "kind": "house", "wait": 10.0})
+			var pv: Dictionary = villagers[1]
+			pv["favor"] = 3
+			(pv["node"] as Node3D).position = Vector3(3.4, height_at(3.4, 24.5), 24.5)
+			priority_notice_t = 0.0
+			for i in 5:
+				_update_villagers(0.18)
+			pv["heart_t"] = 2.0
+			_update_villagers(0.05)
+			player.position = Vector3(6.8, height_at(6.8, 27.5) + 2.2, 27.5)
+			yaw = atan2(-(0.8 - player.position.x), -(21.5 - player.position.z))
+			pitch = -0.18
 		"vault":
 			player.position = Vector3(-54.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
@@ -12427,7 +13354,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v0.092 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.102 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
