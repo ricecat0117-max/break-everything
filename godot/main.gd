@@ -114,6 +114,11 @@ var airship_vspeed := 0.0
 var airship_fuel := 100.0
 var airship_prop: Node3D          # rear propeller, spins with throttle
 var bomb_cooldown := 0.0
+# engine sound (v0.083): one synthesized loop, pitch/volume follow
+# whichever vehicle you ride; silent on foot and with an empty tank
+var engine_player: AudioStreamPlayer
+var engine_pitch := 0.0   # smoothed pitch_scale, for selftest/HUD
+var engine_level := 0.0   # smoothed 0..1 loudness
 var bombs_dropped := 0
 var air_up_btn: Button
 var air_down_btn: Button
@@ -346,7 +351,7 @@ var rainbow_alpha := 0.0
 var can_btn: Button
 var pools: Array = []              # bounded water bodies (v0.046): {center,radius,bottom_y,volume,mi,name}
 var bucket_litres := 0.0           # water carried in the bucket (v0.046)
-var bucket_btn: Button
+var water_btn: Button  # ONE water-tool slot: bucket, replaced by pump (v0.084)
 var bucket_root: Node3D
 var bucket_water_view: MeshInstance3D
 var bucket_fish_view: MeshInstance3D  # orange fish riding in the bucket (v0.053)
@@ -371,7 +376,6 @@ var pump_outlet := Vector3.ZERO
 var pump_moved := 0.0              # litres moved in the current run
 var pump_total_moved := 0.0        # litres moved ever, selftest
 var pump_root: Node3D              # unit + hoses, shown while set up
-var pump_btn: Button
 var fires_doused := 0              # fires put out with bucket/pump water (v0.049)
 var steam_puffs: Array = []        # {mi, t} white steam where water hits fire
 # rubble bag (v0.057): broken pieces are sucked into the bag you carry
@@ -400,6 +404,10 @@ var market_rumor_material := ""    # material last announced as high
 var rubble_collected := 0      # pieces sucked up, selftest
 var rubble_sold_yen := 0       # lifetime rubble income, selftest
 var bag_btn: Button
+var ride_btn: Button
+var jump_btn: Button
+var torch_btn: Button
+var ride_prompt: Label3D  # floating 乗る over the nearest vehicle (v0.084)
 var bag_body_mat: StandardMaterial3D
 var bag_fill_view: MeshInstance3D
 var bag_root: Node3D
@@ -491,6 +499,7 @@ func _ready() -> void:
 	_build_ship()
 	_build_port()
 	_build_hud()
+	_build_engine_audio()
 	_build_rain()
 	_build_rainbow()
 	_update_daynight(0.0)
@@ -498,6 +507,68 @@ func _ready() -> void:
 	# web builds culled every object mesh; disable frustum culling via AABB
 	# _fix_aabb(self)  # DEBUG web
 	_handle_dev_args()
+
+# ---------- engine sound (v0.084) ----------
+func _build_engine_audio() -> void:
+	# Synthesize a 1-second diesel-ish loop in code (no audio files to
+	# ship): a 55Hz pulse train with harmonics and a little smoothed
+	# noise, crossfaded at the loop point so it does not click.
+	var rate := 22050
+	var frames := rate
+	var data := PackedByteArray()
+	data.resize(frames * 2)
+	var noise := 0.0
+	for i in frames:
+		var t := float(i) / rate
+		var ph := fmod(t * 55.0, 1.0)
+		var v := sin(TAU * 55.0 * t) * 0.55 + sin(TAU * 110.0 * t) * 0.28 \
+			+ sin(TAU * 165.0 * t) * 0.14 + (0.5 - ph) * 0.35
+		noise = noise * 0.82 + rng.randf_range(-1.0, 1.0) * 0.18
+		v += noise * 0.22
+		var fade := minf(1.0, minf(float(i), float(frames - i)) / 600.0)
+		var sample := int(clampf(v * fade, -1.0, 1.0) * 9000.0)
+		data.encode_s16(i * 2, sample)
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = rate
+	stream.data = data
+	stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	stream.loop_begin = 0
+	stream.loop_end = frames
+	engine_player = AudioStreamPlayer.new()
+	engine_player.stream = stream
+	engine_player.volume_db = -60.0
+	add_child(engine_player)
+
+func _update_engine_audio(delta: float) -> void:
+	# Idle rumble while riding, rising with speed; airship is a higher
+	# propeller drone. Empty tank or on foot: the engine stops.
+	var target_pitch := 0.0
+	var target_level := 0.0
+	if riding_dozer and fuel > 0.0:
+		target_pitch = 0.85 + absf(dozer_speed) * 0.09
+		target_level = 0.55 + minf(absf(dozer_speed) * 0.05, 0.4)
+	elif riding_tank and tank_fuel > 0.0:
+		target_pitch = 0.75 + absf(tank_speed) * 0.08
+		target_level = 0.6 + minf(absf(tank_speed) * 0.04, 0.4)
+	elif riding_airship and airship_fuel > 0.0:
+		target_pitch = 1.5 + absf(airship_speed) * 0.05 + absf(airship_vspeed) * 0.04
+		target_level = 0.45 + minf(absf(airship_speed) * 0.03, 0.35)
+	var k := clampf(delta * 3.5, 0.0, 1.0)
+	engine_pitch = lerpf(engine_pitch, target_pitch, k)
+	engine_level = lerpf(engine_level, target_level, k)
+	if engine_player == null:
+		return
+	if target_level > 0.0:
+		if not engine_player.playing:
+			engine_player.play()
+		engine_player.pitch_scale = maxf(engine_pitch, 0.2)
+		engine_player.volume_db = lerpf(-26.0, -9.0, clampf(engine_level, 0.0, 1.0))
+	elif engine_level < 0.03 and engine_player.playing:
+		engine_player.stop()
+		engine_pitch = 0.0
+	elif engine_player.playing:
+		engine_player.volume_db = lerpf(-26.0, -9.0, clampf(engine_level, 0.0, 1.0))
 
 # ---------- environment ----------
 func _build_environment() -> void:
@@ -2383,6 +2454,22 @@ func _release_bucket_fish(at: Vector3, surface_y: float) -> void:
 	bucket_fish = false
 	fish_rescued += 1
 
+func _use_water_tool() -> void:
+	# v0.084: bucket and pump are not two selectable tools. The pump is
+	# bought at the shop and REPLACES the bucket in the one water slot.
+	if riding_dozer or riding_tank or riding_airship:
+		return
+	if pump_owned:
+		_use_pump()
+	elif _near_pump_sale():
+		_use_pump()  # at the shop counter this press buys the upgrade
+	else:
+		_use_bucket()
+
+func _near_pump_sale() -> bool:
+	return player != null and Vector2(player.position.x,
+		player.position.z).distance_to(POND_POS + Vector2(2.6, -1.6)) < 5.0
+
 func _use_bucket() -> void:
 	if riding_dozer or riding_tank:
 		return
@@ -2495,7 +2582,7 @@ func _build_pump_sale() -> void:
 		Color(0.2, 0.2, 0.24))
 	_static_box(Vector3(px - 0.75, gy + 0.16, pz + 0.3), Vector3(0.9, 0.3, 0.3),
 		Color(0.12, 0.35, 0.75))
-	_sign("ポンプ ¥8,000\nP：買う／吸水口→放水口", Vector3(px,
+	_sign("ポンプ ¥8,000\nバケツのアップグレード（入れ替え）", Vector3(px,
 		gy + 1.55, pz - 0.6), 0.0, 0.42)
 
 # ---------- rubble bag & buy-back yard (v0.057) ----------
@@ -3477,16 +3564,16 @@ func _use_pump() -> void:
 
 func _use_pump_at(target: Vector3) -> void:
 	if not pump_owned:
-		var near_sale := player and Vector2(player.position.x,
-			player.position.z).distance_to(POND_POS + Vector2(2.6, -1.6)) < 5.0
+		var near_sale := _near_pump_sale()
 		if not near_sale:
-			_show_notice("ポンプは村の池のそばで¥%d（Pで買う）" % PUMP_COST)
+			_show_notice("ポンプは村の池のそばで¥%d（バケツのアップグレード）" % PUMP_COST)
 		elif money < PUMP_COST:
 			_show_notice("ポンプは¥%d（あと¥%d）壊して稼ごう" % [PUMP_COST, PUMP_COST - money])
 		else:
 			money -= PUMP_COST
 			pump_owned = true
-			_show_notice("ポンプを買った！水を見てPで吸水口、行き先を見てPで放水開始（%dL/秒）" % int(PUMP_RATE))
+			_show_notice("ポンプを買った！バケツと入れ替え。水を見てBで吸水口、行き先を見てBで放水開始（%dL/秒）" % int(PUMP_RATE))
+			if bucket_root: bucket_root.visible = false  # bucket traded in
 		_update_hud()
 		return
 	if pump_state == 2:
@@ -3495,12 +3582,12 @@ func _use_pump_at(target: Vector3) -> void:
 	if pump_state == 0:
 		var pool := _pool_at(Vector2(target.x, target.z), 0.9, target.y)
 		if pool.is_empty() and not _is_unbounded_water(target):
-			_show_notice("吸水口は水の中に：池・川・海を見てP")
+			_show_notice("吸水口は水の中に：池・川・海を見てB")
 			return
 		pump_source = pool
 		pump_intake = target
 		pump_state = 1
-		_show_notice("吸水口セット（%s）。行き先を見てPで放水開始" % (
+		_show_notice("吸水口セット（%s）。行き先を見てBで放水開始" % (
 			pool["name"] if not pool.is_empty() else "海・川"))
 	else:
 		var pool := _pool_at(Vector2(target.x, target.z), 0.9, target.y, true)
@@ -4227,7 +4314,7 @@ func _set_hand_views_visible(v: bool) -> void:
 	if tool_view:
 		tool_view.visible = v
 	if bucket_root:
-		bucket_root.visible = v
+		bucket_root.visible = v and not pump_owned
 	if bag_root:
 		bag_root.visible = v
 
@@ -4258,6 +4345,31 @@ func _toggle_dozer() -> void:
 	_set_hand_views_visible(false)
 	_show_notice("ブルドーザー運転中：W/S前進・後退 A/D旋回 Q:ブレード上げ下げ Fで降りる。下ろすと家を薙ぎ倒し地面を削る、上げると速く走れる")
 	_update_hud()
+
+func _nearest_vehicle() -> Dictionary:
+	# v0.084: the 乗る button exists only beside a vehicle, labelled on
+	# that vehicle; 降りる exists only while riding one.
+	if player == null:
+		return {}
+	var best := {}
+	var cands := [
+		{"name": "ブルドーザー", "node": dozer, "range": 5.5,
+			"owned": dozer_owned, "cost": DOZER_COST},
+		{"name": "戦車", "node": tank, "range": 6.0,
+			"owned": tank_owned, "cost": TANK_COST},
+		{"name": "飛行船", "node": airship, "range": 8.0,
+			"owned": airship_owned, "cost": AIRSHIP_COST},
+	]
+	for c in cands:
+		var n: Node3D = c["node"]
+		if n == null:
+			continue
+		var d := player.position.distance_to(n.position)
+		if d < float(c["range"]) and (best.is_empty()
+				or d < float(best["dist"])):
+			c["dist"] = d
+			best = c
+	return best
 
 func _toggle_vehicle() -> void:
 	# F / ride button: whichever vehicle you are beside (or riding)
@@ -7745,7 +7857,9 @@ func _build_hud() -> void:
 	help.offset_right = -16
 	help.offset_top = 172
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	help.text = "WASD移動 / マウス視点 / タップ・クリックで真ん中を壊す / E:装備アップグレード\nB:バケツ P:ポンプ R:松明 T:松明10本¥100 H:ヘッドランプ F:乗り物（ブルドーザー・戦車・飛行船） Q:ブレード V:瓦礫袋 M:祭り飯\n飛行船はSpace上昇・C降下・タップで爆弾。地下は南東の竪穴から。詳しくは村の看板を見よう。スマホ: 左ドラッグ移動・右ドラッグ視点・右タップで壊す"
+	help.text = "WASD移動・マウス視点・タップで真ん中を壊す
+E装備 B水道具 R松明 T松明購入 Hランプ F乗降 Qブレード V袋 M祭り飯
+スマホ: 左ドラッグ移動・右ドラッグ視点・右タップで壊す"
 	help.add_theme_font_size_override("font_size", 17)
 	help.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
 	help.add_theme_constant_override("shadow_offset_x", 1)
@@ -7774,7 +7888,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.082 起動中…"
+	debug_label.text = "DEBUG v0.084 起動中…"
 	layer.add_child(debug_label)
 	# crosshair: attacks hit the centre of the screen
 	var cross := Label.new()
@@ -7787,7 +7901,7 @@ func _build_hud() -> void:
 	cross.add_theme_constant_override("shadow_offset_x", 1)
 	cross.add_theme_constant_override("shadow_offset_y", 1)
 	layer.add_child(cross)
-	var jump_btn := Button.new()
+	jump_btn = Button.new()
 	jump_btn.text = "ジャンプ"
 	jump_btn.custom_minimum_size = Vector2(130, 64)
 	jump_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
@@ -7797,7 +7911,7 @@ func _build_hud() -> void:
 			player.velocity.y = 8.5)
 	if jp_font: jump_btn.add_theme_font_override("font", jp_font)
 	layer.add_child(jump_btn)
-	var torch_btn := Button.new()
+	torch_btn = Button.new()
 	torch_btn.text = "松明"
 	torch_btn.custom_minimum_size = Vector2(130, 64)
 	torch_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
@@ -7805,8 +7919,9 @@ func _build_hud() -> void:
 	torch_btn.pressed.connect(func() -> void: place_torch())
 	if jp_font: torch_btn.add_theme_font_override("font", jp_font)
 	layer.add_child(torch_btn)
-	var ride_btn := Button.new()
-	ride_btn.text = "乗る/降りる"
+	ride_btn = Button.new()
+	ride_btn.text = "乗る"
+	ride_btn.visible = false  # only beside a vehicle / while riding
 	ride_btn.custom_minimum_size = Vector2(130, 64)
 	ride_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 	ride_btn.position = Vector2(-170, -370)
@@ -7851,27 +7966,20 @@ func _build_hud() -> void:
 	if jp_font: can_btn.add_theme_font_override("font", jp_font)
 	can_btn.visible = false
 	layer.add_child(can_btn)
-	bucket_btn = Button.new()
-	bucket_btn.text = "バケツ"
-	bucket_btn.custom_minimum_size = Vector2(130, 64)
-	bucket_btn.set_anchors_preset(Control.PRESET_CENTER_LEFT)
-	bucket_btn.position = Vector2(12, -32)
-	bucket_btn.pressed.connect(func() -> void: _use_bucket())
-	if jp_font: bucket_btn.add_theme_font_override("font", jp_font)
-	layer.add_child(bucket_btn)
-	pump_btn = Button.new()
-	pump_btn.text = "ポンプ"
-	pump_btn.custom_minimum_size = Vector2(130, 64)
-	pump_btn.set_anchors_preset(Control.PRESET_CENTER_LEFT)
-	pump_btn.position = Vector2(12, -112)
-	pump_btn.pressed.connect(func() -> void: _use_pump())
-	if jp_font: pump_btn.add_theme_font_override("font", jp_font)
-	layer.add_child(pump_btn)
+	water_btn = Button.new()
+	water_btn.text = "バケツ"
+	water_btn.custom_minimum_size = Vector2(150, 64)
+	water_btn.set_anchors_preset(Control.PRESET_CENTER_LEFT)
+	water_btn.position = Vector2(12, -32)
+	water_btn.pressed.connect(func() -> void: _use_water_tool())
+	if jp_font: water_btn.add_theme_font_override("font", jp_font)
+	layer.add_child(water_btn)
 	bag_btn = Button.new()
 	bag_btn.text = "袋・売る"
 	bag_btn.custom_minimum_size = Vector2(130, 64)
 	bag_btn.set_anchors_preset(Control.PRESET_CENTER_LEFT)
 	bag_btn.position = Vector2(12, 48)
+	bag_btn.visible = false  # only at the buy-back yard
 	bag_btn.pressed.connect(func() -> void: _use_bag())
 	if jp_font: bag_btn.add_theme_font_override("font", jp_font)
 	layer.add_child(bag_btn)
@@ -7879,11 +7987,68 @@ func _build_hud() -> void:
 	market_btn.text = "祭り飯"
 	market_btn.custom_minimum_size = Vector2(130, 64)
 	market_btn.set_anchors_preset(Control.PRESET_CENTER_LEFT)
-	market_btn.position = Vector2(12, 128)
+	market_btn.position = Vector2(12, 48)
 	market_btn.pressed.connect(func() -> void: _buy_festival_food())
 	if jp_font: market_btn.add_theme_font_override("font", jp_font)
 	market_btn.visible = false
 	layer.add_child(market_btn)
+	ride_prompt = Label3D.new()
+	ride_prompt.text = "乗る"
+	ride_prompt.font_size = 128
+	ride_prompt.pixel_size = 0.0016
+	ride_prompt.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	ride_prompt.no_depth_test = true
+	ride_prompt.modulate = Color(1.0, 0.85, 0.25)
+	ride_prompt.outline_size = 18
+	ride_prompt.outline_modulate = Color(0.1, 0.08, 0.02)
+	if jp_font: ride_prompt.font = jp_font
+	ride_prompt.visible = false
+	add_child(ride_prompt)
+
+func _update_context_buttons() -> void:
+	# v0.084 (user correction): no button for an action that cannot be
+	# used right now. Ride appears beside a vehicle (and as a floating
+	# label on that vehicle), exit only while riding, the water slot
+	# shows bucket OR pump, bag only at the yard, jump/torch on foot.
+	if player == null:
+		return
+	var riding := riding_dozer or riding_tank or riding_airship
+	if jump_btn:
+		jump_btn.visible = not riding
+	if torch_btn:
+		torch_btn.visible = not riding and torches > 0
+	if ride_btn:
+		if riding:
+			ride_btn.visible = true
+			ride_btn.text = "降りる"
+			if ride_prompt: ride_prompt.visible = false
+		else:
+			var near := _nearest_vehicle()
+			ride_btn.visible = not near.is_empty()
+			if not near.is_empty():
+				ride_btn.text = "乗る" if bool(near["owned"]) else \
+					"乗る ¥%d" % int(near["cost"])
+				if ride_prompt:
+					var n: Node3D = near["node"]
+					ride_prompt.visible = true
+					ride_prompt.text = "乗る" if bool(near["owned"]) else \
+						"%s ¥%d" % [near["name"], int(near["cost"])]
+					ride_prompt.position = n.position + Vector3(0, 2.9, 0)
+			elif ride_prompt:
+				ride_prompt.visible = false
+	if pump_owned and bucket_root:
+		bucket_root.visible = false
+	if water_btn:
+		water_btn.visible = not riding
+		if pump_owned:
+			water_btn.text = "ポンプ"
+		elif _near_pump_sale():
+			water_btn.text = "ポンプを買う ¥%d" % PUMP_COST
+		else:
+			water_btn.text = "バケツ"
+	if bag_btn:
+		bag_btn.visible = not riding and Vector2(player.position.x,
+			player.position.z).distance_to(RUBBLE_SHOP_POS) < 4.5
 
 func _update_hud() -> void:
 	var tool: Dictionary = TOOLS[tool_level]
@@ -7897,6 +8062,7 @@ func _update_hud() -> void:
 	hud_label.text = "¥%d　壊した数 %d　HP %d　%s\n%s%s\n松明 %d本　%s　%s" % [
 		money, destroyed, int(hp), _clock_text(), tool["name"], next_text,
 		torches, place, lamp]
+	_update_context_buttons()
 	if blade_btn:
 		blade_btn.visible = riding_dozer
 	if air_up_btn:
@@ -7906,7 +8072,8 @@ func _update_hud() -> void:
 		can_btn.visible = carrying_can or (not riding_dozer and not riding_tank and not riding_airship and \
 			(Vector2(player.position.x, player.position.z).distance_to(PUMP_POS) < 7.0 \
 			or (dozer != null and player.position.distance_to(dozer.position) < 5.5)))
-	hud_label.text += "\nバケツ %d/%dL%s（Bで汲む／注ぐ）" % [int(bucket_litres), int(BUCKET_MAX), "・魚入り！" if bucket_fish else ""]
+	if not pump_owned:
+		hud_label.text += "\nバケツ %d/%dL%s（Bで汲む／注ぐ）" % [int(bucket_litres), int(BUCKET_MAX), "・魚入り！" if bucket_fish else ""]
 	var bag_now: Dictionary = BAGS[bag_level]
 	var heavy := ""
 	if _bag_load_factor() < 0.92:
@@ -7917,9 +8084,9 @@ func _update_hud() -> void:
 	if flour_kg >= FLOUR_SACK_KG:
 		hud_label.text += "\n水車小屋に小麦粉%.0fkg（近づくと売れる）" % flour_kg
 	if pump_owned:
-		var pstate := "P：吸水口をセット" if pump_state == 0 else (
-			"P：放水口をセット" if pump_state == 1 else
-			"稼働中 %dL移送（Pで停止）" % int(pump_moved))
+		var pstate := "B：吸水口をセット" if pump_state == 0 else (
+			"B：放水口をセット" if pump_state == 1 else
+			"稼働中 %dL移送（Bで停止）" % int(pump_moved))
 		hud_label.text += "\nポンプ %s" % pstate
 	if carrying_can:
 		hud_label.text += "\n携行缶20L所持：ブルドーザーのそばでGで注ぐ" 
@@ -8309,9 +8476,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and event.keycode == KEY_F:
 		_toggle_vehicle()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_B:
-		_use_bucket()
+		_use_water_tool()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_P:
-		_use_pump()
+		_use_water_tool()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_G:
 		_use_jerrycan()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_V:
@@ -8519,8 +8686,9 @@ func _physics_process(delta: float) -> void:
 		camera.rotation.x = pitch
 	else:
 		_walk(delta, input_dir)
+	_update_engine_audio(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.082 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.084 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -8563,6 +8731,8 @@ func _physics_process(delta: float) -> void:
 		_update_hud()
 	elif hp < 100.0:
 		hp = minf(100.0, hp + 2.0 * delta)
+	if Engine.get_physics_frames() % 6 == 0:
+		_update_context_buttons()
 	if Engine.get_physics_frames() % 30 == 0:
 		_update_hud()
 	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
@@ -9955,6 +10125,60 @@ func _run_selftest() -> void:
 		ship_list > 0.2 and ship_speed == 0.0)
 	day_hour = 9.0
 	_update_daynight(0.0)
+# context buttons (v0.084): ride only near a vehicle, exit only
+	# riding, one water slot (bucket replaced by pump), bag at yard only
+	riding_dozer = false
+	riding_tank = false
+	riding_airship = false
+	pump_owned = false
+	player.position = Vector3(0, height_at(0, 27) + 1.7, 27)
+	_update_context_buttons()
+	check.call("no ride button far from vehicles", not ride_btn.visible
+		and not ride_prompt.visible)
+	check.call("water slot shows bucket before pump",
+		water_btn.visible and water_btn.text == "バケツ")
+	check.call("bag button hidden away from yard", not bag_btn.visible)
+	player.position = dozer.position + Vector3(3.0, 0.5, 3.0)
+	_update_context_buttons()
+	check.call("ride button appears beside vehicle",
+		ride_btn.visible and ride_btn.text.begins_with("乗る")
+		and ride_prompt.visible)
+	dozer_owned = true
+	_toggle_dozer()
+	_update_context_buttons()
+	check.call("exit button only while riding",
+		ride_btn.visible and ride_btn.text == "降りる"
+		and not jump_btn.visible and not water_btn.visible)
+	_toggle_dozer()
+	pump_owned = true
+	player.position = Vector3(0, height_at(0, 27) + 1.7, 27)
+	_update_context_buttons()
+	check.call("water slot is pump only after upgrade",
+		water_btn.text == "ポンプ" and not bucket_root.visible)
+	pump_owned = false
+	# engine sound (v0.084): idle rumble, pitch rises with speed,
+	# stops on foot / empty tank
+	riding_dozer = true
+	riding_tank = false
+	riding_airship = false
+	fuel = 50.0
+	dozer_speed = 0.0
+	for i in 20:
+		_update_engine_audio(0.1)
+	var idle_pitch := engine_pitch
+	check.call("engine idles while riding (pitch %.2f)" % idle_pitch,
+		engine_player.playing and idle_pitch > 0.6 and idle_pitch < 1.0)
+	dozer_speed = 6.0
+	for i in 20:
+		_update_engine_audio(0.1)
+	check.call("engine pitch rises with speed (%.2f->%.2f)" % [idle_pitch, engine_pitch],
+		engine_pitch > idle_pitch + 0.3)
+	fuel = 0.0
+	for i in 30:
+		_update_engine_audio(0.1)
+	check.call("engine stops on empty tank", not engine_player.playing)
+	riding_dozer = false
+	dozer_speed = 0.0
 	print("SELFTEST DONE fails=%d" % fails.size())
 	get_tree().quit(1 if fails.size() > 0 else 0)
 
@@ -10613,6 +10837,37 @@ func _take_shot(place: String) -> void:
 			yaw = atan2(-(68.5 - player.position.x),
 				-(11.0 - player.position.z))
 			pitch = -0.18
+		"buttons_far":
+			# spawn: no vehicle near -> no 乗る/降りる, one バケツ button
+			player.position = Vector3(0, height_at(0, 27) + 1.7, 27)
+			yaw = 0.0
+			pitch = -0.12
+		"buttons_near":
+			# beside the bulldozer: 乗る on the vehicle + button appears
+			player.position = dozer.position + Vector3(3.0, 1.6, -3.0)
+			yaw = atan2(-(dozer.position.x - player.position.x),
+				-(dozer.position.z - player.position.z))
+			pitch = -0.16
+		"buttons_riding":
+			dozer_owned = true
+			player.position = dozer.position + Vector3(2.5, 0.5, 2.5)
+			_toggle_dozer()
+			yaw = dozer_yaw + 0.5
+			pitch = -0.2
+			for i in 3:
+				_update_dozer(0.3, 0.0, 0.0)
+			player.rotation.y = yaw
+			camera.rotation.x = pitch
+		"buttons_pump":
+			# after the upgrade the slot is pump only, bucket gone
+			pump_owned = true
+			if bucket_root: bucket_root.visible = false
+			player.position = Vector3(POND_POS.x + 4.5,
+				height_at(POND_POS.x + 4.5, POND_POS.y + 4.0) + 1.7,
+				POND_POS.y + 4.0)
+			yaw = atan2(-(POND_POS.x - player.position.x),
+				-(POND_POS.y - player.position.z))
+			pitch = -0.18
 		"vault":
 			player.position = Vector3(-54.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
@@ -10626,7 +10881,7 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	if debug_label:
-		debug_label.text = "DEBUG v0.082 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.084 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
