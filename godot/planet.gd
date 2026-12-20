@@ -1,4 +1,50 @@
 extends Node3D
+## v0.133 planet centre core body: the solid inner-core sphere can
+## now be dug, but only with a drill or better (hydraulic breaker
+## cannot scratch it). Five taps shrink and crack it, knocking hot
+## iron fragments into the bag each time, until it splits open and
+## reveals the centre-core crystal inside (walk up, \u00a530,000 once).
+## Simplified: the crystal is the deepest point so far - digging
+## through to the antipode with the planet drill is still to come.
+## v0.131 planet inner core: the outer core's far wall is super-hard
+## inner-core rock - dynamite cannot crack it, a hydraulic breaker or
+## better breaks it in 4 taps. Behind it a slope 3 m deeper reaches
+## the solid inner core: a white-hot iron sphere (heat max, never
+## water), a 「超硬い内核」 sign, and an inner-core shard ¥15,000.
+## v0.130 planet outer core: the bedrock wall past the core crystal
+## needs dynamite or better (3 taps; hammer cannot crack it). Behind
+## it the road slopes 3 m deeper to the molten-metal outer core: a
+## glowing metal pool (burns on contact, never water - no swim or
+## oxygen), heat at maximum, and a core-metal lump worth ¥8,000.
+## v0.129 planet core road: the empire pass opens the 「中心核への道」
+## gate in the hall's left wall. Without the pass it stays shut and
+## blocks walking; with it, approaching slides it open onto a sloping
+## corridor 6 m deeper (heat rises, still dry) ending in a small
+## chamber with a core crystal (walk up, ¥5,000 once) and the hard
+## bedrock wall beyond, toward the centre. Floor is real both ways.
+## v0.128 planet empire audience: the emperor sits the throne
+## flanked by two living spear guards. Entering the hall starts an
+## audience: pay ¥1,000 tribute for the empire pass (guards salute)
+## or tap the guards to fight (hammer, 3 hits each; hostile guards
+## poke back) - defeating both makes the emperor surrender the pass
+## plus ¥2,500. The tribute button shows only near the emperor.
+## v0.127 planet underground empire gate: past the gold bank, a
+## stone gate with braziers, guard statues and a 「地下帝国」 sign
+## seals an iron door (hammer or better, 5 taps; it blocks walking
+## until broken). Behind it a short hall with a treasure chest
+## (walk up, ¥3,000) and a throne silhouette. Hall floor is real,
+## heat eases inside, and no water appears there.
+## v0.126 planet obsidian bridge + gold into the bag: dark obsidian
+## slabs cross the magma river (standing on them is real floor and
+## does not burn; stepping off into the river still does). Gold ore
+## is no longer walk-into cash: tap it with a hammer or better, 3
+## hits, each hit knocks gold fragments loose that land on the
+## chamber floor and are absorbed into the bag to sell at the shop.
+## v0.125 planet magma descent: a cooled-basalt plug beside the
+## magma fissure (hammer or better, 4 taps) opens a sloping descent
+## 14 m deeper to a magma-layer chamber: a glowing magma river
+## (contact burns, not water), gold ore worth \u00a52,000, real point
+## light. The corridor floor is walkable both ways - no trap.
 ## v0.123 planet magma fissure: opposite the underground lake in
 ## the deep cave, a cracked basalt floor opens onto glowing magma
 ## (the entrance toward the magma layer). Real contact damage and
@@ -134,6 +180,50 @@ var magma_root: Node3D
 var embers: Array = []  # {node,x,z,phase}
 var obsidian: Array = []  # {node,collected}
 var heat := 0.0
+# v0.125 descent past the magma fissure to a deeper chamber
+var descent_built := false
+var descent_plug_hp := 4
+var descent_plug_node: Node3D
+var descent_root: Node3D
+var gold_ore: Array = []  # {node,collected}
+# v0.127 underground empire gate + hall past the magma chamber
+var empire_door_hp := 5
+var empire_door_node: Node3D
+var empire_chest_node: Node3D
+var empire_chest_taken := false
+# v0.128 emperor audience: tribute or fight the throne guards
+var empire_emperor_node: Node3D
+var empire_guards: Array = []  # {node,spear,hp,state}
+var empire_pass := false
+var empire_hostile := false
+var empire_audience := false
+var tribute_btn: Button
+var guard_poke_t := 0.0
+# v0.129 core road behind the pass gate (hall left wall)
+var core_gate_open := false
+var core_gate_node: Node3D
+var core_crystal_node: Node3D
+var core_crystal_taken := false
+var core_notice_t := 0.0
+# v0.130 bedrock wall + molten outer core beyond the crystal
+var bedrock_hp := 3
+var bedrock_node: Node3D
+var core_metal_node: Node3D
+var core_metal_taken := false
+# v0.131 super-hard inner-core wall + solid inner core beyond
+var inner_wall_hp := 4
+var inner_wall_node: Node3D
+var inner_shard_node: Node3D
+var inner_shard_taken := false
+# v0.133 centre core body inside the inner-core sphere
+var centre_core_hp := 5
+var centre_core_node: Node3D
+var centre_crystal_node: Node3D
+var centre_crystal_taken := false
+var centre_label: Label3D
+const TRIBUTE_YEN := 1000
+const DESCENT_DROP := 14.0
+const DESCENT_PLUG_T := 0.08
 
 func spawn_dir() -> Vector3:
 	return Vector3(0, 0, 1)
@@ -206,6 +296,13 @@ func in_magma(pos: Vector3) -> bool:
 		and pos.length() > cave_floor_r(caves[1]) - 0.6
 
 func heat_at(pos: Vector3) -> float:
+	if in_core_road(pos):
+		var prog := clampf((-2.3 - empire_local(pos).x) / 18.0, 0.0, 1.0)
+		return 0.55 + 0.45 * prog
+	if in_empire_hall(pos):
+		return 0.45
+	if in_descent_chamber(pos):
+		return 1.0 if in_magma_river(pos) else 0.75
 	if caves.size() < 2 or magma_root == null:
 		return 0.0
 	var d := pos.normalized().angle_to(magma_dir()) * radius
@@ -213,11 +310,359 @@ func heat_at(pos: Vector3) -> float:
 		return 0.0
 	return clampf(1.0 - maxf(0.0, d - MAGMA_R_M) / 3.0, 0.0, 1.0)
 
+func descent_start_dir() -> Vector3:
+	return _dir_at(magma_dir(), -3.4, 1.8)
+
+func descent_end_dir() -> Vector3:
+	return _dir_at(magma_dir(), -13.0, 6.0)
+
+func descent_dir(t: float) -> Vector3:
+	return descent_start_dir().slerp(descent_end_dir(), t).normalized()
+
+func descent_floor_r(t: float) -> float:
+	return cave_floor_r(caves[1]) - DESCENT_DROP * t
+
+func descent_point(t: float) -> Vector3:
+	return descent_dir(t) * descent_floor_r(t)
+
+func descent_t_for(pos: Vector3) -> float:
+	if not descent_built:
+		return -1.0
+	var best := -1.0
+	var best_d := 2.3
+	for i in 41:
+		var t := float(i) / 40.0
+		var d := pos.distance_to(descent_point(t))
+		if d < best_d:
+			best_d = d
+			best = t
+	return best
+
+func in_descent_chamber(pos: Vector3) -> bool:
+	return descent_built and pos.normalized().angle_to(descent_end_dir()) * radius < 7.5 \
+		and pos.length() < descent_floor_r(1.0) + 4.5
+
+func in_magma_river(pos: Vector3) -> bool:
+	# the river strip crosses the chamber centre; it burns like the
+	# fissure pool and is never water (no swim / oxygen)
+	if not in_descent_chamber(pos):
+		return false
+	var local := pos - descent_point(1.0)
+	var up := descent_end_dir()
+	var side := (descent_end_dir() - descent_start_dir())
+	side = (side - up * side.dot(up)).normalized()
+	return absf(local.dot(side)) < 1.1 and pos.length() < descent_floor_r(1.0) + 0.4 \
+		and not on_obsidian_bridge(pos)
+
+func chamber_axes() -> Array:
+	var up := descent_end_dir()
+	var fwd := descent_end_dir() - descent_start_dir()
+	fwd = (fwd - up * fwd.dot(up)).normalized()
+	var right := fwd.cross(up).normalized()
+	return [right, up, fwd]
+
+func on_obsidian_bridge(pos: Vector3) -> bool:
+	# v0.126: obsidian slabs across the magma river at chamber x=0
+	if not descent_built:
+		return false
+	var axes := chamber_axes()
+	var local := pos - descent_point(1.0)
+	return absf(local.dot(axes[0])) < 0.9 and absf(local.dot(axes[2])) < 2.1 \
+		and pos.length() > descent_floor_r(1.0) - 0.5 \
+		and pos.length() < descent_floor_r(1.0) + 1.2
+
+func empire_gate_pos() -> Vector3:
+	var axes := chamber_axes()
+	return descent_point(1.0) + axes[2] * 5.0
+
+func empire_local(pos: Vector3) -> Vector3:
+	# (right, up, fwd) metres from the chamber centre
+	var axes := chamber_axes()
+	var local := pos - descent_point(1.0)
+	return Vector3(local.dot(axes[0]), local.dot(axes[1]),
+		local.dot(axes[2]))
+
+func in_empire_hall(pos: Vector3) -> bool:
+	if not descent_built:
+		return false
+	var l := empire_local(pos)
+	return l.z > 4.6 and l.z < 10.4 and absf(l.x) < 2.3 \
+		and l.y > -0.6 and l.y < 4.2
+
+func core_floor_y(x: float) -> float:
+	# corridor floor height (empire-local y) by empire-local x:
+	# hall floor 0 at the gate, sloping to -6, then flat chamber
+	if x >= -2.3:
+		return 0.0
+	if x > -11.0:
+		return -6.0 * (-2.3 - x) / 8.7
+	if x >= -15.5:
+		return -6.0
+	if x > -19.0:
+		return -6.0 - 3.0 * (-15.5 - x) / 3.5
+	if x >= -23.6:
+		return -9.0
+	if x <= -27.1:
+		return -12.0
+	return -9.0 - 3.0 * (-23.6 - x) / 3.5
+
+func in_core_road(pos: Vector3) -> bool:
+	if not descent_built:
+		return false
+	var l := empire_local(pos)
+	return l.x < -1.9 and l.x > -31.6 and absf(l.z - 7.9) < 1.9 \
+		and l.y > -12.5 and l.y < 2.5
+
+func core_gate_pos() -> Vector3:
+	var axes := chamber_axes()
+	return descent_point(1.0) + axes[0] * -2.35 + axes[2] * 7.9
+
+func bedrock_pos() -> Vector3:
+	var axes := chamber_axes()
+	return descent_point(1.0) + axes[0] * -15.4 + axes[1] * -4.6 \
+		+ axes[2] * 7.9
+
+func in_molten_core(pos: Vector3) -> bool:
+	# v0.130 molten metal pool: burns, but is not water
+	if not descent_built or bedrock_hp > 0:
+		return false
+	var l := empire_local(pos)
+	return l.x < -20.0 and l.x > -22.9 and absf(l.z - 7.9) < 1.55 \
+		and l.y < -8.3
+
+func dig_bedrock() -> bool:
+	if bedrock_hp <= 0 or not descent_built:
+		return false
+	swing_t = 0.35
+	if tool_level < 4:
+		_notice("超硬い岩盤だ！ ダイナマイト以上で爆破できる")
+		return false
+	bedrock_hp -= 1
+	destroyed += 1
+	_spawn_loose_fragments(bedrock_pos() + descent_end_dir() * 0.4,
+		descent_end_dir(), Color(0.22, 0.20, 0.28), 8, 0.8, 120)
+	if bedrock_node:
+		bedrock_node.scale = Vector3(1.0,
+			0.45 + 0.18 * float(bedrock_hp), 1.0)
+	if bedrock_hp <= 0:
+		if bedrock_node:
+			bedrock_node.visible = false
+		_notice("岩盤を爆破した！ 奥は金属の外核だ")
+	else:
+		_notice("岩盤にひびが入った（あと%d回）" % bedrock_hp)
+	return true
+
+func inner_wall_pos() -> Vector3:
+	var axes := chamber_axes()
+	return descent_point(1.0) + axes[0] * -23.5 + axes[1] * -7.6 \
+		+ axes[2] * 7.9
+
+func dig_inner_wall() -> bool:
+	# v0.131: dynamite is not enough - hydraulic breaker or better
+	if inner_wall_hp <= 0 or not descent_built or bedrock_hp > 0:
+		return false
+	swing_t = 0.35
+	if tool_level < 5:
+		_notice("超硬い内核の壁だ！ 油圧ブレーカー以上で砕ける")
+		return false
+	inner_wall_hp -= 1
+	destroyed += 1
+	_spawn_loose_fragments(inner_wall_pos() + descent_end_dir() * 0.4,
+		descent_end_dir(), Color(0.85, 0.80, 0.72), 8, 0.9, 200)
+	if inner_wall_node:
+		inner_wall_node.scale = Vector3(1.0,
+			0.40 + 0.15 * float(inner_wall_hp), 1.0)
+	if inner_wall_hp <= 0:
+		if inner_wall_node:
+			inner_wall_node.visible = false
+		_notice("内核の壁を砕いた！ 奥は超硬い内核だ")
+	else:
+		_notice("内核の壁にひびが入った（あと%d回）" % inner_wall_hp)
+	return true
+
+func centre_core_pos() -> Vector3:
+	var axes := chamber_axes()
+	return descent_point(1.0) + axes[0] * -30.2 + axes[1] * -10.9 \
+		+ axes[2] * 7.9
+
+func dig_centre_core() -> bool:
+	# v0.133: only a drill or better can dig the inner-core sphere
+	if centre_core_hp <= 0 or not descent_built or inner_wall_hp > 0:
+		return false
+	swing_t = 0.35
+	if tool_level < 6:
+		_notice("超硬い内核だ！ ドリル以上で掘れる")
+		return false
+	centre_core_hp -= 1
+	destroyed += 1
+	_spawn_loose_fragments(centre_core_pos() + descent_end_dir() * 0.6,
+		descent_end_dir(), Color(1.0, 0.82, 0.50), 8, 1.0, 300)
+	if centre_core_node:
+		var sc := 0.55 + 0.09 * float(centre_core_hp)
+		centre_core_node.scale = Vector3(sc, sc, sc)
+	if centre_core_hp <= 0:
+		if centre_core_node:
+			centre_core_node.visible = false
+		if centre_crystal_node:
+			centre_crystal_node.visible = true
+		if centre_label:
+			centre_label.text = "中心核"
+		_notice("内核が割れた！ 中から中心核の結晶が現れた")
+	else:
+		_notice("内核を掘った（あと%d回）" % centre_core_hp)
+	return true
+
+func try_open_core_gate() -> bool:
+	if core_gate_open:
+		return true
+	if not empire_pass:
+		if core_notice_t <= 0.0:
+			core_notice_t = 2.5
+			_notice("中心核への道の門だ。地下帝国の通行証が要る")
+		return false
+	core_gate_open = true
+	_notice("通行証で門が開いた！ 中心核への道だ")
+	return true
+
+func dig_empire_door() -> bool:
+	if empire_door_hp <= 0 or not descent_built:
+		return false
+	swing_t = 0.35
+	if tool_level < 3:
+		_notice("地下帝国の鉄の扉だ！ ハンマー以上で壊せる")
+		return false
+	empire_door_hp -= 1
+	destroyed += 1
+	_spawn_loose_fragments(empire_gate_pos() + descent_end_dir() * 1.2,
+		descent_end_dir(), Color(0.35, 0.36, 0.42), 4, 0.5, 60)
+	if empire_door_node:
+		empire_door_node.scale = Vector3(1.0,
+			0.55 + 0.09 * float(empire_door_hp), 1.0)
+	if empire_door_hp <= 0:
+		if empire_door_node:
+			empire_door_node.visible = false
+		_notice("鉄の扉を壊した！ 地下帝国へ入れる")
+	else:
+		_notice("鉄の扉にひび（あと%d回）" % empire_door_hp)
+	return true
+
+func pay_tribute() -> bool:
+	if empire_pass or empire_hostile or empire_door_hp > 0:
+		return false
+	if money < TRIBUTE_YEN:
+		_notice("貢物が足りない（¥1,000）…金鉱石を売ってこよう")
+		return false
+	money -= TRIBUTE_YEN
+	empire_pass = true
+	for g in empire_guards:
+		g["state"] = "salute"
+	_notice("皇帝「よい。地下帝国の通行証を授けよう」衛兵が敬礼した")
+	return true
+
+func hit_guard(g: Dictionary) -> bool:
+	if int(g.get("hp", 0)) <= 0 or empire_pass:
+		return false
+	swing_t = 0.35
+	if tool_level < 3:
+		_notice("衛兵の鎧は硬い！ ハンマー以上で戦える")
+		return false
+	if not empire_hostile:
+		empire_hostile = true
+		_notice("衛兵「皇帝に手向かうか！」槍を構えた")
+	for gg in empire_guards:
+		if int(gg["hp"]) > 0:
+			gg["state"] = "hostile"
+	g["hp"] = int(g["hp"]) - 1
+	var gn: Node3D = g["node"]
+	_spawn_loose_fragments(gn.global_position + descent_end_dir() * 1.2,
+		descent_end_dir(), Color(0.55, 0.58, 0.66), 4, 0.4, 40)
+	if int(g["hp"]) <= 0:
+		g["state"] = "down"
+		gn.rotation.x = -PI / 2.0
+		gn.position.y = 0.35
+		_notice("衛兵を倒した！")
+		var alive := 0
+		for gg in empire_guards:
+			if int(gg["hp"]) > 0:
+				alive += 1
+		if alive == 0 and not empire_pass:
+			empire_pass = true
+			empire_hostile = false
+			money += 2500
+			_notice("皇帝「参った！通行証と金貨¥2,500をやる」")
+	else:
+		_notice("衛兵に一撃（あと%d回）" % int(g["hp"]))
+	return true
+
+func dig_gold_ore(go: Dictionary) -> bool:
+	# v0.126: gold is dug, not walked into. Hammer+, 3 hits; each
+	# hit knocks gold fragments loose into the bag economy.
+	if go.get("collected", false):
+		return false
+	swing_t = 0.35
+	if tool_level < 3:
+		_notice("金鉱石だ！ ハンマー以上で掘れる")
+		return false
+	go["hp"] = int(go.get("hp", 3)) - 1
+	destroyed += 1
+	var gnode: Node3D = go["node"]
+	gnode.scale = Vector3.ONE * (0.45 + 0.18 * float(go["hp"]))
+	_spawn_loose_fragments(gnode.global_position, descent_end_dir(),
+		Color(1.0, 0.78, 0.2), 5, 0.8, 130)
+	if int(go["hp"]) <= 0:
+		go["collected"] = true
+		gnode.visible = false
+		_notice("金鉱石を掘り切った！ 欠片を袋に入れて売ろう")
+	else:
+		_notice("金鉱石にひび（あと%d回）欠片が袋へ" % int(go["hp"]))
+	return true
+
+func _spawn_loose_fragments(at: Vector3, up: Vector3, color: Color,
+		n: int, kg: float, yen: int) -> void:
+	var north := Vector3.UP - up * Vector3.UP.dot(up)
+	if north.length() < 0.01:
+		north = Vector3.RIGHT
+	north = north.normalized()
+	var east := north.cross(up).normalized()
+	for i in n:
+		var sz := rng.randf_range(0.09, 0.17)
+		var node := _box(self, Vector3(sz, sz * 0.7, sz * 1.2),
+			at + up * 0.25 + (east * rng.randf_range(-0.4, 0.4)
+			+ north * rng.randf_range(-0.4, 0.4)), color)
+		node.rotation = Vector3(rng.randf_range(0, TAU),
+			rng.randf_range(0, TAU), rng.randf_range(0, TAU))
+		var vel := east * rng.randf_range(-1.0, 1.0) \
+			+ north * rng.randf_range(-1.0, 1.0) + up * rng.randf_range(1.4, 2.6)
+		fragments.append({"node": node, "vel": vel, "t": 0.0,
+			"kg": kg, "yen": yen})
+
+func dig_descent_plug() -> bool:
+	if descent_plug_hp <= 0 or not descent_built:
+		return false
+	swing_t = 0.35
+	if tool_level < 3:
+		_notice("冷えた玄武岩だ！ ハンマー以上で掘れる")
+		return false
+	descent_plug_hp -= 1
+	destroyed += 1
+	if descent_plug_node:
+		descent_plug_node.scale = Vector3.ONE * (0.45 + 0.14 * float(descent_plug_hp))
+	if descent_plug_hp <= 0:
+		if descent_plug_node:
+			descent_plug_node.queue_free()
+			descent_plug_node = null
+		_notice("玄武岩を掘り抜けた！ マグマ層へ下る道が開いた")
+	else:
+		_notice("玄武岩にひびが入った（あと%d回）" % descent_plug_hp)
+	return true
+
 func water_surface_r_at(pos: Vector3) -> float:
 	# position-based: the underground lake only counts below ground,
 	# surface sea/lake only by their original mask
 	if in_ug_lake(pos):
 		return ug_lake_surface_r()
+	if pos.length() < radius - 3.0:
+		return -1.0  # deep underground: surface sea/lake mask never applies
 	return water_surface_r(pos.normalized())
 
 func eye_under_at(pos: Vector3) -> bool:
@@ -240,6 +685,18 @@ func floor_radius_for(pos: Vector3) -> float:
 	var dir := up_at(pos)
 	if in_ug_lake(pos) and pos.length() < ug_lake_surface_r() + 0.4:
 		return ug_lake_bottom_r()
+	if descent_built and pos.length() < radius + terrain_h(dir) - 2.0:
+		if in_core_road(pos):
+			return descent_floor_r(1.0) + core_floor_y(empire_local(pos).x)
+		if in_empire_hall(pos):
+			return descent_floor_r(1.0)
+		if in_descent_chamber(pos):
+			if on_obsidian_bridge(pos):
+				return descent_floor_r(1.0) + 0.32
+			return descent_floor_r(1.0)
+		var dt := descent_t_for(pos)
+		if dt >= 0.0:
+			return descent_floor_r(dt)
 	for cave in caves:
 		if cave["open"] and dir.angle_to(cave["dir"]) * radius < float(cave["r_m"]) \
 				and pos.length() < cave_ceiling_r(cave):
@@ -881,6 +1338,39 @@ func _build_caves() -> void:
 	embers.clear()
 	obsidian.clear()
 	heat = 0.0
+	descent_built = false
+	descent_plug_hp = 4
+	descent_plug_node = null
+	descent_root = null
+	gold_ore.clear()
+	empire_door_hp = 5
+	empire_door_node = null
+	empire_chest_node = null
+	empire_chest_taken = false
+	empire_emperor_node = null
+	empire_guards.clear()
+	empire_pass = false
+	empire_hostile = false
+	empire_audience = false
+	guard_poke_t = 0.0
+	core_gate_open = false
+	core_gate_node = null
+	core_crystal_node = null
+	core_crystal_taken = false
+	core_notice_t = 0.0
+	bedrock_hp = 3
+	bedrock_node = null
+	core_metal_node = null
+	core_metal_taken = false
+	inner_wall_hp = 4
+	inner_wall_node = null
+	inner_shard_node = null
+	inner_shard_taken = false
+	centre_core_hp = 5
+	centre_core_node = null
+	centre_crystal_node = null
+	centre_crystal_taken = false
+	centre_label = null
 	# ceiling/floor depths in metres; deeper cave needs a stronger tool
 	for spec in [[-6.0, -14.0, 4.5, 8.5, 6.0], [24.0, 14.0, 13.0, 18.0, 7.0]]:
 		var dir := _dir_at(spawn_dir(), spec[0], spec[1])
@@ -1025,6 +1515,7 @@ func _open_cave(cave: Dictionary, via_tunnel := false) -> void:
 	if cave == caves[1]:
 		_build_ug_lake()
 		_build_magma()
+		_build_descent()
 	if via_tunnel:
 		_notice("通路の先で深い洞窟を発見した！奥に地下湖とマグマの裂け目がある")
 	else:
@@ -1214,16 +1705,673 @@ func _update_magma(delta: float) -> void:
 		(e["node"] as Node3D).position = Vector3(
 			float(e["x"]) + 0.25 * sin(ph * 9.0), 0.35 + ph * 2.6,
 			float(e["z"]) + 0.2 * cos(ph * 7.0))
-	if in_magma(player_pos):
+	if in_magma(player_pos) or in_magma_river(player_pos) \
+			or in_molten_core(player_pos):
 		hp -= 14.0 * delta
 		if notice_t <= 0.0:
-			_notice("熱い！マグマだ、離れろ！")
+			_notice("熱い！溶けた金属だ、離れろ！" if in_molten_core(player_pos)
+				else "熱い！マグマだ、離れろ！")
 		if hp <= 0.0:
 			hp = 100.0
 			money = int(money * 0.75)
 			reset_player()
 			_notice("熱さで倒れて村へ運ばれた…")
 
+
+func _build_descent() -> void:
+	if descent_built:
+		return
+	descent_built = true
+	descent_root = Node3D.new()
+	cave_root.add_child(descent_root)
+	var rock := Color(0.30, 0.26, 0.26)
+	var dark_rock := Color(0.22, 0.19, 0.20)
+	for i in 15:  # stop before the chamber so its walls stay open
+		var t := float(i) / 17.0
+		var dir := descent_dir(t)
+		var ahead := descent_point(minf(t + 0.05, 1.0)) - descent_point(t)
+		var fwd := ahead - dir * ahead.dot(dir)
+		if fwd.length() < 0.01:
+			fwd = Vector3.UP.cross(dir)
+		fwd = fwd.normalized()
+		var right := fwd.cross(dir).normalized()
+		var seg := Node3D.new()
+		descent_root.add_child(seg)
+		seg.transform = Transform3D(Basis(right, dir, -fwd), descent_point(t))
+		_box(seg, Vector3(3.6, 0.3, 2.6), Vector3(0, -0.15, 0), Color(0.38, 0.30, 0.26))
+		_box(seg, Vector3(0.5, 3.6, 2.6), Vector3(-1.9, 1.8, 0), rock)
+		_box(seg, Vector3(0.5, 3.6, 2.6), Vector3(1.9, 1.8, 0), dark_rock)
+		_box(seg, Vector3(4.3, 0.5, 2.6), Vector3(0, 3.8, 0), dark_rock)
+		if i % 6 == 3:
+			# glowing crack in the wall lights the way down
+			var crack := _box(seg, Vector3(0.08, 1.6, 0.18), Vector3(-1.62, 1.6, 0), Color(1.0, 0.4, 0.08))
+			var cmat := StandardMaterial3D.new()
+			cmat.albedo_color = Color(1.0, 0.4, 0.08)
+			cmat.emission_enabled = true
+			cmat.emission = Color(1.0, 0.35, 0.05)
+			cmat.emission_energy_multiplier = 1.3
+			crack.material_override = cmat
+			var omni := OmniLight3D.new()
+			omni.position = Vector3(-1.2, 1.8, 0)
+			omni.light_color = Color(1.0, 0.5, 0.2)
+			omni.light_energy = 2.0
+			omni.omni_range = 10.0
+			omni.omni_attenuation = 1.05
+			seg.add_child(omni)
+	# cooled-basalt plug at the entrance: hammer or better, 4 taps
+	descent_plug_node = Node3D.new()
+	descent_root.add_child(descent_plug_node)
+	var pdir := descent_dir(DESCENT_PLUG_T)
+	var pahead := descent_point(DESCENT_PLUG_T + 0.05) - descent_point(DESCENT_PLUG_T)
+	var pfwd := (pahead - pdir * pahead.dot(pdir)).normalized()
+	var pright := pfwd.cross(pdir).normalized()
+	descent_plug_node.transform = Transform3D(Basis(pright, pdir, -pfwd), descent_point(DESCENT_PLUG_T))
+	for spec in [[0.0, 1.5, 1.5], [-1.1, 0.8, 1.0], [1.1, 0.9, 1.1], [-0.7, 2.5, 0.9], [0.8, 2.6, 1.0], [0.0, 3.2, 0.8]]:
+		_sphere(descent_plug_node, float(spec[2]), Vector3(float(spec[0]), float(spec[1]), 0), Color(0.24, 0.22, 0.25))
+	for spec in [[-0.6, 1.9], [0.5, 1.2], [0.1, 2.7]]:
+		var crack2 := _box(descent_plug_node, Vector3(0.9, 0.07, 0.07), Vector3(float(spec[0]), float(spec[1]), 1.3), Color(1.0, 0.4, 0.08))
+		var kmat := StandardMaterial3D.new()
+		kmat.albedo_color = Color(1.0, 0.4, 0.08)
+		kmat.emission_enabled = true
+		kmat.emission = Color(1.0, 0.35, 0.05)
+		kmat.emission_energy_multiplier = 2.2
+		crack2.material_override = kmat
+	# chamber at the bottom: shell, floor, magma river, gold ore
+	var edir := descent_end_dir()
+	var chamber := Node3D.new()
+	descent_root.add_child(chamber)
+	var efwd := (edir - descent_start_dir())
+	efwd = (efwd - edir * efwd.dot(edir)).normalized()
+	var eright := efwd.cross(edir).normalized()
+	chamber.transform = Transform3D(Basis(eright, edir, -efwd), descent_point(1.0))
+	var shell := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 7.0
+	sm.height = 14.0
+	sm.radial_segments = 28
+	sm.rings = 16
+	shell.mesh = sm
+	var shell_m := StandardMaterial3D.new()
+	shell_m.albedo_color = Color(0.26, 0.20, 0.19)
+	shell_m.roughness = 1.0
+	shell_m.cull_mode = BaseMaterial3D.CULL_FRONT
+	shell.material_override = shell_m
+	shell.scale = Vector3(1.0, 0.45, 1.0)
+	shell.position = Vector3(0, 2.6, 0)
+	# v0.128: the closed shell ellipsoid occluded the empire hall
+	# behind the gate (solid brown wall from inside the hall), so
+	# the chamber reads from its floor, river, gate and fog instead.
+	shell.visible = false
+	chamber.add_child(shell)
+	# chamber walls/ceiling in place of the shell (gap at local +z
+	# centre where the descent corridor enters)
+	for wx in [-6.8, 6.8]:
+		_box(chamber, Vector3(0.5, 7.0, 14.0), Vector3(wx, 3.0, 0),
+			Color(0.26, 0.20, 0.19))
+	for wx in [-4.7, 4.7]:
+		_box(chamber, Vector3(5.4, 7.0, 0.5), Vector3(wx, 3.0, 6.8),
+			Color(0.26, 0.20, 0.19))
+	_box(chamber, Vector3(14.0, 0.5, 14.0), Vector3(0, 6.2, 0),
+		Color(0.24, 0.19, 0.18))
+	for wx in [-4.1, 4.1]:  # wall face either side of the empire gate
+		_box(chamber, Vector3(3.8, 7.0, 0.5), Vector3(wx, 3.0, -5.4),
+			Color(0.26, 0.20, 0.19))
+	var floor_mi := MeshInstance3D.new()
+	var fm := CylinderMesh.new()
+	fm.top_radius = 6.4
+	fm.bottom_radius = 6.4
+	fm.height = 0.25
+	floor_mi.mesh = fm
+	var floor_mat := StandardMaterial3D.new()
+	floor_mat.albedo_color = Color(0.30, 0.24, 0.21)
+	floor_mi.material_override = floor_mat
+	floor_mi.position = Vector3(0, -0.12, 0)
+	chamber.add_child(floor_mi)
+	# magma river strip across the chamber (local z is -fwd, so the
+	# strip runs along local x; in_magma_river checks the fwd offset)
+	var river := _box(chamber, Vector3(11.0, 0.14, 2.2), Vector3(0, 0.05, 0), Color(0.95, 0.32, 0.05))
+	var rmat := StandardMaterial3D.new()
+	rmat.albedo_color = Color(0.95, 0.32, 0.05)
+	rmat.emission_enabled = true
+	rmat.emission = Color(1.0, 0.30, 0.04)
+	rmat.emission_energy_multiplier = 1.5
+	river.material_override = rmat
+	var rcore := _box(chamber, Vector3(11.0, 0.06, 0.7), Vector3(0, 0.14, 0), Color(1.0, 0.72, 0.15))
+	var rcore_m := StandardMaterial3D.new()
+	rcore_m.albedo_color = Color(1.0, 0.72, 0.15)
+	rcore_m.emission_enabled = true
+	rcore_m.emission = Color(1.0, 0.62, 0.10)
+	rcore_m.emission_energy_multiplier = 2.0
+	rcore.material_override = rcore_m
+	for i in 9:
+		var crust := _sphere(chamber, rng.randf_range(0.3, 0.55),
+			Vector3(-4.8 + float(i) * 1.2, 0.14, rng.randf_range(-0.7, 0.7)), Color(0.16, 0.13, 0.12))
+		crust.scale = Vector3(1.0, 0.22, 0.8)
+	var omni2 := OmniLight3D.new()
+	omni2.position = Vector3(0, 2.2, 0)
+	omni2.light_color = Color(1.0, 0.45, 0.15)
+	omni2.light_energy = 3.2
+	omni2.omni_range = 15.0
+	omni2.omni_attenuation = 1.0
+	chamber.add_child(omni2)
+	# v0.126 obsidian bridge: dark slabs with pale edges crossing
+	# the river at x=0, raised clear of the magma surface
+	for i in 5:
+		var bz := -1.8 + float(i) * 0.9
+		_box(chamber, Vector3(1.7, 0.22, 0.82), Vector3(0, 0.24, bz),
+			Color(0.13, 0.11, 0.18))
+		_box(chamber, Vector3(0.1, 0.26, 0.82), Vector3(-0.82, 0.26, bz),
+			Color(0.45, 0.38, 0.62))
+		_box(chamber, Vector3(0.1, 0.26, 0.82), Vector3(0.82, 0.26, bz),
+			Color(0.45, 0.38, 0.62))
+	# gold ore on the far bank: dig it with a hammer+, fragments
+	# go into the bag (v0.126, no longer walk-into cash)
+	gold_ore.clear()
+	for i in 4:
+		var gnode := Node3D.new()
+		chamber.add_child(gnode)
+		gnode.position = Vector3(-3.6 + float(i) * 2.4, 0.4, -3.4)
+		for j in 3:
+			var shard := MeshInstance3D.new()
+			var shm := SphereMesh.new()
+			shm.radius = 0.24 - j * 0.05
+			shm.height = 0.48 - j * 0.1
+			shard.mesh = shm
+			var shmat := StandardMaterial3D.new()
+			shmat.albedo_color = Color(1.0, 0.78, 0.2)
+			shmat.emission_enabled = true
+			shmat.emission = Color(0.95, 0.65, 0.1)
+			shmat.emission_energy_multiplier = 1.4
+			shard.material_override = shmat
+			shard.scale = Vector3(0.55, 2.4, 0.55)
+			shard.position = Vector3((j - 1) * 0.28, 0.08 * j, 0)
+			shard.rotation.z = (j - 1) * 0.3
+			gnode.add_child(shard)
+		gold_ore.append({"node": gnode, "collected": false, "hp": 3})
+	# v0.127 underground empire gate on the far bank (local -z is
+	# forward past the river): stone pillars, lintel, braziers with
+	# real light, guard statues, sign, and a sealed iron door.
+	# Behind it a short hall (floor/walls/ceiling), treasure chest
+	# and a throne silhouette. The door blocks walking until broken.
+	var stone := Color(0.42, 0.40, 0.44)
+	var dark_stone := Color(0.30, 0.29, 0.34)
+	for sx in [-1.9, 1.9]:
+		_box(chamber, Vector3(0.9, 4.2, 0.9), Vector3(sx, 2.1, -5.0), stone)
+		_box(chamber, Vector3(1.2, 0.5, 1.2), Vector3(sx, 4.35, -5.0), dark_stone)
+		_box(chamber, Vector3(1.2, 0.4, 1.2), Vector3(sx, 0.2, -5.0), dark_stone)
+		# guard statue beside each pillar: body, head, spear
+		var gx: float = sx * 1.55
+		_box(chamber, Vector3(0.7, 0.35, 0.7), Vector3(gx, 0.18, -4.6), dark_stone)
+		_box(chamber, Vector3(0.55, 1.5, 0.45), Vector3(gx, 1.1, -4.6), stone)
+		_sphere(chamber, 0.32, Vector3(gx, 2.15, -4.6), stone)
+		_box(chamber, Vector3(0.07, 2.6, 0.07),
+			Vector3(gx + signf(sx) * 0.45, 1.5, -4.6), Color(0.55, 0.57, 0.62))
+		# brazier with flame + real point light
+		_box(chamber, Vector3(0.16, 0.9, 0.16),
+			Vector3(sx * 0.72, 0.45, -4.2), Color(0.25, 0.22, 0.2))
+		var flame := _sphere(chamber, 0.30, Vector3(sx * 0.72, 1.15, -4.2),
+			Color(1.0, 0.6, 0.18))
+		var fmat := StandardMaterial3D.new()
+		fmat.albedo_color = Color(1.0, 0.6, 0.18)
+		fmat.emission_enabled = true
+		fmat.emission = Color(1.0, 0.5, 0.12)
+		fmat.emission_energy_multiplier = 2.4
+		flame.material_override = fmat
+		flame.scale = Vector3(1.0, 1.35, 1.0)
+		var bl := OmniLight3D.new()
+		bl.position = Vector3(sx * 0.72, 1.5, -4.0)
+		bl.light_color = Color(1.0, 0.62, 0.3)
+		bl.light_energy = 2.0
+		bl.omni_range = 9.0
+		bl.omni_attenuation = 1.05
+		chamber.add_child(bl)
+	_box(chamber, Vector3(4.8, 0.8, 1.0), Vector3(0, 4.5, -5.0), dark_stone)
+	# sign board facing the player approaching over the bridge (+z)
+	_box(chamber, Vector3(2.6, 0.85, 0.12), Vector3(0, 3.55, -4.95),
+		Color(0.16, 0.13, 0.12))
+	var glab := Label3D.new()
+	glab.text = "地下帝国"
+	glab.font_size = 128
+	glab.pixel_size = 0.0042
+	glab.modulate = Color(1.0, 0.85, 0.45)
+	glab.position = Vector3(0, 3.55, -4.86)
+	if jp_font:
+		glab.font = jp_font
+	chamber.add_child(glab)
+	# sealed iron door (tap with hammer+; blocks until broken)
+	empire_door_node = Node3D.new()
+	chamber.add_child(empire_door_node)
+	empire_door_node.position = Vector3(0, 0, -5.0)
+	for dx in [-0.72, 0.72]:
+		_box(empire_door_node, Vector3(1.4, 3.1, 0.22),
+			Vector3(dx, 1.55, 0), Color(0.20, 0.23, 0.32))
+		for ry in [0.55, 1.55, 2.55]:
+			_box(empire_door_node, Vector3(1.4, 0.16, 0.08),
+				Vector3(dx, ry, 0.15), Color(0.5, 0.52, 0.58))
+	_sphere(empire_door_node, 0.16, Vector3(-0.25, 1.55, 0.22),
+		Color(0.85, 0.68, 0.25))
+	_sphere(empire_door_node, 0.16, Vector3(0.25, 1.55, 0.22),
+		Color(0.85, 0.68, 0.25))
+	# hall behind the door: real floor, walls, ceiling, end wall
+	_box(chamber, Vector3(4.6, 0.25, 5.8), Vector3(0, -0.12, -7.9),
+		Color(0.36, 0.32, 0.34))
+	# left wall split: gap at z -8.7..-7.1 for the core-road gate
+	_box(chamber, Vector3(0.5, 4.0, 2.1), Vector3(-2.35, 2.0, -6.05), dark_stone)
+	_box(chamber, Vector3(0.5, 4.0, 2.1), Vector3(-2.35, 2.0, -9.75), dark_stone)
+	_box(chamber, Vector3(0.5, 0.9, 1.6), Vector3(-2.35, 3.55, -7.9), dark_stone)
+	_box(chamber, Vector3(0.5, 4.0, 5.8), Vector3(2.35, 2.0, -7.9), dark_stone)
+	_box(chamber, Vector3(5.2, 0.5, 5.8), Vector3(0, 4.1, -7.9), dark_stone)
+	_box(chamber, Vector3(5.2, 4.4, 0.5), Vector3(0, 2.0, -10.7), stone)
+	for wz in [-6.4, -8.6]:
+		var wl := OmniLight3D.new()
+		wl.position = Vector3(0, 3.2, wz)
+		wl.light_color = Color(1.0, 0.75, 0.45)
+		wl.light_energy = 1.8
+		wl.omni_range = 8.0
+		wl.omni_attenuation = 1.05
+		chamber.add_child(wl)
+	# throne silhouette at the end of the hall
+	_box(chamber, Vector3(1.5, 0.5, 1.1), Vector3(0, 0.55, -9.9),
+		Color(0.45, 0.12, 0.16))
+	_box(chamber, Vector3(1.5, 2.6, 0.35), Vector3(0, 1.9, -10.35),
+		Color(0.38, 0.10, 0.14))
+	_box(chamber, Vector3(1.7, 0.3, 0.4), Vector3(0, 3.3, -10.35),
+		Color(0.85, 0.68, 0.25))
+	# treasure chest beside the throne: walk up to take ¥3,000
+	empire_chest_node = Node3D.new()
+	chamber.add_child(empire_chest_node)
+	empire_chest_node.position = Vector3(1.45, 0, -9.6)
+	_box(empire_chest_node, Vector3(0.95, 0.55, 0.65), Vector3(0, 0.28, 0),
+		Color(0.42, 0.26, 0.14))
+	_box(empire_chest_node, Vector3(1.0, 0.22, 0.7), Vector3(0, 0.66, 0),
+		Color(0.5, 0.32, 0.18))
+	_box(empire_chest_node, Vector3(0.18, 0.3, 0.08), Vector3(0, 0.5, 0.36),
+		Color(0.85, 0.68, 0.25))
+	# v0.128 the emperor on the throne: robe, torso, head, crown,
+	# raised arm. Living guards flank him (armour, plume, shield,
+	# spear on a pivot so they can raise / lower it).
+	empire_emperor_node = Node3D.new()
+	chamber.add_child(empire_emperor_node)
+	empire_emperor_node.position = Vector3(0, 0, -9.85)
+	_box(empire_emperor_node, Vector3(0.95, 0.85, 0.8),
+		Vector3(0, 0.72, 0), Color(0.55, 0.10, 0.35))
+	_box(empire_emperor_node, Vector3(0.62, 0.75, 0.5),
+		Vector3(0, 1.45, -0.05), Color(0.65, 0.14, 0.42))
+	_sphere(empire_emperor_node, 0.30, Vector3(0, 2.12, -0.05),
+		Color(0.96, 0.80, 0.64))
+	_box(empire_emperor_node, Vector3(0.56, 0.18, 0.56),
+		Vector3(0, 2.42, -0.05), Color(0.95, 0.75, 0.20))
+	for cx in [-0.22, 0.0, 0.22]:
+		_box(empire_emperor_node, Vector3(0.13, 0.34, 0.13),
+			Vector3(cx, 2.66, -0.05), Color(0.95, 0.75, 0.20))
+	var arm := _box(empire_emperor_node, Vector3(0.20, 0.85, 0.20),
+		Vector3(0.52, 1.75, 0.10), Color(0.65, 0.14, 0.42))
+	arm.rotation.z = -0.7
+	_box(empire_emperor_node, Vector3(0.20, 0.85, 0.20),
+		Vector3(-0.48, 1.30, 0.10), Color(0.65, 0.14, 0.42))
+	empire_guards.clear()
+	for sx in [-1.45, 1.45]:
+		var gn := Node3D.new()
+		chamber.add_child(gn)
+		gn.position = Vector3(sx, 0, -9.15)
+		for lx in [-0.16, 0.16]:
+			_box(gn, Vector3(0.24, 0.75, 0.28), Vector3(lx, 0.38, 0),
+				Color(0.30, 0.32, 0.40))
+		_box(gn, Vector3(0.66, 0.85, 0.48), Vector3(0, 1.18, 0),
+			Color(0.45, 0.50, 0.62))
+		_box(gn, Vector3(0.70, 0.22, 0.52), Vector3(0, 1.55, 0),
+			Color(0.85, 0.68, 0.25))
+		_sphere(gn, 0.29, Vector3(0, 1.95, 0), Color(0.96, 0.80, 0.64))
+		_box(gn, Vector3(0.62, 0.30, 0.62), Vector3(0, 2.18, 0),
+			Color(0.55, 0.58, 0.66))
+		_box(gn, Vector3(0.16, 0.42, 0.55), Vector3(0, 2.48, -0.05),
+			Color(0.80, 0.16, 0.20))
+		# shield on the outer arm
+		_box(gn, Vector3(0.14, 0.95, 0.70),
+			Vector3(signf(sx) * 0.48, 1.10, 0.12), Color(0.60, 0.18, 0.22))
+		# spear on a pivot at the inner hand: raised = challenge
+		var spear := Node3D.new()
+		gn.add_child(spear)
+		spear.position = Vector3(-signf(sx) * 0.45, 1.25, 0.15)
+		_box(spear, Vector3(0.07, 2.7, 0.07), Vector3(0, 0.75, 0),
+			Color(0.45, 0.32, 0.20))
+		var tip := _box(spear, Vector3(0.16, 0.45, 0.05),
+			Vector3(0, 2.30, 0), Color(0.80, 0.83, 0.88))
+		tip.rotation.z = 0.0
+		spear.rotation.x = 0.85
+		empire_guards.append({"node": gn, "spear": spear, "hp": 3,
+			"state": "challenge"})
+
+	_build_core_road(chamber, stone, dark_stone)
+
+func _build_core_road(chamber: Node3D, stone: Color,
+		dark_stone: Color) -> void:
+	# v0.129 gate in the hall left wall + sloping corridor to a
+	# small chamber 6 m deeper; crystal ¥5,000, bedrock beyond.
+	core_gate_node = Node3D.new()
+	chamber.add_child(core_gate_node)
+	core_gate_node.position = Vector3(-2.35, 0, -7.9)
+	for dz in [-0.42, 0.42]:
+		_box(core_gate_node, Vector3(0.22, 3.1, 0.82),
+			Vector3(0, 1.55, dz), Color(0.24, 0.20, 0.30))
+	for ry in [0.6, 1.55, 2.5]:
+		_box(core_gate_node, Vector3(0.08, 0.16, 1.6),
+			Vector3(0.15, ry, 0), Color(0.85, 0.68, 0.25))
+	var emblem := _sphere(core_gate_node, 0.30, Vector3(0.18, 1.85, 0),
+		Color(0.45, 0.85, 1.0))
+	var emat := StandardMaterial3D.new()
+	emat.albedo_color = Color(0.45, 0.85, 1.0)
+	emat.emission_enabled = true
+	emat.emission = Color(0.3, 0.7, 1.0)
+	emat.emission_energy_multiplier = 1.6
+	emblem.material_override = emat
+	_box(chamber, Vector3(0.12, 0.7, 2.3), Vector3(-2.18, 3.45, -7.9),
+		Color(0.16, 0.13, 0.12))
+	var clab := Label3D.new()
+	clab.text = "中心核への道"
+	clab.font_size = 128
+	clab.pixel_size = 0.0020
+	clab.modulate = Color(0.65, 0.9, 1.0)
+	clab.position = Vector3(-2.08, 3.45, -7.9)
+	clab.rotation.y = PI / 2.0
+	if jp_font:
+		clab.font = jp_font
+	chamber.add_child(clab)
+	# sloping corridor segments (floor/walls/ceiling follow slope)
+	var slope := atan2(6.0, 8.7)
+	for i in 8:
+		var cx := -3.0 - float(i) * 1.25
+		var cy := core_floor_y(cx)
+		var seg := Node3D.new()
+		chamber.add_child(seg)
+		seg.position = Vector3(cx, cy, -7.9)
+		seg.rotation.z = slope
+		_box(seg, Vector3(1.45, 0.25, 3.4), Vector3(0, -0.12, 0),
+			Color(0.34, 0.28, 0.30))
+		_box(seg, Vector3(1.45, 3.6, 0.4), Vector3(0, 1.8, -1.7), stone)
+		_box(seg, Vector3(1.45, 3.6, 0.4), Vector3(0, 1.8, 1.7),
+			dark_stone)
+		_box(seg, Vector3(1.45, 0.4, 3.8), Vector3(0, 3.7, 0),
+			dark_stone)
+		if i % 3 == 1:  # glowing crack + real light down the slope
+			var crack := _box(seg, Vector3(0.7, 0.08, 0.08),
+				Vector3(0, 1.5, -1.48), Color(1.0, 0.45, 0.1))
+			var kmat := StandardMaterial3D.new()
+			kmat.albedo_color = Color(1.0, 0.45, 0.1)
+			kmat.emission_enabled = true
+			kmat.emission = Color(1.0, 0.38, 0.06)
+			kmat.emission_energy_multiplier = 2.2
+			crack.material_override = kmat
+			var ol := OmniLight3D.new()
+			ol.position = Vector3(0, 2.0, 0)
+			ol.light_color = Color(1.0, 0.55, 0.25)
+			ol.light_energy = 1.8
+			ol.omni_range = 8.0
+			ol.omni_attenuation = 1.05
+			seg.add_child(ol)
+	# end chamber: flat floor at y=-6, crystal, bedrock wall beyond
+	_box(chamber, Vector3(4.6, 0.25, 4.2), Vector3(-13.2, -6.12, -7.9),
+		Color(0.36, 0.30, 0.32))
+	_box(chamber, Vector3(4.6, 4.0, 0.4), Vector3(-13.2, -4.0, -9.9),
+		dark_stone)
+	_box(chamber, Vector3(4.6, 4.0, 0.4), Vector3(-13.2, -4.0, -5.9),
+		stone)
+	_box(chamber, Vector3(4.6, 0.4, 4.2), Vector3(-13.2, -2.0, -7.9),
+		dark_stone)
+	bedrock_node = Node3D.new()
+	chamber.add_child(bedrock_node)
+	bedrock_node.position = Vector3(-15.5, -6.0, -7.9)
+	_box(bedrock_node, Vector3(0.5, 4.4, 4.2), Vector3(0, 2.1, 0),
+		Color(0.18, 0.16, 0.22))
+	for j in 5:  # bedrock teeth in the end wall
+		var tooth := _sphere(bedrock_node, 0.42,
+			Vector3(0.3, 0.6 + float(j % 3) * 1.1,
+			-1.3 + float(j) * 0.65), Color(0.22, 0.20, 0.28))
+		tooth.scale = Vector3(0.7, 1.6, 0.7)
+	for j in 4:  # glowing cracks hint dynamite is the way through
+		var bc := _box(bedrock_node, Vector3(0.06, 0.9, 0.07),
+			Vector3(0.28, 0.9 + float(j) * 0.75, -1.1 + float(j) * 0.7),
+			Color(1.0, 0.5, 0.12))
+		bc.rotation.x = 0.5 - float(j) * 0.3
+		var bmat := StandardMaterial3D.new()
+		bmat.albedo_color = Color(1.0, 0.5, 0.12)
+		bmat.emission_enabled = true
+		bmat.emission = Color(1.0, 0.4, 0.05)
+		bmat.emission_energy_multiplier = 2.0
+		bc.material_override = bmat
+	_build_outer_core(chamber, stone, dark_stone)
+	core_crystal_node = Node3D.new()
+	chamber.add_child(core_crystal_node)
+	core_crystal_node.position = Vector3(-14.1, -6.0, -7.9)
+	for j in 3:
+		var shard := _sphere(core_crystal_node, 0.34 - j * 0.06,
+			Vector3((j - 1) * 0.38, 0.75, 0), Color(0.45, 0.85, 1.0))
+		var smat := StandardMaterial3D.new()
+		smat.albedo_color = Color(0.45, 0.85, 1.0)
+		smat.emission_enabled = true
+		smat.emission = Color(0.3, 0.7, 1.0)
+		smat.emission_energy_multiplier = 1.8
+		shard.material_override = smat
+		shard.scale = Vector3(0.55, 2.6, 0.55)
+		shard.rotation.z = (j - 1) * 0.28
+	var cl := OmniLight3D.new()
+	cl.position = Vector3(0, 1.6, 0)
+	cl.light_color = Color(0.5, 0.8, 1.0)
+	cl.light_energy = 2.4
+	cl.omni_range = 10.0
+	cl.omni_attenuation = 1.0
+	core_crystal_node.add_child(cl)
+	var dlab := Label3D.new()
+	dlab.text = "中心核の結晶"
+	dlab.font_size = 128
+	dlab.pixel_size = 0.0025
+	dlab.modulate = Color(0.65, 0.9, 1.0)
+	dlab.position = Vector3(-15.1, -3.1, -7.9)
+	dlab.rotation.y = PI / 2.0
+	if jp_font:
+		dlab.font = jp_font
+	chamber.add_child(dlab)
+
+func _build_outer_core(chamber: Node3D, stone: Color,
+		dark_stone: Color) -> void:
+	# v0.130 behind the bedrock: slope 3 m deeper to the molten
+	# metal outer core. Pool burns, is not water, heat max.
+	var slope2 := atan2(3.0, 3.5)
+	for i in 3:
+		var cx := -16.2 - float(i) * 1.25
+		var seg := Node3D.new()
+		chamber.add_child(seg)
+		seg.position = Vector3(cx, core_floor_y(cx), -7.9)
+		seg.rotation.z = slope2
+		_box(seg, Vector3(1.5, 0.25, 3.6), Vector3(0, -0.12, 0),
+			Color(0.30, 0.24, 0.24))
+		_box(seg, Vector3(1.5, 3.8, 0.4), Vector3(0, 1.9, -1.8), stone)
+		_box(seg, Vector3(1.5, 3.8, 0.4), Vector3(0, 1.9, 1.8),
+			dark_stone)
+		_box(seg, Vector3(1.5, 0.4, 4.0), Vector3(0, 3.9, 0), dark_stone)
+	_box(chamber, Vector3(4.8, 0.25, 4.4), Vector3(-21.2, -9.12, -7.9),
+		Color(0.28, 0.22, 0.22))
+	_box(chamber, Vector3(4.8, 4.2, 0.4), Vector3(-21.2, -7.0, -10.0),
+		dark_stone)
+	_box(chamber, Vector3(4.8, 4.2, 0.4), Vector3(-21.2, -7.0, -5.8),
+		stone)
+	_box(chamber, Vector3(4.8, 0.4, 4.4), Vector3(-21.2, -4.9, -7.9),
+		dark_stone)
+	inner_wall_node = Node3D.new()
+	chamber.add_child(inner_wall_node)
+	inner_wall_node.position = Vector3(-23.6, -9.0, -7.9)
+	_box(inner_wall_node, Vector3(0.5, 4.6, 4.4), Vector3(0, 2.2, 0),
+		Color(0.55, 0.50, 0.44))
+	for j in 5:  # pale metal teeth: visibly harder than bedrock
+		var itooth := _sphere(inner_wall_node, 0.40,
+			Vector3(0.3, 0.6 + float(j % 3) * 1.2,
+			-1.3 + float(j) * 0.65), Color(0.72, 0.66, 0.55))
+		itooth.scale = Vector3(0.7, 1.6, 0.7)
+	for j in 4:  # white-hot cracks hint a breaker is needed
+		var ic := _box(inner_wall_node, Vector3(0.06, 0.9, 0.07),
+			Vector3(0.28, 0.9 + float(j) * 0.8, -1.1 + float(j) * 0.7),
+			Color(1.0, 0.85, 0.55))
+		ic.rotation.x = 0.5 - float(j) * 0.3
+		var imat := StandardMaterial3D.new()
+		imat.albedo_color = Color(1.0, 0.85, 0.55)
+		imat.emission_enabled = true
+		imat.emission = Color(1.0, 0.72, 0.30)
+		imat.emission_energy_multiplier = 2.2
+		ic.material_override = imat
+	_build_inner_core(chamber, stone, dark_stone)
+	# molten metal pool: bright silver-orange disc with crust plates
+	var pool := MeshInstance3D.new()
+	var pm := CylinderMesh.new()
+	pm.top_radius = 1.55
+	pm.bottom_radius = 1.55
+	pm.height = 0.16
+	pool.mesh = pm
+	var pmat := StandardMaterial3D.new()
+	pmat.albedo_color = Color(1.0, 0.62, 0.18)
+	pmat.emission_enabled = true
+	pmat.emission = Color(1.0, 0.48, 0.08)
+	pmat.emission_energy_multiplier = 1.7
+	pool.material_override = pmat
+	pool.position = Vector3(-21.5, -8.92, -7.9)
+	chamber.add_child(pool)
+	for j in 5:
+		var a := float(j) * 1.35
+		_box(chamber, Vector3(0.55, 0.07, 0.42),
+			Vector3(-21.5 + cos(a) * 0.95, -8.82, -7.9 + sin(a) * 0.95),
+			Color(0.32, 0.28, 0.30))
+	var ml := OmniLight3D.new()
+	ml.position = Vector3(-21.5, -7.2, -7.9)
+	ml.light_color = Color(1.0, 0.55, 0.18)
+	ml.light_energy = 3.2
+	ml.omni_range = 12.0
+	ml.omni_attenuation = 1.0
+	chamber.add_child(ml)
+	var olab := Label3D.new()
+	olab.text = "金属の外核"
+	olab.font_size = 128
+	olab.pixel_size = 0.0026
+	olab.modulate = Color(1.0, 0.75, 0.4)
+	olab.position = Vector3(-19.6, -5.55, -7.9)
+	olab.rotation.y = PI / 2.0
+	olab.double_sided = true
+	olab.no_depth_test = false
+	if jp_font:
+		olab.font = jp_font
+	_box(chamber, Vector3(0.12, 0.65, 2.0), Vector3(-19.75, -5.55, -7.9),
+		Color(0.16, 0.13, 0.12))
+	chamber.add_child(olab)
+	# core-metal lump on the near rim: walk up, ¥8,000 once
+	core_metal_node = Node3D.new()
+	chamber.add_child(core_metal_node)
+	core_metal_node.position = Vector3(-19.9, -9.0, -6.6)
+	for j in 3:
+		var lump := _sphere(core_metal_node, 0.30 - j * 0.05,
+			Vector3((j - 1) * 0.34, 0.28, 0), Color(0.95, 0.72, 0.30))
+		var lmat := StandardMaterial3D.new()
+		lmat.albedo_color = Color(0.95, 0.72, 0.30)
+		lmat.emission_enabled = true
+		lmat.emission = Color(0.9, 0.55, 0.12)
+		lmat.emission_energy_multiplier = 1.4
+		lump.material_override = lmat
+		lump.scale = Vector3(1.0, 0.75, 1.0)
+
+func _build_inner_core(chamber: Node3D, stone: Color,
+		dark_stone: Color) -> void:
+	# v0.131 behind the inner wall: slope 3 m deeper to the solid
+	# inner core. White-hot iron sphere, heat max, never water.
+	var slope3 := atan2(3.0, 3.5)
+	for i in 3:
+		var cx := -24.4 - float(i) * 1.25
+		var seg := Node3D.new()
+		chamber.add_child(seg)
+		seg.position = Vector3(cx, core_floor_y(cx), -7.9)
+		seg.rotation.z = slope3
+		_box(seg, Vector3(1.5, 0.25, 3.6), Vector3(0, -0.12, 0),
+			Color(0.32, 0.28, 0.26))
+		_box(seg, Vector3(1.5, 3.8, 0.4), Vector3(0, 1.9, -1.8), stone)
+		_box(seg, Vector3(1.5, 3.8, 0.4), Vector3(0, 1.9, 1.8),
+			dark_stone)
+		_box(seg, Vector3(1.5, 0.4, 4.0), Vector3(0, 3.9, 0), dark_stone)
+	_box(chamber, Vector3(4.8, 0.25, 4.4), Vector3(-29.4, -12.12, -7.9),
+		Color(0.30, 0.26, 0.24))
+	_box(chamber, Vector3(4.8, 4.2, 0.4), Vector3(-29.4, -10.0, -10.0),
+		dark_stone)
+	_box(chamber, Vector3(4.8, 4.2, 0.4), Vector3(-29.4, -10.0, -5.8),
+		stone)
+	_box(chamber, Vector3(4.8, 0.4, 4.4), Vector3(-29.4, -7.9, -7.9),
+		dark_stone)
+	_box(chamber, Vector3(0.5, 4.6, 4.4), Vector3(-31.8, -9.9, -7.9),
+		Color(0.20, 0.18, 0.22))
+	# the solid inner core itself: a white-hot iron sphere
+	var core_ball := _sphere(chamber, 1.35, Vector3(-30.2, -10.9, -7.9),
+		Color(1.0, 0.88, 0.62))
+	centre_core_node = core_ball
+	var cbmat := StandardMaterial3D.new()
+	cbmat.albedo_color = Color(1.0, 0.88, 0.62)
+	cbmat.emission_enabled = true
+	cbmat.emission = Color(1.0, 0.74, 0.34)
+	cbmat.emission_energy_multiplier = 2.0
+	core_ball.material_override = cbmat
+	for j in 5:  # cooled crust patches on the sphere
+		var a := float(j) * 1.26
+		_box(core_ball, Vector3(0.5, 0.08, 0.4),
+			Vector3(cos(a) * 1.05, 0.7 + sin(a) * 0.5,
+			sin(a) * 1.05), Color(0.40, 0.34, 0.30))
+	# v0.133 centre-core crystal hidden inside the sphere
+	centre_crystal_node = Node3D.new()
+	chamber.add_child(centre_crystal_node)
+	centre_crystal_node.position = Vector3(-30.2, -10.9, -7.9)
+	centre_crystal_node.visible = false
+	for j in 5:
+		var ca := float(j) * 1.257
+		var spike := _sphere(centre_crystal_node, 0.22,
+			Vector3(cos(ca) * 0.38, 0.35, sin(ca) * 0.38),
+			Color(0.65, 0.95, 1.0))
+		var cmat := StandardMaterial3D.new()
+		cmat.albedo_color = Color(0.65, 0.95, 1.0)
+		cmat.emission_enabled = true
+		cmat.emission = Color(0.35, 0.80, 1.0)
+		cmat.emission_energy_multiplier = 1.3
+		spike.material_override = cmat
+		spike.scale = Vector3(0.55, 1.7, 0.55)
+		spike.rotation.z = cos(ca) * 0.45
+		spike.rotation.x = -sin(ca) * 0.45
+	var il := OmniLight3D.new()
+	il.position = Vector3(-29.6, -9.6, -7.9)
+	il.light_color = Color(1.0, 0.78, 0.42)
+	il.light_energy = 3.4
+	il.omni_range = 12.0
+	il.omni_attenuation = 1.0
+	chamber.add_child(il)
+	var ilab := Label3D.new()
+	ilab.text = "超硬い内核"
+	ilab.font_size = 128
+	ilab.pixel_size = 0.0026
+	ilab.modulate = Color(1.0, 0.88, 0.6)
+	ilab.position = Vector3(-27.8, -8.55, -7.9)
+	ilab.rotation.y = PI / 2.0
+	ilab.double_sided = true
+	centre_label = ilab
+	if jp_font:
+		ilab.font = jp_font
+	_box(chamber, Vector3(0.12, 0.65, 2.0), Vector3(-27.95, -8.55, -7.9),
+		Color(0.16, 0.13, 0.12))
+	chamber.add_child(ilab)
+	# inner-core shard on the near rim: walk up, ¥15,000 once
+	inner_shard_node = Node3D.new()
+	chamber.add_child(inner_shard_node)
+	inner_shard_node.position = Vector3(-28.1, -12.0, -6.7)
+	for j in 3:
+		var shard2 := _sphere(inner_shard_node, 0.28 - j * 0.04,
+			Vector3((j - 1) * 0.32, 0.30, 0), Color(1.0, 0.90, 0.66))
+		var smat2 := StandardMaterial3D.new()
+		smat2.albedo_color = Color(1.0, 0.90, 0.66)
+		smat2.emission_enabled = true
+		smat2.emission = Color(1.0, 0.76, 0.36)
+		smat2.emission_energy_multiplier = 1.8
+		shard2.material_override = smat2
+		shard2.scale = Vector3(0.6, 1.8, 0.6)
+		shard2.rotation.z = (j - 1) * 0.3
 
 func _build_tunnel() -> void:
 	if tunnel_built or caves.size() < 2:
@@ -1504,6 +2652,18 @@ func _build_hud() -> void:
 	shop_btn.custom_minimum_size = Vector2(256, 62)
 	shop_btn.add_theme_font_size_override("font_size", 22)
 	shop_btn.visible = false
+	tribute_btn = _mk_btn(layer, "貢物を納める ¥1,000", Vector2.ZERO,
+		func() -> void:
+			pay_tribute()
+			_update_hud())
+	tribute_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	tribute_btn.offset_left = -266
+	tribute_btn.offset_right = -10
+	tribute_btn.offset_top = -276
+	tribute_btn.offset_bottom = -214
+	tribute_btn.custom_minimum_size = Vector2(256, 62)
+	tribute_btn.add_theme_font_size_override("font_size", 22)
+	tribute_btn.visible = false
 	var back := _mk_btn(layer, "島へ戻る", Vector2.ZERO, func() -> void:
 		get_tree().change_scene_to_file("res://main.tscn"))
 	back.set_anchors_preset(Control.PRESET_TOP_RIGHT)
@@ -1522,6 +2682,8 @@ func _update_hud() -> void:
 		return
 	var dir := up_at(player_pos)
 	var dep := depth_at(dir)
+	if player_pos.length() < radius - 3.0:
+		dep = maxf(dep, radius + terrain_h(dir) - player_pos.length())
 	var lay := layer_at(dep)
 	hud_label.text = "惑星試作 半径%dm（円周約%dm） 道具：%s\n掘った回数 %d　いまの層：%s（深さ%.1fm）\nお金 ¥%d　袋 %.1f/%.0fkg（¥%d）" % [
 		int(radius), int(TAU * radius), TOOLS[tool_level]["name"],
@@ -1549,7 +2711,7 @@ func _update_hud() -> void:
 			shop_btn.text = "建築を頼む 家 ¥8,000"
 		else:
 			shop_btn.visible = false
-	debug_label.text = "DEBUG v0.123 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s" % [
+	debug_label.text = "DEBUG v0.133 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s" % [
 		int(radius), player_pos.length(), dir.x, dir.y, dir.z, LAYERS[lay]["name"]]
 	var open_n := 0
 	for cave in caves:
@@ -1727,6 +2889,36 @@ func _physics_process(delta: float) -> void:
 			player_pos = tunnel_point(PLUG_T - 0.035) + up_at(player_pos) * 0.05
 		elif plug_hp <= 0 and tt2 > 0.93 and not caves[1]["open"]:
 			_open_cave(caves[1], true)
+	if descent_built and descent_plug_hp > 0 and player_pos.length() < radius - 2.0:
+		var dt2 := descent_t_for(player_pos)
+		if dt2 > DESCENT_PLUG_T - 0.01:
+			player_pos = descent_point(DESCENT_PLUG_T - 0.04) + up_at(player_pos) * 0.05
+	# v0.127: the sealed empire door blocks the hall until broken
+	if descent_built and empire_door_hp > 0 \
+			and player_pos.length() < radius - 2.0:
+		var el := empire_local(player_pos)
+		if el.z > 4.55 and el.z < 6.5 and absf(el.x) < 1.5 \
+				and el.y > -0.6 and el.y < 3.2:
+			var axes_e := chamber_axes()
+			player_pos = descent_point(1.0) + axes_e[0] * el.x \
+				+ axes_e[1] * el.y + axes_e[2] * 4.55
+	# v0.129 core gate blocks without the pass; corridor walls bound
+	if descent_built and player_pos.length() < radius - 2.0:
+		var cl2 := empire_local(player_pos)
+		if not core_gate_open and cl2.x < -2.0 and cl2.x > -4.0 \
+				and absf(cl2.z - 7.9) < 1.6 and cl2.y > -2.0:
+			var axes_c := chamber_axes()
+			player_pos = descent_point(1.0) + axes_c[0] * -2.0 \
+				+ axes_c[1] * cl2.y + axes_c[2] * cl2.z
+		elif in_core_road(player_pos):
+			var cz := clampf(cl2.z, 6.5, 9.3)
+			var cx2 := maxf(cl2.x,
+				-15.0 if bedrock_hp > 0 else \
+				(-22.7 if inner_wall_hp > 0 else -30.7))
+			if cz != cl2.z or cx2 != cl2.x:
+				var axes_c2 := chamber_axes()
+				player_pos = descent_point(1.0) + axes_c2[0] * cx2 \
+					+ axes_c2[1] * cl2.y + axes_c2[2] * cz
 	# fragments: gravity toward centre, land on the sphere, fade out
 	for i in range(fragments.size() - 1, -1, -1):
 		var f: Dictionary = fragments[i]
@@ -1736,7 +2928,7 @@ func _physics_process(delta: float) -> void:
 		var vel: Vector3 = f["vel"]
 		vel -= fdir * 18.0 * delta
 		node.position += vel * delta
-		var g := ground_radius(up_at(node.position)) + 0.06
+		var g := floor_radius_for(node.position) + 0.06
 		if node.position.length() < g:
 			node.position = up_at(node.position) * g
 			vel = vel.slide(up_at(node.position)) * 0.55
@@ -1782,12 +2974,90 @@ func _physics_process(delta: float) -> void:
 			onode2.visible = false
 			money += 800
 			_notice("黒曜石を拾った！ ¥800")
+	_update_empire(delta)
+	# v0.126: gold ore is dug with a hammer (dig_gold_ore), the
+	# fragments land on the chamber floor and enter the bag.
 	_update_mobs(delta)
 	_update_fish(delta)
 	_update_magma(delta)
 	_update_underwater(delta)
 	_update_camera()
 	_update_hud()
+
+func _update_empire(delta: float = 0.0) -> void:
+	if core_notice_t > 0.0:
+		core_notice_t -= maxf(delta, 0.01)
+	if core_gate_node and descent_built:
+		if not core_gate_open \
+				and player_pos.distance_to(core_gate_pos()) < 2.4:
+			try_open_core_gate()
+		if core_gate_open and core_gate_node.position.y > -3.2:
+			core_gate_node.position.y = maxf(-3.2,
+				core_gate_node.position.y - maxf(delta, 0.0) * 1.6)
+	if core_crystal_node and not core_crystal_taken \
+			and core_crystal_node.global_position.distance_to(player_pos) < 1.8:
+		core_crystal_taken = true
+		core_crystal_node.visible = false
+		money += 5000
+		_notice("中心核の結晶を手に入れた！ ¥5,000 奥は超硬い岩盤だ")
+	if core_metal_node and not core_metal_taken \
+			and core_metal_node.global_position.distance_to(player_pos) < 1.8:
+		core_metal_taken = true
+		core_metal_node.visible = false
+		money += 8000
+		_notice("外核の金属塊を手に入れた！ ¥8,000")
+	if inner_shard_node and not inner_shard_taken \
+			and inner_shard_node.global_position.distance_to(player_pos) < 1.8:
+		inner_shard_taken = true
+		inner_shard_node.visible = false
+		money += 15000
+		_notice("内核のかけらを手に入れた！ ¥15,000")
+	if centre_crystal_node and centre_crystal_node.visible \
+			and not centre_crystal_taken \
+			and centre_crystal_node.global_position.distance_to(player_pos) < 2.4:
+		centre_crystal_taken = true
+		centre_crystal_node.visible = false
+		money += 30000
+		_notice("中心核の結晶を手に入れた！ ¥30,000")
+	if empire_chest_node and not empire_chest_taken \
+			and empire_chest_node.global_position.distance_to(player_pos) < 1.6:
+		empire_chest_taken = true
+		money += 3000
+		_notice("地下帝国の宝箱を開けた！ ¥3,000")
+	# v0.128 audience: entering the hall, the guards challenge;
+	# tribute button only near the emperor; hostile guards poke.
+	var in_hall := in_empire_hall(player_pos) and empire_door_hp <= 0
+	if in_hall and not empire_audience and not empire_pass:
+		empire_audience = true
+		_notice("皇帝「地下帝国へようこそ。通行証は貢物¥1,000か、衛兵を倒して勝ち取れ」")
+	if tribute_btn:
+		tribute_btn.visible = in_hall and not empire_pass \
+			and not empire_hostile and empire_emperor_node != null \
+			and empire_emperor_node.global_position.distance_to(player_pos) < 5.0
+	for g in empire_guards:
+		var spear: Node3D = g["spear"]
+		var target := 0.85
+		if g["state"] == "salute":
+			target = 0.0
+		elif g["state"] == "hostile":
+			target = 1.25
+		spear.rotation.x = lerpf(spear.rotation.x, target,
+			clampf(delta * 4.0, 0.0, 1.0)) if delta > 0.0 else target
+	if empire_hostile and delta > 0.0:
+		guard_poke_t -= delta
+		if guard_poke_t <= 0.0:
+			for g in empire_guards:
+				if int(g["hp"]) > 0 and (g["node"] as Node3D).global_position.distance_to(player_pos) < 2.4:
+					guard_poke_t = 1.1
+					hp -= 6.0
+					_notice("衛兵の槍！ HP %d" % int(maxf(hp, 0.0)))
+					if hp <= 0.0:
+						hp = 100.0
+						money = int(money * 0.75)
+						empire_hostile = false
+						player_pos = spawn_dir() * (ground_radius(spawn_dir()) + 0.05)
+						_notice("衛兵に倒されて村へ運ばれた…")
+					break
 
 func _update_camera() -> void:
 	if cam_override:
@@ -1806,6 +3076,42 @@ func _update_camera() -> void:
 	hand.position = Vector3(0.21, -0.33 + swing * 0.08, -0.70 - swing * 0.12)
 
 func _dig_from_screen(screen_pos: Vector2) -> void:
+	if descent_built and not core_gate_open \
+			and player_pos.distance_to(core_gate_pos()) < 3.2:
+		try_open_core_gate()
+		return
+	if descent_built and inner_wall_hp <= 0 and centre_core_hp > 0 \
+			and in_core_road(player_pos) \
+			and player_pos.distance_to(centre_core_pos()) < 6.5:
+		dig_centre_core()
+		return
+	if descent_built and bedrock_hp <= 0 and inner_wall_hp > 0 \
+			and in_core_road(player_pos) \
+			and player_pos.distance_to(inner_wall_pos()) < 5.5:
+		dig_inner_wall()
+		return
+	if descent_built and bedrock_hp > 0 and in_core_road(player_pos) \
+			and player_pos.distance_to(bedrock_pos()) < 5.5:
+		dig_bedrock()
+		return
+	if in_empire_hall(player_pos) and not empire_pass:
+		for g in empire_guards:
+			if int(g["hp"]) > 0 and (g["node"] as Node3D).global_position.distance_to(player_pos) < 3.4:
+				hit_guard(g)
+				return
+	if descent_built and empire_door_hp > 0 \
+			and player_pos.distance_to(empire_gate_pos()) < 4.2:
+		dig_empire_door()
+		return
+	for go in gold_ore:
+		if not go.get("collected", false) and player_pos.distance_to(
+				(go["node"] as Node3D).global_position) < 6.5:
+			dig_gold_ore(go)
+			return
+	if descent_built and descent_plug_hp > 0 \
+			and player_pos.distance_to(descent_point(DESCENT_PLUG_T)) < 6.5:
+		dig_descent_plug()
+		return
 	if tunnel_built and plug_hp > 0 \
 			and player_pos.distance_to(tunnel_point(PLUG_T)) < 6.5:
 		dig_plug()
@@ -2097,6 +3403,286 @@ func _run_selftest() -> void:
 		_physics_process(1.0 / 60.0)
 	check.call("walking into obsidian collects it (+¥%d)" % (money - money_ob),
 		money == money_ob + 800 and ob0["collected"])
+	# v0.125 magma descent: basalt plug, deeper chamber, gold ore
+	check.call("descent built with gold ore (%d)" % gold_ore.size(),
+		descent_built and gold_ore.size() >= 3)
+	check.call("descent floor drops %.0fm" % (cave_floor_r(caves[1]) - descent_floor_r(1.0)),
+		cave_floor_r(caves[1]) - descent_floor_r(1.0) > 12.0)
+	var dmid := descent_point(0.5) + descent_dir(0.5) * 0.05
+	check.call("descent corridor floor is walkable",
+		absf(floor_radius_for(dmid) - descent_floor_r(0.5)) < 0.6)
+	tool_level = 2
+	check.call("iron shovel cannot break basalt plug", not dig_descent_plug() and descent_plug_hp == 4)
+	tool_level = 3
+	var ddigs := 0
+	while descent_plug_hp > 0 and ddigs < 8:
+		dig_descent_plug()
+		ddigs += 1
+	check.call("hammer digs through basalt plug (%d digs)" % ddigs, descent_plug_hp == 0)
+	# v0.126: river centre is now the obsidian bridge; test the
+	# open river beside it
+	var river_pos: Vector3 = descent_point(1.0) + chamber_axes()[0] * 3.0 \
+		+ descent_end_dir() * 0.05
+	check.call("magma river is not water", in_magma_river(river_pos) and not eye_under_at(river_pos))
+	hp = 100.0
+	player_pos = river_pos
+	_update_magma(1.0)
+	check.call("standing in magma river burns (HP %.0f)" % hp, hp < 90.0)
+	hp = 100.0
+	check.call("chamber is hot, spawn is not", heat_at(river_pos) > 0.9)
+	# v0.126 obsidian bridge: on the slabs = floor, no burn;
+	# beside the bridge in the river still burns
+	var axes_b := chamber_axes()
+	var bridge_pos: Vector3 = descent_point(1.0) + axes_b[1] * 0.32
+	check.call("obsidian bridge is raised floor over the river",
+		on_obsidian_bridge(bridge_pos)
+		and absf(floor_radius_for(bridge_pos) - (descent_floor_r(1.0) + 0.32)) < 0.05
+		and not in_magma_river(bridge_pos))
+	hp = 100.0
+	player_pos = bridge_pos
+	_update_magma(1.0)
+	check.call("standing on obsidian bridge does not burn (HP %.0f)" % hp,
+		hp >= 99.0)
+	var off_bridge: Vector3 = descent_point(1.0) + axes_b[0] * 3.0 + axes_b[1] * 0.05
+	check.call("river beside the bridge still burns",
+		in_magma_river(off_bridge) and not on_obsidian_bridge(off_bridge))
+	# v0.126 gold is dug into the bag, not walked into for cash
+	var money_gold := money
+	var go0: Dictionary = gold_ore[0]
+	hp = 100.0
+	oxygen = 100.0
+	player_pos = (go0["node"] as Node3D).global_position \
+		- axes_b[2] * 1.6 + axes_b[1] * 0.05
+	for i in 3:
+		_physics_process(1.0 / 60.0)
+	check.call("walking into gold ore no longer pays cash",
+		money == money_gold and not go0["collected"])
+	tool_level = 2
+	check.call("iron shovel cannot dig gold ore",
+		not dig_gold_ore(go0) and int(go0["hp"]) == 3)
+	tool_level = 3
+	bag_kg = 0.0
+	bag_value = 0
+	var frag0 := fragments.size()
+	var gdigs := 0
+	while not go0["collected"] and gdigs < 6:
+		dig_gold_ore(go0)
+		gdigs += 1
+	check.call("hammer digs gold ore in %d hits, fragments loose (%d)" % [
+		gdigs, fragments.size() - frag0],
+		go0["collected"] and gdigs == 3 and fragments.size() - frag0 >= 12)
+	for i in 150:
+		_physics_process(1.0 / 60.0)
+	check.call("gold fragments land in chamber and fill bag (%.1fkg ¥%d)" % [
+		bag_kg, bag_value], bag_kg > 8.0 and bag_value > 1200 and money == money_gold)
+	# v0.127 empire gate: door blocks, hammer breaks it, hall floor
+	# is real, chest pays, heat eases, no water in the hall
+	check.call("empire gate built (door hp %d, chest)" % empire_door_hp,
+		empire_door_node != null and empire_chest_node != null
+		and empire_door_hp == 5)
+	var axes_g := chamber_axes()
+	player_pos = descent_point(1.0) + axes_g[2] * 5.6 + axes_g[1] * 0.05
+	for i in 3:
+		_physics_process(1.0 / 60.0)
+	check.call("sealed empire door blocks walking (fwd %.2f)"
+		% empire_local(player_pos).z, empire_local(player_pos).z < 4.7)
+	tool_level = 2
+	check.call("iron shovel cannot break empire door",
+		not dig_empire_door() and empire_door_hp == 5)
+	tool_level = 3
+	var edigs := 0
+	while empire_door_hp > 0 and edigs < 8:
+		dig_empire_door()
+		edigs += 1
+	check.call("hammer breaks empire door (%d hits)" % edigs,
+		empire_door_hp == 0 and edigs == 5)
+	var hall_pos: Vector3 = descent_point(1.0) + axes_g[2] * 8.0 \
+		+ axes_g[1] * 0.05
+	check.call("empire hall floor is real and dry",
+		in_empire_hall(hall_pos)
+		and absf(floor_radius_for(hall_pos) - descent_floor_r(1.0)) < 0.05
+		and not eye_under_at(hall_pos) and heat_at(hall_pos) < 0.6)
+	var money_chest := money
+	player_pos = empire_chest_node.global_position \
+		- axes_g[2] * 1.0 + axes_g[1] * 0.05
+	for i in 3:
+		_update_empire()
+	check.call("empire chest pays ¥3,000 once",
+		empire_chest_taken and money == money_chest + 3000)
+	# v0.128 audience: tribute route, then reset and fight route
+	check.call("emperor and 2 living guards built",
+		empire_emperor_node != null and empire_guards.size() == 2)
+	player_pos = descent_point(1.0) + axes_g[2] * 7.0 + axes_g[1] * 0.05
+	_update_empire(0.01)
+	check.call("audience starts in hall, tribute button shows",
+		empire_audience and tribute_btn.visible)
+	var money_trib := money
+	money = 500
+	check.call("tribute refused when short",
+		not pay_tribute() and money == 500 and not empire_pass)
+	money = money_trib
+	check.call("tribute ¥1,000 buys the pass, guards salute",
+		pay_tribute() and empire_pass and money == money_trib - 1000
+		and empire_guards[0]["state"] == "salute")
+	_update_empire(0.01)
+	check.call("tribute button hides once pass held",
+		not tribute_btn.visible)
+	# reset for the fight route
+	empire_pass = false
+	empire_hostile = false
+	for g in empire_guards:
+		g["hp"] = 3
+		g["state"] = "challenge"
+		(g["node"] as Node3D).rotation.x = 0.0
+		(g["node"] as Node3D).position.y = 0.0
+	tool_level = 2
+	check.call("iron shovel cannot fight guards",
+		not hit_guard(empire_guards[0]) and int(empire_guards[0]["hp"]) == 3
+		and not empire_hostile)
+	tool_level = 3
+	hit_guard(empire_guards[0])
+	check.call("hitting a guard turns both hostile",
+		empire_hostile and empire_guards[1]["state"] == "hostile")
+	player_pos = (empire_guards[1]["node"] as Node3D).global_position \
+		- axes_g[2] * 1.2 + axes_g[1] * 0.05
+	var hp_poke := hp
+	guard_poke_t = 0.0
+	_update_empire(0.05)
+	check.call("hostile guard pokes back (hp %.0f->%.0f)" % [hp_poke, hp],
+		hp < hp_poke)
+	var money_fight := money
+	var guard_hits := 0
+	for g in empire_guards:
+		while int(g["hp"]) > 0 and guard_hits < 10:
+			hit_guard(g)
+			guard_hits += 1
+	check.call("defeating both guards: pass + ¥2,500 (%d hits)" % guard_hits,
+		empire_pass and not empire_hostile and guard_hits == 5
+		and money == money_fight + 2500
+		and empire_guards[0]["state"] == "down")
+	# v0.129 core road: gate shut without pass, opens with it,
+	# slope floor real and dry, heat rises, crystal pays once
+	check.call("core gate and crystal built",
+		core_gate_node != null and core_crystal_node != null)
+	empire_pass = false
+	core_gate_open = false
+	check.call("core gate refuses without pass",
+		not try_open_core_gate() and not core_gate_open)
+	player_pos = descent_point(1.0) + axes_g[0] * -2.6 \
+		+ axes_g[2] * 7.9 + axes_g[1] * 0.05
+	for i in 3:
+		_physics_process(1.0 / 60.0)
+	check.call("shut core gate blocks walking (x %.2f)"
+		% empire_local(player_pos).x, empire_local(player_pos).x >= -2.05)
+	empire_pass = true
+	check.call("pass opens core gate", try_open_core_gate() and core_gate_open)
+	var slope_pos: Vector3 = descent_point(1.0) + axes_g[0] * -6.65 \
+		+ axes_g[2] * 7.9 + axes_g[1] * -2.95
+	check.call("core road slope floor real, dry, hotter (heat %.2f)"
+		% heat_at(slope_pos),
+		in_core_road(slope_pos)
+		and absf(floor_radius_for(slope_pos)
+			- (descent_floor_r(1.0) - 3.0)) < 0.35
+		and not eye_under_at(slope_pos) and heat_at(slope_pos) > 0.6)
+	var money_core := money
+	player_pos = core_crystal_node.global_position \
+		+ axes_g[0] * 1.2 + axes_g[1] * 0.05
+	for i in 3:
+		_update_empire(0.01)
+	check.call("core crystal pays ¥5,000 once",
+		core_crystal_taken and money == money_core + 5000)
+	# v0.130 bedrock needs dynamite; outer core beyond is hot,
+	# dry, real floor, molten metal burns and is not water
+	check.call("bedrock and core metal built",
+		bedrock_node != null and core_metal_node != null
+		and bedrock_hp == 3)
+	tool_level = 3
+	check.call("hammer cannot crack bedrock",
+		not dig_bedrock() and bedrock_hp == 3)
+	tool_level = 4
+	var blast := 0
+	while bedrock_hp > 0 and blast < 6:
+		dig_bedrock()
+		blast += 1
+	check.call("dynamite blasts bedrock in 3 (%d)" % blast,
+		bedrock_hp == 0 and blast == 3)
+	var outer_pos: Vector3 = descent_point(1.0) + axes_g[0] * -19.6 \
+		+ axes_g[2] * 7.9 + axes_g[1] * -8.95
+	check.call("outer core floor real, dry, heat max (%.2f)"
+		% heat_at(outer_pos),
+		in_core_road(outer_pos)
+		and absf(floor_radius_for(outer_pos)
+			- (descent_floor_r(1.0) - 9.0)) < 0.35
+		and not eye_under_at(outer_pos) and heat_at(outer_pos) > 0.95)
+	var molten_pos: Vector3 = descent_point(1.0) + axes_g[0] * -21.5 \
+		+ axes_g[2] * 7.9 + axes_g[1] * -8.95
+	var hp_pool := hp
+	player_pos = molten_pos
+	_update_magma(0.5)
+	check.call("molten metal burns, not water (hp %.0f->%.0f)"
+		% [hp_pool, hp],
+		in_molten_core(molten_pos) and hp < hp_pool
+		and not eye_under_at(molten_pos))
+	var money_metal := money
+	player_pos = core_metal_node.global_position \
+		+ axes_g[0] * 1.0 + axes_g[1] * 0.05
+	for i in 3:
+		_update_empire(0.01)
+	check.call("core metal pays ¥8,000 once",
+		core_metal_taken and money == money_metal + 8000)
+	# v0.131 inner wall needs a hydraulic breaker; inner core
+	# beyond is hot, dry, real floor, shard pays ¥15,000 once
+	check.call("inner wall and shard built",
+		inner_wall_node != null and inner_shard_node != null
+		and inner_wall_hp == 4)
+	tool_level = 4
+	check.call("dynamite cannot crack inner wall",
+		not dig_inner_wall() and inner_wall_hp == 4)
+	tool_level = 5
+	var brk := 0
+	while inner_wall_hp > 0 and brk < 8:
+		dig_inner_wall()
+		brk += 1
+	check.call("hydraulic breaker breaks inner wall in 4 (%d)" % brk,
+		inner_wall_hp == 0 and brk == 4)
+	var inner_pos: Vector3 = descent_point(1.0) + axes_g[0] * -27.9 \
+		+ axes_g[2] * 7.9 + axes_g[1] * -11.95
+	check.call("inner core floor real, dry, heat max (%.2f)"
+		% heat_at(inner_pos),
+		in_core_road(inner_pos)
+		and absf(floor_radius_for(inner_pos)
+			- (descent_floor_r(1.0) - 12.0)) < 0.35
+		and not eye_under_at(inner_pos) and heat_at(inner_pos) > 0.95)
+	var money_shard := money
+	player_pos = inner_shard_node.global_position \
+		+ axes_g[0] * 1.0 + axes_g[1] * 0.05
+	for i in 3:
+		_update_empire(0.01)
+	check.call("inner-core shard pays ¥15,000 once",
+		inner_shard_taken and money == money_shard + 15000)
+	# v0.133 centre core body: drill or better, 5 taps, crystal
+	check.call("centre core built, crystal hidden",
+		centre_core_node != null and centre_crystal_node != null
+		and centre_core_hp == 5 and not centre_crystal_node.visible)
+	tool_level = 5
+	check.call("hydraulic breaker cannot dig centre core",
+		not dig_centre_core() and centre_core_hp == 5)
+	tool_level = 6
+	var cdig := 0
+	while centre_core_hp > 0 and cdig < 9:
+		dig_centre_core()
+		cdig += 1
+	check.call("drill digs centre core in 5 (%d), crystal revealed" % cdig,
+		centre_core_hp == 0 and cdig == 5
+		and centre_crystal_node.visible
+		and not centre_core_node.visible)
+	var money_centre := money
+	player_pos = centre_crystal_node.global_position \
+		+ axes_g[0] * 1.2 + axes_g[1] * 0.05
+	for i in 3:
+		_update_empire(0.01)
+	check.call("centre-core crystal pays ¥30,000 once",
+		centre_crystal_taken and money == money_centre + 30000)
 	oxygen = 100.0
 	player_pos = spawn_dir() * (ground_radius(spawn_dir()) + 0.05)
 	# radius comparison rebuilds keep the player on the surface
@@ -2223,6 +3809,224 @@ func _take_shot(place: String) -> void:
 				oxygen = 62.0
 			_update_underwater(0.01)
 			_update_fish(0.01)
+		"planetempire":
+			tool_level = 3
+			var cd7: Vector3 = caves[0]["dir"]
+			var guard7 := 0
+			while not caves[0]["open"] and guard7 < 30:
+				dig_at(cd7)
+				guard7 += 1
+			while plug_hp > 0:
+				tool_level = 2
+				dig_plug()
+			player_pos = tunnel_point(0.97) + tunnel_dir(0.97) * 0.05
+			for i in 3:
+				_physics_process(1.0 / 60.0)
+			tool_level = 3
+			while descent_plug_hp > 0:
+				dig_descent_plug()
+			var edir7 := descent_end_dir()
+			var efwd7 := edir7 - descent_start_dir()
+			efwd7 = (efwd7 - edir7 * efwd7.dot(edir7)).normalized()
+			player_pos = descent_point(1.0) + efwd7 * 0.1 + edir7 * 0.32
+			heading = efwd7
+			pitch = -0.04
+			_update_magma(0.05)
+			_update_underwater(0.01)
+		"planetaudience":
+			tool_level = 3
+			var cd8: Vector3 = caves[0]["dir"]
+			var guard8 := 0
+			while not caves[0]["open"] and guard8 < 30:
+				dig_at(cd8)
+				guard8 += 1
+			while plug_hp > 0:
+				tool_level = 2
+				dig_plug()
+			player_pos = tunnel_point(0.97) + tunnel_dir(0.97) * 0.05
+			for i in 3:
+				_physics_process(1.0 / 60.0)
+			tool_level = 3
+			while descent_plug_hp > 0:
+				dig_descent_plug()
+			while empire_door_hp > 0:
+				dig_empire_door()
+			money = 5000
+			var axes8 := chamber_axes()
+			player_pos = descent_point(1.0) + axes8[2] * 5.3 + axes8[1] * 0.05
+			heading = axes8[2]
+			pitch = -0.06
+			_update_empire(0.05)
+			_update_magma(0.05)
+			_update_underwater(0.01)
+		"planetdescent":
+			tool_level = 3
+			var cd5: Vector3 = caves[0]["dir"]
+			var guard5 := 0
+			while not caves[0]["open"] and guard5 < 30:
+				dig_at(cd5)
+				guard5 += 1
+			while plug_hp > 0:
+				tool_level = 2
+				dig_plug()
+			player_pos = tunnel_point(0.97) + tunnel_dir(0.97) * 0.05
+			for i in 3:
+				_physics_process(1.0 / 60.0)
+			tool_level = 3
+			while descent_plug_hp > 0:
+				dig_descent_plug()
+			var edir6 := descent_end_dir()
+			var efwd6 := edir6 - descent_start_dir()
+			efwd6 = (efwd6 - edir6 * efwd6.dot(edir6)).normalized()
+			player_pos = descent_point(1.0) - efwd6 * 4.6 + edir6 * 0.05
+			heading = efwd6
+			pitch = -0.22
+			_update_magma(0.05)
+			_update_underwater(0.01)
+		"planetcore":
+			tool_level = 3
+			var cd9: Vector3 = caves[0]["dir"]
+			var guard9 := 0
+			while not caves[0]["open"] and guard9 < 30:
+				dig_at(cd9)
+				guard9 += 1
+			while plug_hp > 0:
+				tool_level = 2
+				dig_plug()
+			player_pos = tunnel_point(0.97) + tunnel_dir(0.97) * 0.05
+			for i in 3:
+				_physics_process(1.0 / 60.0)
+			tool_level = 3
+			while descent_plug_hp > 0:
+				dig_descent_plug()
+			while empire_door_hp > 0:
+				dig_empire_door()
+			empire_pass = true
+			try_open_core_gate()
+			if core_gate_node:
+				core_gate_node.position.y = -3.2
+			var axes9 := chamber_axes()
+			player_pos = descent_point(1.0) + axes9[0] * 1.5 \
+				+ axes9[2] * 7.1 + axes9[1] * 0.05
+			heading = (-axes9[0] + axes9[2] * 0.22).normalized()
+			pitch = 0.10
+			_update_empire(0.05)
+			_update_magma(0.05)
+			_update_underwater(0.01)
+		"planetouter":
+			tool_level = 3
+			var cd10: Vector3 = caves[0]["dir"]
+			var guard10 := 0
+			while not caves[0]["open"] and guard10 < 30:
+				dig_at(cd10)
+				guard10 += 1
+			while plug_hp > 0:
+				tool_level = 2
+				dig_plug()
+			player_pos = tunnel_point(0.97) + tunnel_dir(0.97) * 0.05
+			for i in 3:
+				_physics_process(1.0 / 60.0)
+			tool_level = 3
+			while descent_plug_hp > 0:
+				dig_descent_plug()
+			while empire_door_hp > 0:
+				dig_empire_door()
+			empire_pass = true
+			try_open_core_gate()
+			if core_gate_node:
+				core_gate_node.position.y = -3.2
+			tool_level = 4
+			while bedrock_hp > 0:
+				dig_bedrock()
+			var axes10 := chamber_axes()
+			player_pos = descent_point(1.0) + axes10[0] * -15.9 \
+				+ axes10[2] * 7.9 + axes10[1] * -6.3
+			heading = (-axes10[0]).normalized()
+			pitch = -0.10
+			_update_empire(0.05)
+			_update_magma(0.05)
+			_update_underwater(0.01)
+		"planetinner":
+			tool_level = 3
+			var cd11: Vector3 = caves[0]["dir"]
+			var guard11 := 0
+			while not caves[0]["open"] and guard11 < 30:
+				dig_at(cd11)
+				guard11 += 1
+			while plug_hp > 0:
+				tool_level = 2
+				dig_plug()
+			player_pos = tunnel_point(0.97) + tunnel_dir(0.97) * 0.05
+			for i in 3:
+				_physics_process(1.0 / 60.0)
+			tool_level = 3
+			while descent_plug_hp > 0:
+				dig_descent_plug()
+			while empire_door_hp > 0:
+				dig_empire_door()
+			empire_pass = true
+			try_open_core_gate()
+			if core_gate_node:
+				core_gate_node.position.y = -3.2
+			tool_level = 4
+			while bedrock_hp > 0:
+				dig_bedrock()
+			tool_level = 5
+			while inner_wall_hp > 0:
+				dig_inner_wall()
+			for f11 in fragments:
+				(f11["node"] as Node3D).queue_free()
+			fragments.clear()
+			var axes11 := chamber_axes()
+			player_pos = descent_point(1.0) + axes11[0] * -23.0 \
+				+ axes11[2] * 7.9 + axes11[1] * -8.95
+			heading = (-axes11[0]).normalized()
+			pitch = -0.12
+			_update_empire(0.05)
+			_update_magma(0.05)
+			_update_underwater(0.01)
+		"planetcentre":
+			tool_level = 3
+			var cd12: Vector3 = caves[0]["dir"]
+			var guard12 := 0
+			while not caves[0]["open"] and guard12 < 30:
+				dig_at(cd12)
+				guard12 += 1
+			while plug_hp > 0:
+				tool_level = 2
+				dig_plug()
+			player_pos = tunnel_point(0.97) + tunnel_dir(0.97) * 0.05
+			for i in 3:
+				_physics_process(1.0 / 60.0)
+			tool_level = 3
+			while descent_plug_hp > 0:
+				dig_descent_plug()
+			while empire_door_hp > 0:
+				dig_empire_door()
+			empire_pass = true
+			try_open_core_gate()
+			if core_gate_node:
+				core_gate_node.position.y = -3.2
+			tool_level = 4
+			while bedrock_hp > 0:
+				dig_bedrock()
+			tool_level = 5
+			while inner_wall_hp > 0:
+				dig_inner_wall()
+			tool_level = 6
+			while centre_core_hp > 0:
+				dig_centre_core()
+			for f12 in fragments:
+				(f12["node"] as Node3D).queue_free()
+			fragments.clear()
+			var axes12 := chamber_axes()
+			player_pos = descent_point(1.0) + axes12[0] * -24.0 \
+				+ axes12[2] * 7.9 + axes12[1] * -10.55
+			heading = (-axes12[0]).normalized()
+			pitch = -0.10
+			_update_empire(0.05)
+			_update_magma(0.05)
+			_update_underwater(0.01)
 		"planetdeep":
 			tool_level = 7
 			for i in 3:

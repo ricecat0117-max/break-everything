@@ -3813,6 +3813,18 @@ func _build_town() -> void:
 	# wooden fence at x=36 (z -2..30) with a gate in the middle.
 	_add_plot(Vector2(36, 14), "eastfence", "東の木の柵と門", 7000,
 		"東から来るゴブリンを塞ぐ（門は真ん中）")
+	# v0.124: east stone wall - upgrade line just outside the wooden
+	# east fence (x=37.4, z -2..30, gate gap kept). Real stone blocks
+	# (hardness 3): goblins must club through stone, which holds far
+	# longer than wood. Works with or without the wooden fence.
+	_add_plot(Vector2(37.4, 14), "eastwall", "東の石壁", 30000,
+		"東を石の壁で守る（ゴブリン対策・硬い）")
+	# v0.133: north fence - raids now also come from the north
+	# (2 slimes), so the town gets a north line too: a long wooden
+	# fence at z=-24 (x -16..16) with a gate in the middle, north
+	# of the castle plot. Same real blocks / gate door as south.
+	_add_plot(Vector2(0, -24), "northfence", "北の木の柵と門", 7000,
+		"北から来る魔物を塞ぐ（門は真ん中）")
 
 func _plot_specs(kind: String, c: Vector2) -> Array:
 	# [pos, size, color, hardness, wood] in build order; revealed
@@ -3900,6 +3912,29 @@ func _plot_specs(kind: String, c: Vector2) -> Array:
 		specs.append([Vector3(c.x, gy + 7.65, c.y),  # signal lantern
 			Vector3(0.55, 0.6, 0.55), Color(0.98, 0.75, 0.3), 1, true])
 		return specs
+	if kind == "eastwall":
+		var ew_stone := Color(0.52, 0.5, 0.47)
+		for row in 3:
+			for i in 33:
+				var z := c.y - 16.0 + float(i)
+				if absf(z - c.y) < 1.7:
+					continue  # east gate gap, same as the fence
+				specs.append([Vector3(c.x, height_at(c.x, z) + 0.38 + row * 0.72, z),
+					Vector3(0.8, 0.7, 0.95),
+					ew_stone.darkened(0.05 * row), 3, false])
+		for i in 17:  # crenellations along the top
+			var cz := c.y - 16.0 + float(i) * 2.0
+			if absf(cz - c.y) < 1.7:
+				continue
+			specs.append([Vector3(c.x, height_at(c.x, cz) + 2.82, cz),
+				Vector3(0.8, 0.55, 0.9), ew_stone.darkened(0.1), 3, false])
+		for ez in [-16.0, 16.0]:  # end turrets
+			for row in 5:
+				specs.append([Vector3(c.x, height_at(c.x, c.y + ez) + 0.4 + row * 0.72, c.y + ez),
+					Vector3(1.4, 0.7, 1.4), ew_stone.darkened(0.03 * row), 3, false])
+			specs.append([Vector3(c.x, height_at(c.x, c.y + ez) + 4.25, c.y + ez),
+				Vector3(1.8, 0.45, 1.8), Color(0.4, 0.32, 0.4), 2, true])
+		return specs
 	if kind == "eastfence":
 		var ewood := Color(0.55, 0.4, 0.24)
 		for i in 33:
@@ -3921,17 +3956,19 @@ func _plot_specs(kind: String, c: Vector2) -> Array:
 		specs.append([Vector3(c.x, gy + 2.55, c.y),
 			Vector3(0.3, 0.24, 3.6), ewood.darkened(0.25), 2, true])
 		return specs
-	if kind == "fence":
+	if kind in ["fence", "northfence"]:
 		var wood := Color(0.55, 0.4, 0.24)
-		for i in 17:
-			var x := c.x - 8.0 + float(i)
+		var half := 16.0 if kind == "northfence" else 8.0
+		for i in int(half * 2.0) + 1:
+			var x := c.x - half + float(i)
 			if absf(x - c.x) < 1.6:
 				continue  # gate gap
-			specs.append([Vector3(x, gy + 0.75, c.y),
+			specs.append([Vector3(x, height_at(x, c.y) + 0.75, c.y),
 				Vector3(0.22, 1.5, 0.22), wood, 1, true])
-			if i < 16 and absf(x + 0.5 - c.x) >= 1.6:
+			if i < int(half * 2.0) and absf(x + 0.5 - c.x) >= 1.6:
 				for ry in [0.55, 1.15]:
-					specs.append([Vector3(x + 0.5, gy + ry, c.y),
+					specs.append([Vector3(x + 0.5,
+						height_at(x + 0.5, c.y) + ry, c.y),
 						Vector3(1.0, 0.16, 0.1), wood.darkened(0.12), 1, true])
 		for gx in [-1.6, 1.6]:
 			specs.append([Vector3(c.x + gx, gy + 1.25, c.y),
@@ -4049,8 +4086,8 @@ func _add_plot(c: Vector2, kind: String, plot_name: String,
 	# marked ground: pale gravel pad + corner stakes + rope line
 	var pad := BoxMesh.new()
 	pad.size = Vector3.ONE
-	var w := 33.0 if kind == "moat" else (2.4 if kind == "eastfence" else (17.0 if kind in ["fence", "stonewall"] else (13.0 if kind == "castle" else 7.0)))
-	var d := 3.2 if kind == "moat" else (34.0 if kind == "eastfence" else (2.4 if kind in ["fence", "stonewall"] else (10.0 if kind == "castle" else 6.0)))
+	var w := 33.0 if kind in ["moat", "northfence"] else (2.4 if kind in ["eastfence", "eastwall"] else (17.0 if kind in ["fence", "stonewall"] else (13.0 if kind == "castle" else 7.0)))
+	var d := 3.2 if kind == "moat" else (34.0 if kind in ["eastfence", "eastwall"] else (2.4 if kind in ["fence", "stonewall"] else (10.0 if kind == "castle" else 6.0)))
 	if kind != "moat":
 		# no gravel pad over the moat: it would sheet over the trench
 		var pm := _part(self, pad, Vector3(c.x, gy + 0.04, c.y),
@@ -4073,17 +4110,18 @@ func _add_plot(c: Vector2, kind: String, plot_name: String,
 	# east fence sign stands west of its gate, facing the village,
 	# so the build button (7 m from the plot centre) is in reach
 	var sign_xz := Vector2(c.x - 2.6, c.y + 3.4) if kind == "eastfence" \
-		else Vector2(c.x, c.y + d / 2 + 1.6)
+		else (Vector2(c.x - 2.6, c.y - 3.4) if kind == "eastwall" \
+		else Vector2(c.x, c.y + d / 2 + 1.6))
 	var sgy := height_at(sign_xz.x, sign_xz.y)
 	_static_box(Vector3(sign_xz.x, sgy + 0.8, sign_xz.y),
 		Vector3(0.16, 1.6, 0.16), Color(0.4, 0.3, 0.2))
 	_static_box(Vector3(sign_xz.x, sgy + 1.9, sign_xz.y),
-		Vector3(0.14, 1.35, 4.2) if kind == "eastfence" \
+		Vector3(0.14, 1.35, 4.2) if kind in ["eastfence", "eastwall"] \
 		else Vector3(4.2, 1.35, 0.14), Color(0.3, 0.42, 0.3))
 	var labels := _sign("", Vector3(sign_xz.x, sgy + 1.9,
-		sign_xz.y if kind == "eastfence" else sign_xz.y + 0.09),
-		PI / 2.0 if kind == "eastfence" else 0.0, 0.46)
-	if kind == "eastfence":
+		sign_xz.y if kind in ["eastfence", "eastwall"] else sign_xz.y + 0.09),
+		PI / 2.0 if kind in ["eastfence", "eastwall"] else 0.0, 0.46)
+	if kind in ["eastfence", "eastwall"]:
 		for label in labels:  # push both faces clear of the board
 			(label as Label3D).position.x += \
 				signf((label as Label3D).position.x - sign_xz.x) * 0.06
@@ -4102,7 +4140,7 @@ func _add_plot(c: Vector2, kind: String, plot_name: String,
 			_part(scaffold, pole, Vector3(sx, 1.8, sz), Color(0.6, 0.47, 0.3))
 	var plank := BoxMesh.new()
 	plank.size = Vector3.ONE
-	if kind == "eastfence":  # scaffold rails run along the long sides
+	if kind in ["eastfence", "eastwall"]:  # scaffold rails run along the long sides
 		for sx in [-sw, sw]:
 			_part(scaffold, plank, Vector3(sx, 2.2, 0),
 				Color(0.66, 0.52, 0.34), Vector3(0.5, 0.1, d + 0.8))
@@ -4228,6 +4266,8 @@ func _update_town(delta: float) -> void:
 			elif String(plot["kind"]) == "moat":
 				_fill_moat()
 				_show_notice("堀が完成！水を張った。魔物は渡る間に遅れて溶ける（汲み干すと無防備）")
+			elif String(plot["kind"]) == "eastwall":
+				_show_notice("東の石壁が完成！ゴブリンは石を叩き破るのに時間がかかる")
 			elif String(plot["kind"]) == "eastfence":
 				_make_gate_door("eastfence")
 				_show_notice("東の木の柵が完成！門扉は夜閉まる。ゴブリンは叩いて破るしかない")
@@ -4236,6 +4276,9 @@ func _update_town(delta: float) -> void:
 			elif String(plot["kind"]) == "fence":
 				_make_gate_door("fence")
 				_show_notice("木の柵と門が完成！門扉は昼開いて夜閉まる")
+			elif String(plot["kind"]) == "northfence":
+				_make_gate_door("northfence")
+				_show_notice("北の木の柵が完成！門扉は夜閉まる。北の魔物は叩いて破るしかない")
 			else:
 				_show_notice("%sが完成！南の入口に門ができた" % plot["name"])
 		else:
@@ -4338,8 +4381,12 @@ func _make_gate_door(kind: String) -> void:
 	# (it opens as the player approaches - see _update_gates).
 	if not _gate_door(kind).is_empty():
 		return
-	var south := kind == "fence"
-	var center := Vector2(0.0, 36.0) if south else Vector2(36.0, 14.0)
+	var south := kind in ["fence", "northfence"]  # runs along x
+	var center := Vector2(0.0, 36.0) if kind == "fence" else \
+		(Vector2(0.0, -24.0) if kind == "northfence" \
+		else Vector2(36.0, 14.0))
+	# village face: south gate faces -z, north gate +z, east -x
+	var face_sign := -1.0 if kind == "fence" else 1.0
 	var gy := height_at(center.x, center.y)
 	var wood := Color(0.48, 0.33, 0.18)
 	var pivots: Array = []
@@ -4361,13 +4408,13 @@ func _make_gate_door(kind: String) -> void:
 		for ry in [0.45, 1.65]:  # crossbars on the village face
 			var bar := BoxMesh.new()
 			bar.size = Vector3.ONE
-			var face := Vector3(0, 0, -0.1) if south else Vector3(-0.1, 0, 0)
+			var face := Vector3(0, 0, 0.1 * face_sign) if south else Vector3(-0.1, 0, 0)
 			_part(pivot, bar, dir * 0.8 + face + Vector3(0, ry, 0),
 				wood.darkened(0.22),
 				Vector3(1.55, 0.24, 0.08) if south else Vector3(0.08, 0.24, 1.55))
 		var handle := BoxMesh.new()  # iron ring handle near the centre
 		handle.size = Vector3.ONE
-		var hface := Vector3(0, 0, -0.16) if south else Vector3(-0.16, 0, 0)
+		var hface := Vector3(0, 0, 0.16 * face_sign) if south else Vector3(-0.16, 0, 0)
 		_part(pivot, handle, dir * 1.42 + hface + Vector3(0, 1.05, 0),
 			Color(0.18, 0.18, 0.2), Vector3(0.16, 0.3, 0.06) \
 			if south else Vector3(0.06, 0.3, 0.16))
@@ -4382,7 +4429,7 @@ func _make_gate_door(kind: String) -> void:
 		pivot.add_child(body)
 		pivots.append(pivot)
 		# swing inward (toward the village) when opening
-		signs.append(-side if south else side)
+		signs.append((-side if kind == "fence" else side) if south else side)
 	gate_doors.append({"kind": kind, "center": center,
 		"pivots": pivots, "signs": signs, "open_frac": 1.0,
 		"hp": 12, "broken": false, "repair_t": 0.0})
@@ -4443,12 +4490,25 @@ func _east_defence_at(z: float) -> String:
 	if absf(z - 14.0) < 1.7 and _plot_built("eastfence") \
 			and _gate_closed("eastfence"):
 		return "gate"
-	if z >= -2.0 and z <= 30.0 and absf(z - 14.0) >= 1.7 \
-			and _plot_built("eastfence"):
-		return "eastfence"
+	if z >= -2.0 and z <= 30.0 and absf(z - 14.0) >= 1.7:
+		if _plot_built("eastwall"):
+			return "eastwall"
+		if _plot_built("eastfence"):
+			return "eastfence"
 	return ""
 
-func _spawn_monster(xz: Vector2, kind := "slime") -> void:
+func _north_defence_at(x: float) -> String:
+	# what stands on the north line (z=-24, x -16..16) at this x.
+	if absf(x) < 1.7 and _plot_built("northfence") \
+			and _gate_closed("northfence"):
+		return "gate"
+	if x >= -16.0 and x <= 16.0 and absf(x) >= 1.7 \
+			and _plot_built("northfence"):
+		return "northfence"
+	return ""
+
+func _spawn_monster(xz: Vector2, kind := "slime",
+		from := "south") -> void:
 	var node := Node3D.new()
 	if kind == "goblin":
 		# v0.116: goblins run in from the east, past the moat's open
@@ -4517,6 +4577,7 @@ func _spawn_monster(xz: Vector2, kind := "slime") -> void:
 		node.position = Vector3(xz.x, height_at(xz.x, xz.y), xz.y)
 		add_child(node)
 		monsters.append({"node": node, "hp": 9, "kind": "goblin",
+			"from": from,
 			"phase": rng.randf_range(0, TAU), "attack_t": 0.0,
 			"vel": Vector3.ZERO, "bite_t": 0.0, "wet_t": 0.0})
 		return
@@ -4561,10 +4622,11 @@ func _spawn_monster(xz: Vector2, kind := "slime") -> void:
 	node.position = Vector3(xz.x, height_at(xz.x, xz.y), xz.y)
 	add_child(node)
 	monsters.append({"node": node, "hp": 6, "kind": "slime",
+		"from": from,
 		"phase": rng.randf_range(0, TAU),
 		"attack_t": 0.0, "vel": Vector3.ZERO, "bite_t": 0.0, "wet_t": 0.0})
 
-func _start_raid(count := 3, goblins := 2) -> void:
+func _start_raid(count := 3, goblins := 2, north := 2) -> void:
 	raid_active = true
 	raid_night_done = true
 	raid_warned_early = _plot_built("watchtower")
@@ -4572,14 +4634,17 @@ func _start_raid(count := 3, goblins := 2) -> void:
 		_spawn_monster(Vector2(-14.0 + float(i) * 9.5, 47.0 + float(i % 2) * 2.0))
 	for i in goblins:  # east flank, past the moat's open end (v0.116)
 		_spawn_monster(Vector2(52.0 + float(i) * 3.0, 8.0 + float(i) * 11.0),
-			"goblin")
+			"goblin", "east")
+	for i in north:  # v0.133: north flank, past the castle plot
+		_spawn_monster(Vector2(-8.0 + float(i) * 16.0,
+			-36.0 - float(i % 2) * 2.0), "slime", "north")
 	if raid_warned_early:
-		_show_notice("見張り塔が発見！南からスライム%d体、東からゴブリン%d体が来る" % [count, goblins])
+		_show_notice("見張り塔が発見！南からスライム%d体、東からゴブリン%d体、北からスライム%d体が来る" % [count, goblins, north])
 		for v in villagers:
 			v["flee"] = 3.0
-			v["flee_dir"] = PI  # run north, away from the south line
+			v["flee_dir"] = PI * 0.5  # scatter east, away from both lines
 	else:
-		_show_notice("南と東で物音がする…何か近づいてくる")
+		_show_notice("南と東と北で物音がする…何か近づいてくる")
 
 func _monster_bite(m: Dictionary) -> void:
 	# v0.118: at a shut gate the monster bites the door itself.
@@ -4592,6 +4657,9 @@ func _monster_bite(m: Dictionary) -> void:
 	elif bnode.position.x > 35.0 and absf(bnode.position.z - 14.0) < 1.9 \
 			and _gate_closed("eastfence"):
 		gate_kind = "eastfence"
+	elif bnode.position.z < -23.0 and absf(bnode.position.x) < 1.9 \
+			and _gate_closed("northfence"):
+		gate_kind = "northfence"
 	if gate_kind != "":
 		var g := _gate_door(gate_kind)
 		g["hp"] = int(g["hp"]) - 1
@@ -4620,9 +4688,13 @@ func _monster_bite(m: Dictionary) -> void:
 	var node: Node3D = m["node"]
 	var east_line := node.position.x > 34.0 \
 		and _east_defence_at(node.position.z) != ""
-	var center := Vector3(36.0, node.position.y + 0.8,
-		node.position.z) if east_line else \
-		Vector3(node.position.x, node.position.y + 0.8, 36.0)
+	var north_line := node.position.z < -22.0 \
+		and _north_defence_at(node.position.x) != ""
+	var center := Vector3(37.4 if _plot_built("eastwall") else 36.0,
+		node.position.y + 0.8, node.position.z) if east_line else \
+		(Vector3(node.position.x, node.position.y + 0.8, -24.0) \
+		if north_line else \
+		Vector3(node.position.x, node.position.y + 0.8, 36.0))
 	var space := get_world_3d().direct_space_state
 	var query := PhysicsShapeQueryParameters3D.new()
 	var sphere := SphereShape3D.new()
@@ -4636,9 +4708,11 @@ func _monster_bite(m: Dictionary) -> void:
 		var body: Object = r["collider"]
 		if body is RigidBody3D and not body.is_queued_for_deletion() \
 				and body.has_meta("destructible") \
-				and (absf(body.global_position.x - 36.0) < 1.2 \
+				and (absf(body.global_position.x - 36.7) < 1.6 \
 				if east_line else \
-				absf(body.global_position.z - 36.0) < 1.2):
+				(absf(body.global_position.z + 24.0) < 1.2 \
+				if north_line else \
+				absf(body.global_position.z - 36.0) < 1.2)):
 			var d: float = body.global_position.distance_to(center)
 			if d < best_d:
 				best_d = d
@@ -4725,24 +4799,29 @@ func _update_monsters(delta: float) -> void:
 				vel = Vector3.ZERO
 			m["vel"] = vel
 			continue
-		if dawn:  # morning: slimes flee south, goblins east
+		if dawn:  # morning: flee the way they came (S/E/N)
 			if is_gob:
 				node.position.x += delta * 3.6
 				node.rotation.y = -PI / 2.0
+			elif String(m.get("from", "south")) == "north":
+				node.position.z -= delta * 3.2
+				node.rotation.y = 0.0
 			else:
 				node.position.z += delta * 3.2
 				node.rotation.y = PI
 			node.position.y = height_at(node.position.x, node.position.z) + hop * 0.35
-			if node.position.z > 56.0 or node.position.x > 62.0:
+			if node.position.z > 56.0 or node.position.x > 62.0 \
+					or node.position.z < -48.0:
 				node.queue_free()
 				monsters.remove_at(i)
 				if monsters.is_empty():
 					raid_active = false
-					_show_notice("朝だ。魔物は南へ逃げていった")
+					_show_notice("朝だ。魔物は来た方へ逃げていった")
 			continue
 		# target: nearest villager once inside, else the plaza
 		var target := Vector2(0.0, 14.0)
-		if node.position.z < 35.0:
+		if node.position.z < 35.0 and node.position.z > -23.0 \
+				and node.position.x < 35.0:
 			var best_d := 30.0
 			for v in villagers:
 				var vn: Node3D = v["node"]
@@ -4803,6 +4882,14 @@ func _update_monsters(delta: float) -> void:
 					and _defence_at(next.x) != "":
 				# held by the fence / stone wall: bite through it
 				node.position.z = maxf(node.position.z, 37.0)
+				if float(m["bite_t"]) <= 0.0:
+					m["bite_t"] = 1.4
+					_monster_bite(m)
+			elif node.position.z < -24.6 and next.y > -25.0 \
+					and _north_defence_at(next.x) != "":
+				# held by the north fence (v0.133): bite through it
+				node.position.z = minf(node.position.z, -25.0)
+				node.position.x = next.x
 				if float(m["bite_t"]) <= 0.0:
 					m["bite_t"] = 1.4
 					_monster_bite(m)
@@ -10578,7 +10665,7 @@ func _update_villagers(delta: float) -> void:
 				var bplot: Dictionary = town_plots[int(v["build"])]
 				var bp: Vector2 = bplot["pos"]
 				var stand2 := bp + (Vector2(-3.2, 0) \
-					if String(bplot["kind"]) == "eastfence" else Vector2(0, 4.2))
+					if String(bplot["kind"]) in ["eastfence", "eastwall"] else Vector2(0, 4.2))
 				var to2 := stand2 - Vector2(node.position.x, node.position.z)
 				scaffold.visible = false
 				(v["plank"] as MeshInstance3D).visible = true
@@ -10754,7 +10841,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.123 起動中…"
+	debug_label.text = "DEBUG v0.133 起動中…"
 	layer.add_child(debug_label)
 	# crosshair is only an aid (v0.103): tap/click anywhere digs there
 	var cross := Label.new()
@@ -12154,7 +12241,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.123 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.133 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -14597,7 +14684,7 @@ func _run_selftest() -> void:
 		and RUBBLE_SHOP_POS.distance_to(Vector2(0, 27)) > 10.0
 		and MARKET_SPOTS[0].distance_to(Vector2(0, 20)) > 10.0)
 	check.call("building plots marked (%d)" % town_plots.size(),
-		town_plots.size() == 10)
+		town_plots.size() == 12)
 	money = 20000
 	player.position = Vector3(-9, height_at(-9, 2.5) + 0.2, 2.5)
 	_update_context_buttons()
@@ -14680,9 +14767,14 @@ func _run_selftest() -> void:
 		if String(m.get("kind", "")) == "goblin" \
 				and (m["node"] as Node3D).position.x > 40.0:
 			gob_count += 1
-	check.call("raid: 3 slimes south + 2 goblins east, tower warns (%s, %d)"
+	var north_count := 0
+	for m in monsters:
+		if String(m.get("from", "")) == "north":
+			north_count += 1
+	check.call("raid: 3S + 2E goblins + 2N, tower warns (%s, %d)"
 		% [str(raid_warned_early), monsters.size()],
-		monsters.size() == 5 and gob_count == 2 and raid_warned_early)
+		monsters.size() == 7 and gob_count == 2 \
+		and north_count == 2 and raid_warned_early)
 	var m0: Dictionary = monsters[0]
 	var m0node: Node3D = m0["node"]
 	m0node.position = Vector3(-4.0, height_at(-4.0, 38.0), 38.0)
@@ -14738,7 +14830,7 @@ func _run_selftest() -> void:
 		and not _in_moat_water(Vector2(0.0, 39.4))
 		and _in_moat_water(Vector2(-8.0, 39.4)))
 	day_hour = 21.5
-	_start_raid(1, 0)
+	_start_raid(1, 0, 0)
 	var mm: Dictionary = monsters[0]
 	var mmnode: Node3D = mm["node"]
 	mmnode.position = Vector3(-8.0, height_at(-8.0, 39.4), 39.4)
@@ -14895,6 +14987,97 @@ func _run_selftest() -> void:
 	check.call("villagers rebuild the broken door",
 		not bool(_gate_door("fence")["broken"])
 		and int(_gate_door("fence")["hp"]) == 12)
+	for m in monsters:
+		(m["node"] as Node3D).queue_free()
+	monsters.clear()
+	raid_active = false
+	# v0.124: east stone wall - plot builds, defence reads stone,
+	# goblin held outside and stone takes far more bites than wood
+	money = 40000
+	_start_build(10)
+	for i in 1200:
+		_update_villagers(0.25)
+		_update_town(0.25)
+		if int(town_plots[10]["state"]) == 2:
+			break
+	check.call("east stone wall built (%d blocks)" % int(town_plots[10]["shown"]),
+		_plot_built("eastwall") and _east_defence_at(8.0) == "eastwall"
+		and _east_defence_at(34.0) == "")
+	day_hour = 21.5
+	raid_night_done = true
+	raid_active = false
+	_spawn_monster(Vector2(39.5, 8.0), "goblin")
+	var wg: Dictionary = monsters[0]
+	var wgnode: Node3D = wg["node"]
+	for i in 40:
+		_update_monsters(0.1)
+	check.call("east stone wall holds goblin (x=%.1f)" % wgnode.position.x,
+		wgnode.position.x >= 36.6)
+	var wbroken_before := defence_broken
+	for i in 5:
+		_monster_bite(wg)
+	check.call("5 bites do not break east stone (%d)" % defence_broken,
+		defence_broken == wbroken_before)
+	for i in 12:
+		_monster_bite(wg)
+		if defence_broken > wbroken_before:
+			break
+	check.call("continued bites eventually break stone (%d)" % defence_broken,
+		defence_broken > wbroken_before)
+	for m in monsters:
+		(m["node"] as Node3D).queue_free()
+	monsters.clear()
+	raid_active = false
+	# v0.133: north fence - plot builds, gate door, holds north
+	# slimes at z=-24, gate gap passes by day, bites break wood
+	money = 20000
+	_start_build(11)
+	for i in 1200:
+		_update_villagers(0.25)
+		_update_town(0.25)
+		if int(town_plots[11]["state"]) == 2:
+			break
+	check.call("north fence built (%d blocks, gate door)" \
+		% int(town_plots[11]["shown"]),
+		_plot_built("northfence") \
+		and _north_defence_at(-8.0) == "northfence" \
+		and _north_defence_at(20.0) == "" \
+		and not _gate_door("northfence").is_empty())
+	day_hour = 21.5
+	player.position = Vector3(0.0, height_at(0.0, 10.0) + 0.2, 10.0)
+	for i in 30:
+		_update_gates(0.1)
+	check.call("north gate shut at night, gap blocked",
+		_gate_closed("northfence") and _north_defence_at(0.0) == "gate")
+	raid_night_done = true
+	raid_active = false
+	_spawn_monster(Vector2(-8.0, -27.0), "slime", "north")
+	var nm: Dictionary = monsters[0]
+	var nmnode: Node3D = nm["node"]
+	for i in 40:
+		_update_monsters(0.1)
+	check.call("north fence holds slime at the line (z=%.1f)" \
+		% nmnode.position.z, nmnode.position.z <= -24.6)
+	var nbroken_before := defence_broken
+	for i in 8:
+		_monster_bite(nm)
+		if defence_broken > nbroken_before:
+			break
+	check.call("bites break north fence wood (%d)" % defence_broken,
+		defence_broken > nbroken_before)
+	for m in monsters:
+		(m["node"] as Node3D).queue_free()
+	monsters.clear()
+	day_hour = 13.0  # day (gate open), past the dawn-flee window
+	for i in 30:
+		_update_gates(0.1)
+	_spawn_monster(Vector2(0.0, -27.0), "slime", "north")
+	var ng: Dictionary = monsters[0]
+	var ngnode: Node3D = ng["node"]
+	for i in 40:
+		_update_monsters(0.1)
+	check.call("slime slips through open north gate (z=%.1f)" \
+		% ngnode.position.z, ngnode.position.z > -24.0)
 	for m in monsters:
 		(m["node"] as Node3D).queue_free()
 	monsters.clear()
@@ -16114,7 +16297,7 @@ func _take_shot(place: String) -> void:
 						and int(town_plots[7]["state"]) == 2:
 					break
 			day_hour = 21.5
-			_start_raid(3)
+			_start_raid(3, 0, 0)
 			var spots := [Vector2(-14.0, 38.6), Vector2(-4.0, 38.4),
 				Vector2(4.5, 38.8)]
 			for i in monsters.size():
@@ -16139,7 +16322,7 @@ func _take_shot(place: String) -> void:
 						and int(town_plots[8]["state"]) == 2:
 					break
 			day_hour = 21.5
-			_start_raid(3)
+			_start_raid(3, 0, 0)
 			var mspots := [Vector2(-14.0, 39.4), Vector2(-4.0, 39.4),
 				Vector2(4.5, 42.5)]
 			for i in monsters.size():
@@ -16189,6 +16372,26 @@ func _take_shot(place: String) -> void:
 				-(15.0 - player.position.z))
 			pitch = -0.12
 			_update_daynight(0.0)
+		"eastwall":
+			# east wooden fence + stone wall outside it, goblin held (v0.124)
+			money = 60000
+			_start_build(9)
+			_start_build(10)
+			for i in 1600:
+				_update_villagers(0.25)
+				_update_town(0.25)
+				if int(town_plots[9]["state"]) == 2 \
+						and int(town_plots[10]["state"]) == 2:
+					break
+			day_hour = 10.0
+			raid_night_done = true
+			_spawn_monster(Vector2(39.0, 8.0), "goblin")
+			_spawn_monster(Vector2(39.0, 21.0), "goblin")
+			player.position = Vector3(28.5, height_at(28.5, 27.0) + 3.4, 27.0)
+			yaw = atan2(-(37.4 - player.position.x),
+				-(14.0 - player.position.z))
+			pitch = -0.12
+			_update_daynight(0.0)
 		"gates":
 			# both fences built, doors shut at night, slime at south gate
 			money = 40000
@@ -16211,6 +16414,24 @@ func _take_shot(place: String) -> void:
 				-(37.0 - player.position.z))
 			pitch = -0.12
 			_update_daynight(0.0)
+		"northfence":
+			# north fence built, two slimes held outside it (v0.133)
+			money = 20000
+			_start_build(11)
+			for i in 1200:
+				_update_villagers(0.25)
+				_update_town(0.25)
+				if int(town_plots[11]["state"]) == 2:
+					break
+			day_hour = 10.0
+			raid_night_done = true
+			_spawn_monster(Vector2(-5.0, -26.4), "slime", "north")
+			_spawn_monster(Vector2(5.5, -26.4), "slime", "north")
+			player.position = Vector3(9.0, height_at(9.0, -35.0) + 4.6, -35.0)
+			yaw = atan2(-(0.0 - player.position.x),
+				-(-24.0 - player.position.z))
+			pitch = -0.14
+			_update_daynight(0.0)
 		"vault":
 			player.position = Vector3(-54.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
@@ -16225,7 +16446,7 @@ func _take_shot(place: String) -> void:
 	_update_hud()
 	_update_guide(0.0)
 	if debug_label:
-		debug_label.text = "DEBUG v0.123 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.133 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
