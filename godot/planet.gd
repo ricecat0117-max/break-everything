@@ -1,4 +1,9 @@
 extends Node3D
+## v0.134 sheep wool rebuilt on the planet too (user report
+## 2026-12-20: round balls stuck on, not fluffy): layered curl
+## tufts with dark roots and cream tips, irregular silhouette,
+## shader sway with spring lag behind walking/fleeing, wind
+## gusts and player contact. Face, ears, legs, hooves stay clear.
 ## v0.133 planet centre core body: the solid inner-core sphere can
 ## now be dug, but only with a drill or better (hydraulic breaker
 ## cannot scratch it). Five taps shrink and crack it, knocking hot
@@ -1114,29 +1119,314 @@ func _leg(parent: Node3D, pos: Vector3, len_: float, col: Color) -> Node3D:
 	_box(pivot, Vector3(0.13, len_, 0.13), Vector3(0, -len_ * 0.5, 0), col)
 	return pivot
 
+# ---------- sheep wool (v0.134, user report: balls stuck on) ----------
+# One tuft = nine tapered ribbon strands. Each strand rises from
+# the root, curls over sideways and twists as it goes, so a tuft
+# reads as a lock of curled wool from every angle. Vertex colour
+# runs dark warm root -> cream tip; alpha is flexibility for the
+# sway shader (0 at the root, 1 at the tip).
+var _wool_tuft_mesh: ArrayMesh
+var _wool_shader: Shader
+
+func _wool_tuft() -> ArrayMesh:
+	if _wool_tuft_mesh:
+		return _wool_tuft_mesh
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var colors := PackedColorArray()
+	var indices := PackedInt32Array()
+	var wrng := RandomNumberGenerator.new()
+	wrng.seed = 20261220
+	var root_c := Color(0.47, 0.43, 0.38)
+	var mid_c := Color(0.71, 0.67, 0.61)
+	var tip_c := Color(0.97, 0.945, 0.89)
+	for strand in 10:
+		var ang := TAU * float(strand) / 10.0 + wrng.randf_range(-0.3, 0.3)
+		var out := Vector3(cos(ang), 0, sin(ang))
+		var side0 := Vector3(-sin(ang), 0, cos(ang))
+		var root := out * wrng.randf_range(0.0, 0.075)
+		var length := wrng.randf_range(0.20, 0.28)
+		var tilt := wrng.randf_range(0.05, 0.35)  # lean outward
+		var curl := wrng.randf_range(0.16, 0.26)  # tip curls over
+		var curl_dir := side0 * (1.0 if strand % 2 == 0 else -1.0)
+		var twist := wrng.randf_range(1.1, 2.0) * (1.0 if strand % 3 else -1.0)
+		var width0 := wrng.randf_range(0.050, 0.066)
+		var base := verts.size()
+		for ring in 7:
+			var t := float(ring) / 6.0
+			var centre := root \
+				+ Vector3.UP * (length * (1.15 * t - 0.75 * t * t * t)) \
+				+ out * (tilt * length * 0.55 * t) \
+				+ curl_dir * (curl * 1.15 * t * t)
+			# helical wiggle: the strand spirals as it curls
+			var helix := ang + twist * t
+			centre += Vector3(cos(helix), 0, sin(helix)) * 0.030 * t
+			var ribbon := Vector3(cos(helix + PI / 2.0), 0.25 * sin(twist * t),
+				sin(helix + PI / 2.0)).normalized()
+			var w := width0 * (0.72 + 0.5 * sin(t * PI)) * (1.0 - 0.5 * t) * 0.5
+			var col := root_c.lerp(mid_c, clampf(t * 0.95, 0.0, 1.0)) \
+				.lerp(tip_c, clampf((t - 0.72) * 3.2, 0.0, 1.0))
+			col.a = t * t  # flexibility: root pinned, tip free
+			var nrm := (Vector3.UP * 0.75 + Vector3(-ribbon.z, 0.2, ribbon.x) * 0.45).normalized()
+			verts.append(centre - ribbon * w)
+			verts.append(centre + ribbon * w)
+			normals.append(nrm)
+			normals.append(nrm)
+			colors.append(col)
+			colors.append(col)
+		for ring in 6:
+			var a := base + ring * 2
+			indices.append_array([a, a + 1, a + 2, a + 1, a + 3, a + 2])
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_INDEX] = indices
+	_wool_tuft_mesh = ArrayMesh.new()
+	_wool_tuft_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return _wool_tuft_mesh
+
+func _wool_material(tint: Color, phase: float) -> ShaderMaterial:
+	if not _wool_shader:
+		_wool_shader = Shader.new()
+		_wool_shader.code = """
+shader_type spatial;
+render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled;
+uniform vec4 tint : source_color = vec4(1.0);
+uniform vec3 sway = vec3(0.0);
+uniform float wind = 0.012;
+uniform float phase0 = 0.0;
+varying vec3 vcol;
+void vertex() {
+	vcol = COLOR.rgb;
+	float flex = COLOR.a;
+	vec3 origin = MODEL_MATRIX[3].xyz;
+	float ph = phase0 + origin.x * 2.9 + origin.z * 2.3 + origin.y * 1.7;
+	vec3 gust = vec3(sin(TIME * 2.4 + ph), 0.4 * sin(TIME * 3.3 + ph * 1.6),
+		cos(TIME * 2.0 + ph * 0.8)) * wind;
+	vec3 bend = sway + gust;
+	// bend is in sheep space; bring it into this tuft's local space
+	vec3 local_bend = vec3(
+		dot(bend, normalize(MODEL_MATRIX[0].xyz)),
+		dot(bend, normalize(MODEL_MATRIX[1].xyz)),
+		dot(bend, normalize(MODEL_MATRIX[2].xyz)));
+	VERTEX += local_bend * flex;
+}
+void fragment() {
+	ALBEDO = vcol * tint.rgb;
+	EMISSION = vcol * tint.rgb * 0.04;
+	ROUGHNESS = 1.0;
+	if (!FRONT_FACING) {
+		NORMAL = -NORMAL;
+	}
+}
+"""
+	var mat := ShaderMaterial.new()
+	mat.shader = _wool_shader
+	mat.set_shader_parameter("tint", tint)
+	mat.set_shader_parameter("phase0", phase)
+	mat.set_shader_parameter("sway", Vector3.ZERO)
+	mat.set_shader_parameter("wind", 0.012)
+	return mat
+
+# Build the coat: two instanced layers of curl tufts over a small
+# dark core. Inner layer short and shadowed, outer layer longer
+# with irregular lengths (some outlier locks) for a broken,
+# fluffy silhouette. Returns the per-sheep materials for sway.
+func _wool_coat(mob: Node3D, centre: Vector3, radii: Vector3,
+		head_dir: float, phase: float) -> Array:
+	# dark warm core: what shows between locks is shadowed roots,
+	# never a bright ball surface
+	var core := _sphere(mob, 0.5, centre, Color(0.60, 0.55, 0.49))
+	core.scale = radii * 2.0 * 0.92
+	var wrng := RandomNumberGenerator.new()
+	wrng.seed = 7100 + int(phase * 100.0) % 997
+	var inner_ts: Array = []
+	var outer_ts: Array = []
+	var samples := 155
+	for i in samples:
+		# fibonacci sphere + jitter: even coverage, no rows
+		var fy := 1.0 - 2.0 * (float(i) + 0.5) / float(samples)
+		var fr := sqrt(maxf(0.0, 1.0 - fy * fy))
+		var fth := float(i) * 2.39996 + wrng.randf_range(-0.25, 0.25)
+		var dir := Vector3(cos(fth) * fr, fy + wrng.randf_range(-0.08, 0.08),
+			sin(fth) * fr).normalized()
+		if dir.y < -0.62:
+			continue  # belly stays short: legs and hooves read
+		var pos := centre + Vector3(dir.x * radii.x, dir.y * radii.y,
+			dir.z * radii.z)
+		# keep the face clear: no coat where the head sits
+		if head_dir * pos.z > radii.z * 0.72 and pos.y < centre.y + radii.y * 0.55:
+			continue
+		var normal := Vector3(dir.x / radii.x, dir.y / radii.y,
+			dir.z / radii.z).normalized()
+		var tangent := normal.cross(Vector3.UP)
+		if tangent.length() < 0.05:
+			tangent = normal.cross(Vector3.RIGHT)
+		tangent = tangent.normalized()
+		var bitan := normal.cross(tangent).normalized()
+		for layer in 2:
+			var roll := wrng.randf_range(0, TAU)
+			var tx := tangent * cos(roll) + bitan * sin(roll)
+			var tz := tangent * -sin(roll) + bitan * cos(roll)
+			var jitter := tangent * wrng.randf_range(-0.05, 0.05) \
+				+ bitan * wrng.randf_range(-0.05, 0.05)
+			if layer == 0:
+				var sc := wrng.randf_range(0.62, 0.85)
+				var b := Basis(tx, normal, tz).scaled(
+					Vector3(sc, sc * wrng.randf_range(0.8, 1.0), sc))
+				inner_ts.append(Transform3D(b, pos * 0.97 + centre * 0.03 + jitter))
+			else:
+				var len_sc := wrng.randf_range(0.85, 1.28)
+				if wrng.randf() < 0.09:
+					len_sc *= wrng.randf_range(1.2, 1.4)  # outlier locks
+				if dir.y < -0.25:
+					len_sc *= 0.62  # shorter skirt above the legs
+				var wid := wrng.randf_range(1.15, 1.6)
+				var b2 := Basis(tx, normal, tz).scaled(
+					Vector3(wid, len_sc, wid))
+				outer_ts.append(Transform3D(b2, pos + jitter))
+	# tail: a cluster of locks pointing back and down
+	for i in 14:
+		var tdir := Vector3(wrng.randf_range(-0.45, 0.45),
+			wrng.randf_range(-0.15, 0.55), -head_dir).normalized()
+		var tpos := centre + Vector3(wrng.randf_range(-0.10, 0.10),
+			radii.y * wrng.randf_range(0.05, 0.4), -head_dir * radii.z * 0.98)
+		var tx2 := tdir.cross(Vector3.UP).normalized()
+		var tz2 := tdir.cross(tx2).normalized()
+		var sc2 := wrng.randf_range(0.8, 1.25)
+		outer_ts.append(Transform3D(
+			Basis(tx2, tdir, tz2).scaled(Vector3(sc2, sc2, sc2)), tpos))
+	var mats: Array = []
+	var layers := [
+		[inner_ts, Color(0.68, 0.65, 0.62)],
+		[outer_ts, Color(0.94, 0.92, 0.89)],
+	]
+	for layer in layers:
+		var ts: Array = layer[0]
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = _wool_tuft()
+		mm.instance_count = ts.size()
+		for i in ts.size():
+			mm.set_instance_transform(i, ts[i])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.custom_aabb = AABB(Vector3(-1.4, -0.3, -1.4), Vector3(2.8, 2.2, 2.8))
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var mat := _wool_material(layer[1], phase)
+		mmi.material_override = mat
+		mats.append(mat)
+		mob.add_child(mmi)
+	return mats
+
+# Spring-lag sway: the coat trails behind the body's motion and
+# settles with a soft overshoot. Called per sheep each frame with
+# the body's velocity in sheep-local space; wind and player
+# contact are added by the caller through `extra`.
+func _wool_sway(m: Dictionary, delta: float, local_vel: Vector3,
+		extra: Vector3, wind: float) -> void:
+	if not m.has("wool_mats"):
+		return
+	var sway: Vector3 = m.get("wool_sway", Vector3.ZERO)
+	var sway_vel: Vector3 = m.get("wool_sway_vel", Vector3.ZERO)
+	# target: wool lags opposite travel, lifts a little with bounce
+	var target := Vector3(-local_vel.x, -absf(local_vel.y) * 0.35,
+		-local_vel.z) * 0.045 + extra
+	target = target.limit_length(0.16)
+	var stiff := 42.0
+	var damp := 7.5
+	sway_vel += ((target - sway) * stiff - sway_vel * damp) * delta
+	sway += sway_vel * delta
+	m["wool_sway"] = sway
+	m["wool_sway_vel"] = sway_vel
+	for mat in m["wool_mats"]:
+		(mat as ShaderMaterial).set_shader_parameter("sway", sway)
+		(mat as ShaderMaterial).set_shader_parameter("wind", wind)
+
+
 func _spawn_sheep(dir: Vector3) -> void:
 	var node := Node3D.new()
 	props_root.add_child(node)
-	# fluffy body: overlapping wool spheres, dark face, four real legs
-	_sphere(node, 0.58, Vector3(0, 0.78, 0), Color(0.97, 0.96, 0.94))
-	_sphere(node, 0.45, Vector3(0.38, 0.95, 0.25), Color(0.99, 0.98, 0.96))
-	_sphere(node, 0.45, Vector3(-0.38, 0.92, -0.2), Color(0.95, 0.94, 0.92))
-	_sphere(node, 0.4, Vector3(0, 1.05, 0.35), Color(0.99, 0.98, 0.96))
+	# v0.134 coat: layered curl tufts, not spheres (head faces -z)
+	var wool_mats := _wool_coat(node, Vector3(0, 0.78, 0),
+		Vector3(0.46, 0.42, 0.55), -1.0, rng.randf_range(0, TAU))
 	var head := Node3D.new()
-	head.position = Vector3(0, 0.9, -0.55)
+	head.position = Vector3(0, 0.9, -0.62)
 	node.add_child(head)
-	_sphere(head, 0.28, Vector3(0, 0, -0.12), Color(0.35, 0.3, 0.3))
-	_sphere(head, 0.2, Vector3(0, 0.18, 0.02), Color(0.97, 0.96, 0.94))
-	_box(head, Vector3(0.22, 0.07, 0.12), Vector3(-0.3, 0.08, 0), Color(0.4, 0.34, 0.34))
-	_box(head, Vector3(0.22, 0.07, 0.12), Vector3(0.3, 0.08, 0), Color(0.4, 0.34, 0.34))
+	_sphere(head, 0.28, Vector3(0, 0, -0.10), Color(0.40, 0.34, 0.32))
+	# topknot locks clear of the eyes and ears
+	var top_ts: Array = []
+	var trng := RandomNumberGenerator.new()
+	trng.seed = 4242
+	for i in 26:
+		var tdir := Vector3(trng.randf_range(-0.7, 0.7), 1.0,
+			trng.randf_range(-0.25, 0.55)).normalized()
+		var tpos := Vector3(trng.randf_range(-0.20, 0.20),
+			trng.randf_range(0.24, 0.32), trng.randf_range(-0.16, 0.10))
+		var tx := tdir.cross(Vector3.FORWARD).normalized()
+		var tz := tdir.cross(tx).normalized()
+		var sc := trng.randf_range(0.55, 0.9)
+		top_ts.append(Transform3D(
+			Basis(tx, tdir, tz).scaled(Vector3(sc, sc, sc)), tpos))
+	var top_mm := MultiMesh.new()
+	top_mm.transform_format = MultiMesh.TRANSFORM_3D
+	top_mm.mesh = _wool_tuft()
+	top_mm.instance_count = top_ts.size()
+	for i in top_ts.size():
+		top_mm.set_instance_transform(i, top_ts[i])
+	var top_mmi := MultiMeshInstance3D.new()
+	top_mmi.multimesh = top_mm
+	top_mmi.custom_aabb = AABB(Vector3(-1.4, -0.3, -1.4), Vector3(2.8, 2.2, 2.8))
+	top_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var top_mat := _wool_material(Color(0.98, 0.96, 0.93), rng.randf_range(0, TAU))
+	top_mmi.material_override = top_mat
+	wool_mats.append(top_mat)
+	head.add_child(top_mmi)
+	for side in [-1.0, 1.0]:
+		# floppy ears clear of the coat
+		var ear := _sphere(head, 0.14, Vector3(side * 0.32, 0.10, -0.02),
+			Color(0.40, 0.34, 0.32))
+		ear.scale = Vector3(1.15, 0.5, 0.75)
+		ear.rotation.z = side * -0.85
+		# big glossy eyes with highlight, blush cheeks
+		var eye := _sphere(head, 0.075, Vector3(side * 0.14, 0.06, -0.34),
+			Color(0.06, 0.05, 0.06))
+		eye.scale = Vector3(1, 1.25, 0.55)
+		_sphere(head, 0.028, Vector3(side * 0.115, 0.11, -0.39),
+			Color(1, 1, 1))
+		var cheek := _sphere(head, 0.07, Vector3(side * 0.22, -0.06, -0.30),
+			Color(0.98, 0.62, 0.62))
+		cheek.scale = Vector3(1, 0.7, 0.4)
 	var legs: Array = []
-	for lx in [-0.3, 0.3]:
-		for lz in [-0.32, 0.32]:
-			legs.append(_leg(node, Vector3(lx, 0.55, lz), 0.55, Color(0.35, 0.3, 0.3)))
+	for lx in [-0.26, 0.26]:
+		for lz in [-0.36, 0.36]:
+			var pivot := Node3D.new()
+			pivot.position = Vector3(lx, 0.52, lz)
+			node.add_child(pivot)
+			var leg_mi := MeshInstance3D.new()
+			var leg_mesh := CylinderMesh.new()
+			leg_mesh.radial_segments = 10
+			leg_mesh.top_radius = 0.075
+			leg_mesh.bottom_radius = 0.065
+			leg_mesh.height = 0.48
+			leg_mi.mesh = leg_mesh
+			var leg_mat := StandardMaterial3D.new()
+			leg_mat.albedo_color = Color(0.40, 0.34, 0.32)
+			leg_mat.roughness = 0.95
+			leg_mi.material_override = leg_mat
+			leg_mi.position = Vector3(0, -0.24, 0)
+			pivot.add_child(leg_mi)
+			var hoof := _sphere(pivot, 0.085, Vector3(0, -0.48, -0.02),
+				Color(0.3, 0.25, 0.24))
+			hoof.scale = Vector3(1, 0.55, 1.15)
+			legs.append(pivot)
 	var mob := {"node": node, "kind": "sheep", "dir": dir,
 		"heading": Vector3.UP.cross(dir).normalized().rotated(dir, rng.randf_range(0, TAU)),
 		"speed": 0.0, "timer": rng.randf_range(0.5, 3.0), "state": "graze",
-		"legs": legs, "head": head, "route": [], "route_i": 0, "phase": rng.randf_range(0, TAU)}
+		"legs": legs, "head": head, "route": [], "route_i": 0,
+		"phase": rng.randf_range(0, TAU), "wool_mats": wool_mats}
 	mobs.append(mob)
 	_place_mob(mob)
 
@@ -1245,6 +1535,21 @@ func _update_mobs(delta: float) -> void:
 		if speed > 0.01:  # walking bob, along local up via node offset
 			var node: Node3D = mob["node"]
 			node.position += dir * absf(sin(float(mob["phase"]))) * 0.045
+		if mob["kind"] == "sheep":
+			# coat lags walking/fleeing and player contact (v0.134);
+			# sheep local forward is -z
+			var snode: Node3D = mob["node"]
+			var contact := Vector3.ZERO
+			var to_sheep := snode.global_position - player_pos
+			var cd := to_sheep.length()
+			if cd > 0.01 and cd < 1.5:
+				contact = snode.global_transform.basis.inverse() \
+					* (to_sheep / cd) * (1.5 - cd) * 0.10
+			var bounce := absf(sin(float(mob["phase"]))) * speed
+			_wool_sway(mob, delta, Vector3(0, bounce * 0.55, -speed),
+				contact, 0.012 + 0.010 * (0.5 + 0.5
+					* sin(Time.get_ticks_msec() / 1000.0 * 0.6
+						+ snode.global_position.x * 0.05)))
 
 func _sign(parent: Node3D, text: String, pos: Vector3, w: float, h: float) -> void:
 	_box(parent, Vector3(w, h, 0.1), pos, Color(0.98, 0.94, 0.8))
@@ -2711,7 +3016,7 @@ func _update_hud() -> void:
 			shop_btn.text = "建築を頼む 家 ¥8,000"
 		else:
 			shop_btn.visible = false
-	debug_label.text = "DEBUG v0.133 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s" % [
+	debug_label.text = "DEBUG v0.134 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s" % [
 		int(radius), player_pos.length(), dir.x, dir.y, dir.z, LAYERS[lay]["name"]]
 	var open_n := 0
 	for cave in caves:
@@ -3282,6 +3587,36 @@ func _run_selftest() -> void:
 	check.call("sheep stands on local up, feet on ground",
 		snode.transform.basis.y.dot((sheep0["dir"] as Vector3)) > 0.99
 		and absf(snode.position.length() - ground_radius(sheep0["dir"])) < 0.12)
+	# v0.134 wool: layered curl tufts with root-to-tip colour,
+	# sway trails walking then settles (same coat as the island)
+	var tuft := _wool_tuft()
+	var tarr := tuft.surface_get_arrays(0)
+	var tcols: PackedColorArray = tarr[Mesh.ARRAY_COLOR]
+	var root_dark := false
+	var tip_bright := false
+	for c in tcols:
+		if c.a < 0.05 and c.r < 0.8:
+			root_dark = true
+		if c.a > 0.9 and c.r > 0.88:
+			tip_bright = true
+	check.call("planet wool tuft root-to-tip (%d verts)" % tcols.size(),
+		tcols.size() >= 80 and root_dark and tip_bright)
+	var coat_instances := 0
+	for c in snode.get_children():
+		if c is MultiMeshInstance3D:
+			coat_instances += (c as MultiMeshInstance3D).multimesh.instance_count
+	check.call("planet sheep coat layered tufts (%d)" % coat_instances,
+		coat_instances >= 220)
+	for i in 40:
+		_wool_sway(sheep0, 1.0 / 60.0, Vector3(0, 0.4, -2.6),
+			Vector3.ZERO, 0.012)
+	var sway_trail: Vector3 = sheep0.get("wool_sway", Vector3.ZERO)
+	for i in 240:
+		_wool_sway(sheep0, 1.0 / 60.0, Vector3.ZERO, Vector3.ZERO, 0.012)
+	var sway_settled: Vector3 = sheep0.get("wool_sway", Vector3.ZERO)
+	check.call("planet wool trails flee then settles (%.3f -> %.3f)"
+		% [sway_trail.length(), sway_settled.length()],
+		sway_trail.z > 0.03 and sway_settled.length() < 0.01)
 	var vill: Dictionary = {}
 	for m in mobs:
 		if m["kind"] == "villager":
@@ -3726,6 +4061,19 @@ func _take_shot(place: String) -> void:
 			player_pos = _dir_at(spawn_dir(), -8.0, 10.0) * (ground_radius(_dir_at(spawn_dir(), -8.0, 10.0)) + 0.05)
 			heading = -Vector3.RIGHT
 			pitch = -0.08
+		"planetsheep":
+			# v0.134 wool close-up on the planet sheep
+			var sheep_mob: Dictionary = mobs[0]
+			for other in mobs:
+				if other != sheep_mob:
+					(other["node"] as Node3D).visible = false
+			var sdir: Vector3 = sheep_mob["dir"]
+			var cam_dir := _dir_at(sdir, 2.5, 0.6)
+			player_pos = cam_dir * (ground_radius(cam_dir) + 0.55)
+			var toward: Vector3 = sdir - cam_dir * cam_dir.dot(sdir)
+			heading = toward.normalized()
+			pitch = -0.22
+			hand.visible = false
 		"planetmobs":
 			for i in 90:
 				_update_mobs(1.0 / 30.0)
