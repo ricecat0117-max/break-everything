@@ -1,4 +1,61 @@
 extends Node3D
+## v0.150 planet collapse: final planet-drill tap splits the
+## planet - crust chunks drift off, gravity fades to 15%.
+## v0.149 planet breaking stage: planet drill widens the
+## through-shaft in 6 stages; cracks run over the surface.
+## v0.148 planet through-shaft: planet drill pierces past the
+## centre core to the antipode; interior gravity to the centre.
+## v0.147 planet impact timing + look lag / walking bob.
+## v0.146 planet tool shapes + weight ported (8 tools, mass
+## swing, recoil); island unchanged except version marker.
+## v0.145 tool shapes: every tool now looks like itself in hand -
+## kids' plastic scoop, iron shovel with D-grip, sledge hammer,
+## dynamite bundle with fuse, hydraulic breaker with chisel,
+## planet drill with spiral bit - instead of a scaled-up spoon.
+## v0.144 tool weight (realism pillar): a swing is no longer the
+## same 0.31 s sine for every tool. Each tool has a mass: the
+## spoon flicks (short wind-up, quick strike, fast recovery), the
+## hammer and breaker haul back, accelerate down, land with a
+## recoil kick through the hand and camera, and take their time
+## coming back. The dig itself now lands when the strike does -
+## the ray is captured at the tap, so turning during the wind-up
+## does not move the hit - and a miss follows through with almost
+## no recoil while a solid hit bounces back. Walking bob and
+## look-lag also follow the mass: heavy tools trail the view and
+## settle with a spring overshoot. Island only; planet tool view
+## keeps the old swing for now.
+## v0.143 living gait & gaze (realism pillar): sheep no longer pace
+## in lockstep forever. They walk with a diagonal trot tied to
+## their speed, stop to graze with the head down nibbling, flick
+## an ear, and lift their heads to watch the player who comes
+## close (stepping away if he crowds them). Villagers' heads turn
+## to their work, to the player when idle nearby, and they blink;
+## walk swing and body bob follow actual speed, so fleeing,
+## hauling and strolling read differently. Island only for now;
+## planet sheep keep the v0.134 coat without the new behaviour.
+## v0.142 airborne fines (realism pillar): the fine fraction of
+## what you break now hangs in the air and behaves like its
+## material. Digging dry soil/sand/rock/snow raises a dust puff
+## coloured by the ground material (v0.141 rules) that expands,
+## drags to a stop and drifts downwind; rain-soaked ground and
+## mud barely dust at all - wet soil clumps instead. Chopping
+## sprays pale sawdust from the notch and shakes leaf flakes out
+## of the canopy that flutter, sway and ride the wind down;
+## a felled tree lands in a ring of dust and leaves. Running on
+## dry dirt or sand kicks small puffs at your heels, grass and
+## wet ground do not. Broken blocks shed a little dust of their
+## own colour. The coarse pieces are still the real rubble; this
+## is only the fines that were missing between them.
+## v0.141 material sounds (realism pillar): footsteps and digging
+## now sound like the ground they touch. The material is read from
+## the same rules that colour the terrain (coast sand, snowline,
+## cliff/gravel rock, dirt patches, wet mud by the water, grass),
+## so what you see is what you hear. Grass swishes, sand hisses,
+## rock clicks hard, snow crunches, mud squelches - and ground
+## soaked by rain (v0.139) turns grass/dirt steps to squelch and
+## lowers the dig pitch, while wading splashes. Stride length and
+## loudness follow actual speed; no steps while swimming, climbing
+## or riding.
 ## ぜんぶ壊せる！ Godot版
 ## v0.140 text audit (user report 2026-12-20): the food stalls
 ## are gone as a system - no stall names, prices, buy button,
@@ -206,6 +263,13 @@ var sfx_players: Array = []
 var sfx_streams := {}
 var sfx_counts := {"dig": 0, "crack": 0, "boom": 0,
 	"launch": 0, "burst": 0, "baa": 0, "whistle": 0}
+# material sounds (v0.141): step/dig kinds per ground material
+var step_counts := {}       # material -> footsteps played, selftest
+var dig_counts := {}        # material -> dig sounds played, selftest
+var step_accum := 0.0       # metres walked since the last footstep
+var step_side := 1.0        # alternate feet: pitch wobbles L/R
+var foot_material := "grass"  # material under the player, for DEBUG
+const ROAD_SEGMENTS := [[Vector2(0, 27), Vector2(0, -4)], [Vector2(0, 20), Vector2(-17, 12)], [Vector2(-13, 15), Vector2(-16, 24)], [Vector2(0, 20), Vector2(18, 16)], [Vector2(12, 19), Vector2(17, 28)], [Vector2(0, 20), Vector2(0, 36)], [Vector2(-6, 8), Vector2(-19, -1)], [Vector2(10, 8), Vector2(25, 6)], [Vector2(0, -4), Vector2(2, -11)], [Vector2(-8, 36), Vector2(-16, 36)], [Vector2(-24, 36), Vector2(-27, 32)], [Vector2(8, 39.4), Vector2(14, 42)], [Vector2(18, 16), Vector2(36, 14)]]  # v0.141: dirt roads sound like dirt
 # siren & sheep (v0.088): patrol siren is its own wailing loop, on
 # only while the car is dispatched, louder as it closes in; a sheep
 # near the player bleats now and then
@@ -509,6 +573,10 @@ var wind_time := 0.0
 var wind_dir := Vector2(0.8, 0.6)
 var wind_strength := 0.7
 var wind_mats: Array = []          # ShaderMaterials fed by _update_wind
+var motes: Array = []             # v0.142 airborne fines {node,vel,age,life,kind,...}
+var mote_counts := {}             # kind -> motes spawned, selftest
+var mote_mesh_dust: SphereMesh
+var mote_mesh_flake: BoxMesh
 var rain_mm: MultiMesh
 var rain_mi: MultiMeshInstance3D
 var rain_drops: Array = []         # Vector3 offsets around the player
@@ -801,6 +869,8 @@ func _synth_sfx(kind: String) -> AudioStreamWAV:
 	elif kind == "burst": dur = 0.85
 	elif kind == "baa": dur = 0.55
 	elif kind == "whistle": dur = 0.5
+	elif kind.begins_with("step_"): dur = 0.22
+	elif kind.begins_with("dig_"): dur = 0.2
 	var frames := int(rate * dur)
 	var data := PackedByteArray()
 	data.resize(frames * 2)
@@ -839,6 +909,41 @@ func _synth_sfx(kind: String) -> AudioStreamWAV:
 			var edge := clampf(minf(t, 0.5 - t) / 0.02, 0.0, 1.0)
 			var wf := 2350.0 + 90.0 * sin(TAU * 31.0 * t)
 			v = (sin(TAU * wf * t) * 0.62 + noise * 0.3) * gate * edge
+		elif kind.begins_with("step_") or kind.begins_with("dig_"):
+			# v0.141 material sounds. A second, faster noise source
+			# (raw grit) lets sand hiss and snow crunch where the
+			# smoothed noise alone would just thud.
+			var grit := rng.randf_range(-1.0, 1.0)
+			var mat := kind.substr(5) if kind.begins_with("step_") \
+				else kind.substr(4)
+			var hit := kind.begins_with("dig_")
+			match mat:
+				"grass":  # soft swish of bent blades, almost no body
+					v = noise * sin(PI * u) * (0.55 if hit else 0.4) \
+						+ grit * exp(-t * 60.0) * 0.08
+				"sand":  # dry hiss that falls away grain by grain
+					v = (grit * 0.5 + noise * 0.5) * exp(-t * 16.0) \
+						* (0.8 if hit else 0.62)
+				"rock":  # hard click + short stone ring
+					v = grit * exp(-t * 90.0) * 0.7 \
+						+ sin(TAU * 640.0 * t) * exp(-t * 55.0) * 0.35 \
+						+ sin(TAU * 1180.0 * t) * exp(-t * 80.0) * 0.18
+				"snow":  # crunch: grit bursts as crystals collapse
+					var crunch := 1.0 if fmod(t, 0.045) < 0.02 else 0.35
+					v = grit * crunch * exp(-t * 14.0) * 0.75 \
+						+ noise * exp(-t * 20.0) * 0.3
+				"mud":  # wet squelch: low suck, then a bubble blip
+					var suck := sin(TAU * lerpf(180.0, 70.0, u) * t) \
+						* sin(PI * clampf(u * 1.4, 0.0, 1.0))
+					v = suck * 0.55 + noise * exp(-t * 25.0) * 0.35 \
+						+ sin(TAU * 420.0 * t) * exp(-absf(t - 0.13) * 60.0) * 0.3
+				"water":  # wading splash
+					v = (grit * 0.35 + noise * 0.65) * sin(PI * u) * 0.8 \
+						+ sin(TAU * 300.0 * t) * exp(-t * 30.0) * 0.2
+				_:  # dirt: the old dig thud, softer for a footstep
+					v = sin(TAU * 82.0 * t) * exp(-t * 26.0) \
+						* (0.75 if hit else 0.4) \
+						+ noise * exp(-t * 34.0) * (0.45 if hit else 0.3)
 		else:  # baa: wobbling voice, tremolo like a real bleat
 			var f0 := 510.0 + 45.0 * sin(TAU * 11.0 * t)
 			var trem := 0.55 + 0.45 * sin(TAU * 24.0 * t)
@@ -854,7 +959,11 @@ func _synth_sfx(kind: String) -> AudioStreamWAV:
 	return stream
 
 func _build_sfx() -> void:
-	for kind in ["dig", "crack", "boom", "launch", "burst", "baa", "whistle"]:
+	for kind in ["dig", "crack", "boom", "launch", "burst", "baa", "whistle",
+			"step_grass", "step_sand", "step_rock", "step_snow",
+			"step_mud", "step_dirt", "step_water",
+			"dig_grass", "dig_sand", "dig_rock", "dig_snow",
+			"dig_mud", "dig_dirt"]:
 		sfx_streams[kind] = _synth_sfx(kind)
 	for i in 8:
 		var pl := AudioStreamPlayer.new()
@@ -879,7 +988,83 @@ func _play_sfx(kind: String, pitch := 1.0) -> void:
 	pl.volume_db = -6.0 if kind in ["boom", "burst"] else -10.0
 	if kind == "baa": pl.volume_db = -13.0
 	if kind == "whistle": pl.volume_db = -12.0
+	if kind.begins_with("step_"): pl.volume_db = -16.0
 	pl.play()
+
+# ---------- material sounds (v0.141) ----------
+func _ground_material(x: float, z: float) -> String:
+	# The same rules _terrain_color paints with, so the sound
+	# matches the ground you see: coast sand, snowline, cliff and
+	# gravel rock, bare dirt, wet mud by the water, else grass.
+	var h := height_at(x, z)
+	if h < -1.0:
+		return "rock"  # exposed rock in a dug shaft
+	if h < SEA_Y + 0.5:
+		return "sand" if Vector2(x, z).length() > 50.0 else "dirt"
+	var slope := maxf(absf(height_at(x + 0.6, z) - h),
+		absf(height_at(x, z + 0.6) - h)) / 0.6
+	if slope > 0.5:
+		return "rock"
+	if h > 17.0:
+		return "snow"
+	var n := _patch_noise(x, z)
+	var n2 := _patch_noise(x * 2.7 + 40.0, z * 2.7)
+	if n > 0.62:
+		return "dirt"
+	if n < -0.68:
+		return "rock"  # gravel
+	if h < SEA_Y + 1.1 and n2 > 0.25:
+		return "mud"
+	# the village dirt roads are laid over the grass (v0.141)
+	var here := Vector2(x, z)
+	for seg in ROAD_SEGMENTS:
+		var a: Vector2 = seg[0]
+		var b: Vector2 = seg[1]
+		var ab := b - a
+		var tt := clampf((here - a).dot(ab) / ab.length_squared(),
+			0.0, 1.0)
+		if here.distance_to(a + ab * tt) < 1.25:
+			return "dirt"
+	return "grass"
+
+func _step_material(x: float, z: float) -> String:
+	# Rain-soaked ground (v0.139) squelches: grass and dirt turn
+	# to mud underfoot once the soil is saturated.
+	var mat := _ground_material(x, z)
+	if ground_wetness > 0.55 and mat in ["grass", "dirt"]:
+		return "mud"
+	return mat
+
+func _play_step(mat: String, speed: float) -> void:
+	step_counts[mat] = int(step_counts.get(mat, 0)) + 1
+	step_side = -step_side
+	# alternate feet wobble the pitch a touch; running lands harder
+	_play_sfx("step_" + mat,
+		(0.94 + 0.06 * step_side) * clampf(0.9 + speed * 0.02, 0.9, 1.12))
+
+func _update_footsteps(moved: float, speed: float,
+		on_ground: bool, wading: bool) -> void:
+	# One step per stride of real travel; stride stretches with
+	# speed, so running steps come faster but not machine-gun fast.
+	if not on_ground or moved <= 0.0:
+		step_accum = 0.0
+		return
+	step_accum += moved
+	var stride := clampf(1.5 + speed * 0.14, 1.6, 3.1)
+	if step_accum >= stride:
+		step_accum = 0.0
+		foot_material = "water" if wading else _step_material(
+			player.position.x, player.position.z)
+		_play_step(foot_material, speed)
+		# v0.142: heels kick dust only off dry loose ground, and
+		# only once you are actually moving fast over it
+		if speed > 3.2 and foot_material in ["dirt", "sand"] \
+				and ground_wetness < 0.45:
+			var heel := player.position + Vector3(
+				rng.randf_range(-0.15, 0.15), 0.06,
+				rng.randf_range(-0.15, 0.15))
+			_spawn_motes(heel, _dust_color(foot_material),
+				3 if speed < 5.5 else 5, "dust", 0.55, 0.9, 0.15, 0.16)
 
 # ---------- patrol siren (v0.088) ----------
 func _build_siren_audio() -> void:
@@ -1061,7 +1246,39 @@ func _build_environment() -> void:
 
 var cloud_root: Node3D
 var tool_view: Node3D
+var tool_views: Array = []  # v0.145 one viewmodel per tool
 var swing_t := 1.0
+# v0.144 tool weight: mass-driven swing phases + recoil spring
+const TOOL_SWING := [
+	{"kg": 0.05, "wind": 0.05, "strike": 0.07, "recover": 0.14,
+		"arc": 70.0, "recoil": 0.15},
+	{"kg": 0.25, "wind": 0.08, "strike": 0.08, "recover": 0.20,
+		"arc": 85.0, "recoil": 0.30},
+	{"kg": 1.2, "wind": 0.13, "strike": 0.09, "recover": 0.30,
+		"arc": 100.0, "recoil": 0.55},
+	{"kg": 3.0, "wind": 0.20, "strike": 0.10, "recover": 0.42,
+		"arc": 115.0, "recoil": 1.0},
+	{"kg": 0.5, "wind": 0.12, "strike": 0.12, "recover": 0.30,
+		"arc": 90.0, "recoil": 0.40},
+	{"kg": 8.0, "wind": 0.24, "strike": 0.14, "recover": 0.55,
+		"arc": 120.0, "recoil": 1.5},
+	{"kg": 14.0, "wind": 0.30, "strike": 0.18, "recover": 0.70,
+		"arc": 130.0, "recoil": 2.2},
+]
+var swing_time := 99.0        # seconds since the swing started
+var swing_level := 0          # tool level captured at the tap
+var pending_hit_t := -1.0     # swing_time at which the hit lands
+var pending_from := Vector3.ZERO
+var pending_dir := Vector3.FORWARD
+var pending_screen := Vector2(-1, -1)
+var recoil_pos := 0.0         # spring: hand/camera kick, radians-ish
+var recoil_vel := 0.0
+var last_recoil := 0.0        # impulse of the last landed hit, selftest
+var tool_lag := Vector2.ZERO  # view-lag spring (yaw, pitch)
+var tool_lag_vel := Vector2.ZERO
+var prev_yaw := 0.0
+var prev_pitch := 0.0
+var bob_phase := 0.0
 var look_touch_start := Vector2.ZERO
 var look_touch_moved := 0.0
 # v0.123 (user report: view flies while moving+looking): touch roles
@@ -1158,66 +1375,183 @@ func _build_hand(parent: Node3D, grip: Vector3) -> void:
 	thumb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(thumb)
 
+func _vm_mat(c: Color, metal := 0.0, rough := 0.55) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = c
+	m.metallic = metal
+	m.roughness = rough
+	m.emission_enabled = true
+	m.emission = c * 0.55
+	m.emission_energy_multiplier = 0.22
+	return m
+
+func _vm_part(parent: Node3D, mesh: Mesh, mat: Material,
+		pos: Vector3, rot := Vector3.ZERO,
+		scl := Vector3.ONE) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = mat
+	mi.position = pos
+	mi.rotation_degrees = rot
+	mi.scale = scl
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
+	return mi
+
+func _vm_box(parent: Node3D, size: Vector3, mat: Material,
+		pos: Vector3, rot := Vector3.ZERO) -> MeshInstance3D:
+	var b := BoxMesh.new()
+	b.size = size
+	return _vm_part(parent, b, mat, pos, rot)
+
+func _vm_cyl(parent: Node3D, r_top: float, r_bot: float, h: float,
+		mat: Material, pos: Vector3,
+		rot := Vector3.ZERO) -> MeshInstance3D:
+	var c := CylinderMesh.new()
+	c.top_radius = r_top
+	c.bottom_radius = r_bot
+	c.height = h
+	c.radial_segments = 14
+	return _vm_part(parent, c, mat, pos, rot)
+
+func _vm_sphere(parent: Node3D, r: float, mat: Material,
+		pos: Vector3, scl := Vector3.ONE) -> MeshInstance3D:
+	var s := SphereMesh.new()
+	s.radius = r
+	s.height = r * 2.0
+	s.radial_segments = 16
+	s.rings = 10
+	return _vm_part(parent, s, mat, pos, Vector3.ZERO, scl)
+
 func _build_tool_view() -> void:
-	# First-person tool in the bottom-right of the view; swings on smash.
+	# v0.145: first-person tool bottom-right; each of the 7 tools
+	# has its own shape (was: one spoon scaled up). Grip at y=-0.15
+	# where the shared hand sits; heads point +Y.
 	tool_view = Node3D.new()
 	tool_view.position = Vector3(0.44, -0.4, -1.0)
 	tool_view.rotation_degrees = Vector3(-18, -12, 24)
-	# match the in-play scale from the start, so dev screenshots (which
-	# hold physics still) show the same size the player actually sees
 	tool_view.scale = Vector3.ONE * 0.62
 	camera.add_child(tool_view)
-	var metal := StandardMaterial3D.new()
-	metal.albedo_color = Color(0.72, 0.76, 0.83)
-	metal.metallic = 0.35
-	metal.roughness = 0.35
-	metal.emission_enabled = true
-	metal.emission = Color(0.4, 0.44, 0.52)
-	metal.emission_energy_multiplier = 0.18
-	var handle := MeshInstance3D.new()
-	var hc := CylinderMesh.new()
-	hc.top_radius = 0.016
-	hc.bottom_radius = 0.02
-	hc.height = 0.42
-	hc.radial_segments = 10
-	handle.mesh = hc
-	handle.material_override = metal
-	handle.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	tool_view.add_child(handle)
-	var bowl := MeshInstance3D.new()
-	var bs := SphereMesh.new()
-	bs.radius = 0.08
-	bs.height = 0.16
-	bs.radial_segments = 16
-	bs.rings = 10
-	bowl.mesh = bs
-	bowl.material_override = metal
-	bowl.scale = Vector3(0.78, 1.25, 0.32)
-	bowl.position = Vector3(0, 0.32, 0)
-	bowl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	tool_view.add_child(bowl)
-	# darker hollow on the camera side, so the bowl reads as a spoon
-	# instead of a plain white egg
-	var hollow := MeshInstance3D.new()
-	var hs := SphereMesh.new()
-	hs.radius = 0.08
-	hs.height = 0.16
-	hs.radial_segments = 16
-	hs.rings = 10
-	hollow.mesh = hs
-	var hollow_mat := StandardMaterial3D.new()
-	hollow_mat.albedo_color = Color(0.42, 0.47, 0.56)
-	hollow_mat.metallic = 0.35
-	hollow_mat.roughness = 0.45
-	hollow_mat.emission_enabled = true
-	hollow_mat.emission = Color(0.25, 0.28, 0.34)
-	hollow_mat.emission_energy_multiplier = 0.18
-	hollow.material_override = hollow_mat
-	hollow.scale = Vector3(0.6, 1.02, 0.2)
-	hollow.position = Vector3(0, 0.32, 0.014)
-	hollow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	tool_view.add_child(hollow)
+	var steel := _vm_mat(Color(0.72, 0.76, 0.83), 0.35, 0.35)
+	var dark_steel := _vm_mat(Color(0.34, 0.37, 0.42), 0.45, 0.4)
+	var wood := _vm_mat(Color(0.55, 0.38, 0.22), 0.0, 0.8)
+	var wood_dark := _vm_mat(Color(0.4, 0.27, 0.16), 0.0, 0.85)
+	tool_views.clear()
+	for lvl in TOOLS.size():
+		var root := Node3D.new()
+		root.name = "tool%d" % lvl
+		tool_view.add_child(root)
+		tool_views.append(root)
+		match lvl:
+			0:  # spoon: slim handle, hollow oval bowl
+				_vm_cyl(root, 0.016, 0.02, 0.42, steel, Vector3(0, 0.02, 0))
+				_vm_sphere(root, 0.08, steel, Vector3(0, 0.32, 0),
+					Vector3(0.78, 1.25, 0.32))
+				_vm_sphere(root, 0.08,
+					_vm_mat(Color(0.42, 0.47, 0.56), 0.35, 0.45),
+					Vector3(0, 0.32, 0.014), Vector3(0.6, 1.02, 0.2))
+			1:  # kids' scoop: fat red plastic handle, wide yellow blade
+				var red := _vm_mat(Color(0.85, 0.22, 0.18), 0.0, 0.45)
+				var yellow := _vm_mat(Color(0.98, 0.78, 0.15), 0.0, 0.45)
+				_vm_cyl(root, 0.035, 0.042, 0.34, red, Vector3(0, 0.0, 0))
+				_vm_sphere(root, 0.05, red, Vector3(0, -0.19, 0))
+				_vm_box(root, Vector3(0.2, 0.3, 0.035), yellow,
+					Vector3(0, 0.34, 0), Vector3(-8, 0, 0))
+				_vm_box(root, Vector3(0.2, 0.3, 0.02),
+					_vm_mat(Color(0.82, 0.62, 0.1), 0.0, 0.5),
+					Vector3(0, 0.34, 0.02), Vector3(-8, 0, 0))
+				for sx in [-0.09, 0.09]:
+					_vm_box(root, Vector3(0.025, 0.3, 0.07), yellow,
+						Vector3(sx, 0.34, 0.015), Vector3(-8, 0, 0))
+			2:  # iron shovel: long wood shaft, D-grip, pointed blade
+				_vm_cyl(root, 0.026, 0.03, 0.62, wood, Vector3(0, 0.08, 0))
+				_vm_cyl(root, 0.02, 0.02, 0.16, wood_dark,
+					Vector3(0, -0.28, 0), Vector3(0, 0, 90))
+				for sx in [-0.07, 0.07]:
+					_vm_cyl(root, 0.016, 0.016, 0.12, wood_dark,
+						Vector3(sx, -0.21, 0))
+				_vm_cyl(root, 0.045, 0.055, 0.14, dark_steel,
+					Vector3(0, 0.42, 0))
+				_vm_sphere(root, 0.13, steel, Vector3(0, 0.62, 0),
+					Vector3(0.85, 1.35, 0.22))
+				_vm_cyl(root, 0.001, 0.07, 0.18, steel,
+					Vector3(0, 0.84, 0), Vector3(0, 0, 0))
+				_vm_box(root, Vector3(0.03, 0.34, 0.02), dark_steel,
+					Vector3(0, 0.62, 0.025))
+			3:  # sledge hammer: thick shaft, big steel head, wedges
+				_vm_cyl(root, 0.032, 0.04, 0.66, wood, Vector3(0, 0.08, 0))
+				_vm_cyl(root, 0.045, 0.045, 0.1, wood_dark,
+					Vector3(0, -0.22, 0))
+				_vm_cyl(root, 0.105, 0.105, 0.34, dark_steel,
+					Vector3(0, 0.46, 0), Vector3(0, 0, 90))
+				for sx in [-0.18, 0.18]:
+					_vm_cyl(root, 0.115, 0.115, 0.035, steel,
+						Vector3(sx, 0.46, 0), Vector3(0, 0, 90))
+				_vm_box(root, Vector3(0.07, 0.05, 0.07), wood_dark,
+					Vector3(0, 0.575, 0))
+			4:  # dynamite: three red sticks, bands, fuse with spark
+				var red := _vm_mat(Color(0.78, 0.16, 0.12), 0.0, 0.6)
+				var paper := _vm_mat(Color(0.92, 0.85, 0.7), 0.0, 0.8)
+				for off in [Vector3(-0.075, 0.12, 0), Vector3(0.075, 0.12, 0),
+						Vector3(0, 0.16, 0.06)]:
+					_vm_cyl(root, 0.055, 0.055, 0.5, red, off)
+					_vm_cyl(root, 0.057, 0.057, 0.07, paper,
+						off + Vector3(0, 0.05, 0))
+				for by in [-0.02, 0.28]:
+					_vm_cyl(root, 0.14, 0.14, 0.045, wood_dark,
+						Vector3(0, by, 0.02))
+				_vm_cyl(root, 0.012, 0.012, 0.22,
+					_vm_mat(Color(0.25, 0.2, 0.15), 0.0, 0.9),
+					Vector3(0.05, 0.5, 0.03), Vector3(0, 0, -28))
+				_vm_sphere(root, 0.035,
+					_vm_mat(Color(1.0, 0.75, 0.2), 0.0, 0.3),
+					Vector3(0.11, 0.6, 0.03), Vector3.ONE)
+			5:  # hydraulic breaker: motor body, side handles, chisel
+				var body := _vm_mat(Color(0.9, 0.55, 0.1), 0.2, 0.5)
+				_vm_box(root, Vector3(0.24, 0.42, 0.24), body,
+					Vector3(0, 0.28, 0))
+				_vm_box(root, Vector3(0.28, 0.1, 0.28), dark_steel,
+					Vector3(0, 0.52, 0))
+				for sx in [-0.2, 0.2]:
+					_vm_cyl(root, 0.028, 0.028, 0.3, dark_steel,
+						Vector3(sx, 0.05, 0), Vector3(0, 0, 90))
+					_vm_cyl(root, 0.035, 0.035, 0.14,
+						_vm_mat(Color(0.15, 0.15, 0.16), 0.0, 0.8),
+						Vector3(sx * 1.35, 0.05, 0), Vector3(0, 0, 90))
+				_vm_cyl(root, 0.07, 0.09, 0.16, dark_steel,
+					Vector3(0, 0.02, 0))
+				_vm_cyl(root, 0.001, 0.05, 0.34, steel,
+					Vector3(0, 0.72, 0))
+				_vm_cyl(root, 0.02, 0.02, 0.3,
+					_vm_mat(Color(0.2, 0.2, 0.22), 0.0, 0.7),
+					Vector3(0.14, 0.3, -0.1), Vector3(18, 0, -12))
+			6:  # planet drill: housing + spiral conical bit
+				var body := _vm_mat(Color(0.25, 0.45, 0.85), 0.3, 0.45)
+				_vm_cyl(root, 0.16, 0.19, 0.34, body, Vector3(0, 0.1, 0))
+				_vm_cyl(root, 0.19, 0.19, 0.07, dark_steel,
+					Vector3(0, 0.3, 0))
+				for sx in [-0.24, 0.24]:
+					_vm_cyl(root, 0.03, 0.03, 0.2, dark_steel,
+						Vector3(sx, -0.08, 0), Vector3(0, 0, 90))
+				_vm_cyl(root, 0.001, 0.15, 0.62, steel,
+					Vector3(0, 0.66, 0))
+				for i in 5:
+					var fy := 0.42 + float(i) * 0.11
+					var fr := lerpf(0.16, 0.045, float(i) / 4.0)
+					var tor := TorusMesh.new()
+					tor.inner_radius = fr * 0.72
+					tor.outer_radius = fr
+					_vm_part(root, tor, dark_steel, Vector3(0, fy, 0),
+						Vector3(90, 0, float(i) * 36.0))
+				_vm_sphere(root, 0.045,
+					_vm_mat(Color(1.0, 0.6, 0.15), 0.0, 0.3),
+					Vector3(0, 0.99, 0))
 	_build_hand(tool_view, Vector3(0, -0.15, 0))
+	_sync_tool_view()
+
+func _sync_tool_view() -> void:
+	for i in tool_views.size():
+		(tool_views[i] as Node3D).visible = i == tool_level
 
 
 func _build_bucket_view() -> void:
@@ -7288,6 +7622,12 @@ func _chop_tree(rec: Dictionary, hit_pos: Vector3, power: int,
 			Color(0.25, 0.55, 0.23),
 			Vector3(rng.randf_range(-0.7, 0.7), -0.2,
 				rng.randf_range(-0.7, 0.7)), 0.2, 0.35)
+	# v0.142: fine sawdust off the notch, leaf flakes out of the
+	# canopy - the small fraction between the rubble chips
+	_spawn_motes(hit_pos, Color(0.88, 0.74, 0.50), 6 + power * 3,
+		"sawdust", 1.1, 1.1, 0.05, 0.9)
+	_spawn_motes(Vector3(base.x, canopy_y - 0.9, base.z),
+		Color(0.30, 0.58, 0.24), 5 + power * 2, "leaf", 1.5, 3.2, 0.17, 0.95)
 	# the whole tree rocks away from the blow and settles
 	rec["lean_axis"] = Vector3.UP.cross(dir_h).normalized()
 	rec["lean_vel"] = float(rec["lean_vel"]) + 0.35 + power * 0.13
@@ -7388,6 +7728,12 @@ func _finish_fall(rec: Dictionary) -> void:
 			rng.randf_range(-1.4, 1.4)), Color(0.35, 0.5, 0.25),
 			Vector3(rng.randf_range(-2.2, 2.2), rng.randf_range(1.0, 3.0),
 				rng.randf_range(-2.2, 2.2)), 0.25, 0.6)
+	# v0.142: the canopy landing throws a ring of soil dust and
+	# loose leaves that drift off downwind
+	_spawn_motes(land + Vector3(0, 0.35, 0), Color(0.55, 0.47, 0.34),
+		26, "dust", 2.4, 2.2, 0.38, 0.18)
+	_spawn_motes(land + Vector3(0, 0.8, 0), Color(0.30, 0.58, 0.24),
+		16, "leaf", 2.2, 3.6, 0.18, 0.95)
 	_play_sfx("boom", 1.4)
 	_show_notice("木が倒れた！幹も枝も葉も瓦礫（木）になる。袋で集めよう")
 	regrowing_trees.append({"rec": rec, "t": 0.0, "sprouted": false})
@@ -7434,6 +7780,8 @@ func _update_tree_motion(delta: float) -> void:
 					Color(0.25, 0.55, 0.23),
 					Vector3(rng.randf_range(-0.8, 0.8), -0.3,
 						rng.randf_range(-0.8, 0.8)), 0.2, 0.35)
+			_spawn_motes(tip, Color(0.30, 0.58, 0.24), 4,
+				"leaf", 1.2, 3.4, 0.17, 0.95)
 		if k >= 1.0:
 			falling_trees.remove_at(i)
 			_finish_fall(rec2)
@@ -9001,6 +9349,10 @@ func _sheep() -> Dictionary:
 	var face_c := Color(0.45, 0.38, 0.36)
 	var wool_mats := _wool_coat(mob, Vector3(0, 0.66, 0),
 		Vector3(0.42, 0.38, 0.52), 1.0, rng.randf_range(0, TAU))
+	# head pivot (v0.143): grazing lowers it, gaze turns it
+	var head_pivot := Node3D.new()
+	head_pivot.position = Vector3(0, 0.72, 0.55)
+	mob.add_child(head_pivot)
 	# topknot: short locks on top of the head, clear of eyes/ears
 	var top_ts: Array = []
 	var trng := RandomNumberGenerator.new()
@@ -9009,7 +9361,7 @@ func _sheep() -> Dictionary:
 		var tdir := Vector3(trng.randf_range(-0.7, 0.7), 1.0,
 			trng.randf_range(-0.55, 0.25)).normalized()
 		var tpos := Vector3(trng.randf_range(-0.20, 0.20),
-			trng.randf_range(0.94, 1.0), trng.randf_range(0.52, 0.78))
+			trng.randf_range(0.22, 0.28), trng.randf_range(-0.03, 0.23))
 		var tx := tdir.cross(Vector3.FORWARD).normalized()
 		var tz := tdir.cross(tx).normalized()
 		var sc := trng.randf_range(0.55, 0.9)
@@ -9028,7 +9380,7 @@ func _sheep() -> Dictionary:
 	var top_mat := _wool_material(Color(0.98, 0.96, 0.93), rng.randf_range(0, TAU))
 	top_mmi.material_override = top_mat
 	wool_mats.append(top_mat)
-	mob.add_child(top_mmi)
+	head_pivot.add_child(top_mmi)
 	# soft blob shadow (parts cast no sun shadow: web FPS)
 	var blob := SphereMesh.new()
 	blob.radial_segments = 12
@@ -9043,7 +9395,9 @@ func _sheep() -> Dictionary:
 	head_sph.rings = 10
 	head_sph.radius = 0.3
 	head_sph.height = 0.58
-	_part(mob, head_sph, Vector3(0, 0.72, 0.72), face_c, Vector3(0.95, 0.92, 0.9))
+	_part(head_pivot, head_sph, Vector3(0, 0, 0.17), face_c, Vector3(0.95, 0.92, 0.9))
+	var ears: Array = []
+	var sheep_eyes: Array = []
 	for side in [-1.0, 1.0]:
 		# floppy ears
 		var ear := SphereMesh.new()
@@ -9051,30 +9405,31 @@ func _sheep() -> Dictionary:
 		ear.rings = 10
 		ear.radius = 0.14
 		ear.height = 0.27
-		var e := _part(mob, ear, Vector3(side * 0.32, 0.82, 0.66), face_c,
+		var e := _part(head_pivot, ear, Vector3(side * 0.32, 0.10, 0.11), face_c,
 			Vector3(1.15, 0.5, 0.75))
 		e.rotation.z = side * -0.85
+		ears.append(e)
 		# big glossy eyes with a white highlight
 		var eye := SphereMesh.new()
 		eye.radial_segments = 14  # low-poly: web FPS fix
 		eye.rings = 10
 		eye.radius = 0.075
 		eye.height = 0.15
-		_part(mob, eye, Vector3(side * 0.14, 0.78, 0.97), Color(0.06, 0.05, 0.06),
-			Vector3(1, 1.25, 0.55))
+		sheep_eyes.append(_part(head_pivot, eye, Vector3(side * 0.14, 0.06, 0.42), Color(0.06, 0.05, 0.06),
+			Vector3(1, 1.25, 0.55)))
 		var hl := SphereMesh.new()
 		hl.radial_segments = 14  # low-poly: web FPS fix
 		hl.rings = 10
 		hl.radius = 0.028
 		hl.height = 0.055
-		_part(mob, hl, Vector3(side * 0.115, 0.83, 1.02), Color(1, 1, 1))
+		_part(head_pivot, hl, Vector3(side * 0.115, 0.11, 0.47), Color(1, 1, 1))
 		# blush cheeks
 		var cheek := SphereMesh.new()
 		cheek.radial_segments = 14  # low-poly: web FPS fix
 		cheek.rings = 10
 		cheek.radius = 0.07
 		cheek.height = 0.13
-		_part(mob, cheek, Vector3(side * 0.22, 0.66, 0.93),
+		_part(head_pivot, cheek, Vector3(side * 0.22, -0.06, 0.38),
 			Color(0.98, 0.62, 0.62), Vector3(1, 0.7, 0.4))
 	# tiny mouth
 	var mouth := SphereMesh.new()
@@ -9082,7 +9437,7 @@ func _sheep() -> Dictionary:
 	mouth.rings = 10
 	mouth.radius = 0.035
 	mouth.height = 0.07
-	_part(mob, mouth, Vector3(0, 0.62, 0.99), Color(0.25, 0.18, 0.18),
+	_part(head_pivot, mouth, Vector3(0, -0.10, 0.44), Color(0.25, 0.18, 0.18),
 		Vector3(1.3, 0.6, 0.5))
 	# short legs with hooves
 	var legs: Array = []
@@ -9105,7 +9460,8 @@ func _sheep() -> Dictionary:
 			_part(pivot, hoof, Vector3(0, -0.4, 0.02), Color(0.3, 0.25, 0.24),
 				Vector3(1, 0.55, 1.15))
 			legs.append(pivot)
-	return {"node": mob, "legs": legs, "wool_mats": wool_mats}
+	return {"node": mob, "legs": legs, "wool_mats": wool_mats,
+		"head": head_pivot, "ears": ears, "eyes": sheep_eyes}
 
 func _build_mobs() -> void:
 	# three sheep on the meadow in front of spawn, faces toward the player,
@@ -9117,7 +9473,8 @@ func _build_mobs() -> void:
 		mob0.rotation.y = 0.0
 		add_child(mob0)
 		mobs.append({"node": mob0, "legs": built0["legs"],
-			"wool_mats": built0["wool_mats"], "dir": 0.0,
+			"wool_mats": built0["wool_mats"], "head": built0["head"],
+			"ears": built0["ears"], "eyes": built0["eyes"], "dir": 0.0,
 			"timer": rng.randf_range(3.0, 6.0), "vel": Vector3.ZERO,
 			"phase": rng.randf_range(0, TAU), "speed": 0.55})
 	for i in 42:
@@ -9130,7 +9487,8 @@ func _build_mobs() -> void:
 		mob.position = Vector3(x, height_at(x, z), z)
 		add_child(mob)
 		mobs.append({"node": mob, "legs": built["legs"],
-			"wool_mats": built["wool_mats"],
+			"wool_mats": built["wool_mats"], "head": built["head"],
+			"ears": built["ears"], "eyes": built["eyes"],
 			"dir": rng.randf_range(0, TAU), "timer": rng.randf_range(1, 4),
 			"vel": Vector3.ZERO, "phase": rng.randf_range(0, TAU)})
 
@@ -11218,25 +11576,31 @@ func _villager(shirt: Color, hat: Color) -> Dictionary:
 	plank.size = Vector3(0.14, 0.9, 0.3)
 	var plank_mi := _part(arms[0], plank, Vector3(-0.08, -0.55, 0.12), Color(0.72, 0.52, 0.3))
 	plank_mi.visible = false
+	# head pivot (v0.143): gaze turns it, eyes blink
+	var head_pivot := Node3D.new()
+	head_pivot.position = Vector3(0, 1.72, 0)
+	node.add_child(head_pivot)
 	var head := SphereMesh.new()
 	head.radius = 0.27
 	head.height = 0.54
-	_part(node, head, Vector3(0, 1.88, 0), skin)
+	_part(head_pivot, head, Vector3(0, 0.16, 0), skin)
+	var v_eyes: Array = []
 	for sx in [-0.1, 0.1]:
 		var eye := SphereMesh.new()
 		eye.radius = 0.04
 		eye.height = 0.08
-		_part(node, eye, Vector3(sx, 1.92, 0.24), Color(0.08, 0.07, 0.07))
+		v_eyes.append(_part(head_pivot, eye, Vector3(sx, 0.20, 0.24),
+			Color(0.08, 0.07, 0.07)))
 	var brim := CylinderMesh.new()
 	brim.top_radius = 0.46
 	brim.bottom_radius = 0.48
 	brim.height = 0.06
-	_part(node, brim, Vector3(0, 2.12, 0), hat)
+	_part(head_pivot, brim, Vector3(0, 0.40, 0), hat)
 	var crown := CylinderMesh.new()
 	crown.top_radius = 0.24
 	crown.bottom_radius = 0.3
 	crown.height = 0.26
-	_part(node, crown, Vector3(0, 2.27, 0), hat.darkened(0.08))
+	_part(head_pivot, crown, Vector3(0, 0.55, 0), hat.darkened(0.08))
 	# scaffold the builder stands on for high work (roof rows)
 	var scaffold := Node3D.new()
 	var deck := BoxMesh.new()
@@ -11252,7 +11616,7 @@ func _villager(shirt: Color, hat: Color) -> Dictionary:
 	scaffold.visible = false
 	add_child(scaffold)
 	return {"node": node, "legs": legs, "arms": arms, "plank": plank_mi,
-		"scaffold": scaffold}
+		"scaffold": scaffold, "head": head_pivot, "eyes": v_eyes}
 
 func _add_villager(home: Vector2, shirt: Color) -> void:
 	var built := _villager(shirt, Color(0.92, 0.78, 0.42))
@@ -11261,6 +11625,8 @@ func _add_villager(home: Vector2, shirt: Color) -> void:
 	add_child(node)
 	villagers.append({"node": node, "legs": built["legs"], "arms": built["arms"],
 		"plank": built["plank"], "scaffold": built["scaffold"],
+		"head": built["head"], "eyes": built["eyes"],
+		"blink_t": rng.randf_range(1.5, 4.5), "look_yaw": 0.0, "look_pitch": 0.0,
 		"home": home, "target": {}, "work_t": 0.0, "phase": rng.randf_range(0, TAU),
 		"dir": rng.randf_range(0, TAU), "timer": rng.randf_range(1.0, 3.0),
 		"flee": 0.0, "flee_dir": 0.0, "stand": Vector3.ZERO,
@@ -11317,6 +11683,7 @@ func _update_villagers(delta: float) -> void:
 		var working := false
 		var dancing := false
 		var fleeing := false
+		var prev_pos := node.position  # v0.143: real speed drives gait
 		if float(v["flee"]) > 0.0:
 			fleeing = true
 			v["flee"] = float(v["flee"]) - delta
@@ -11469,9 +11836,16 @@ func _update_villagers(delta: float) -> void:
 				scaffold.visible = false
 				node.position.y = gy
 		else:
-			node.position.y = gy + (absf(sin(float(v["phase"]) * 1.6)) * 0.22 if dancing else 0.0)
+			var bob := absf(sin(float(v["phase"]))) * 0.045 if moving else 0.0
+			node.position.y = gy + bob \
+				+ (absf(sin(float(v["phase"]) * 1.6)) * 0.22 if dancing else 0.0)
+		# gait follows actual speed: stroll, haul and flee differ
+		var move_speed := Vector2(node.position.x - prev_pos.x,
+			node.position.z - prev_pos.z).length() / maxf(delta, 0.001)
+		v["move_speed"] = move_speed
 		# limbs: walk swing, hammer swing while working, arms up dancing
-		v["phase"] = float(v["phase"]) + delta * (9.0 if working else 7.0)
+		v["phase"] = float(v["phase"]) + delta * (9.0 if working \
+			else 3.2 + move_speed * 2.1)
 		var ph: float = v["phase"]
 		var legs: Array = v["legs"]
 		var arms: Array = v["arms"]
@@ -11492,7 +11866,7 @@ func _update_villagers(delta: float) -> void:
 			(legs[0] as Node3D).rotation.x = 0.08
 			(legs[1] as Node3D).rotation.x = -0.08
 		elif moving:
-			var sw := sin(ph) * 0.55
+			var sw := sin(ph) * clampf(0.34 + move_speed * 0.13, 0.4, 0.88)
 			(legs[0] as Node3D).rotation.x = sw
 			(legs[1] as Node3D).rotation.x = -sw
 			(arms[0] as Node3D).rotation.x = -sw * 0.7
@@ -11502,6 +11876,183 @@ func _update_villagers(delta: float) -> void:
 			(legs[1] as Node3D).rotation.x = 0.0
 			(arms[0] as Node3D).rotation.x = sin(ph * 0.4) * 0.08
 			(arms[1] as Node3D).rotation.x = -sin(ph * 0.4) * 0.08
+		# gaze (v0.143): head turns to the work, or to the player
+		# standing nearby when idle; smooth, never snaps round
+		var want_yaw := 0.0
+		var want_pitch := 0.0
+		if working and not (v["target"] as Dictionary).is_empty():
+			var tp4: Vector3 = v["target"]["pos"]
+			want_pitch = clampf((node.position.y + 1.7 - tp4.y) * 0.35,
+				-0.45, 0.55)
+		elif dancing:
+			want_yaw = sin(ph * 0.8) * 0.5
+			want_pitch = -0.22
+		elif not moving and not fleeing and player:
+			var to_p := player.position - node.position
+			to_p.y = 0.0
+			if to_p.length() < 6.5 and to_p.length() > 0.05:
+				want_yaw = clampf(wrapf(atan2(to_p.x, to_p.z)
+					- node.rotation.y, -PI, PI), -0.85, 0.85)
+				want_pitch = -0.06
+				v["looked_at_player"] = true
+		var ly := lerpf(float(v.get("look_yaw", 0.0)), want_yaw,
+			minf(1.0, delta * 5.0))
+		var lp := lerpf(float(v.get("look_pitch", 0.0)), want_pitch,
+			minf(1.0, delta * 5.0))
+		v["look_yaw"] = ly
+		v["look_pitch"] = lp
+		if v.has("head"):
+			var hp: Node3D = v["head"]
+			hp.rotation.y = ly
+			hp.rotation.x = lp
+		# blink: lids shut for a beat every few seconds
+		v["blink_t"] = float(v.get("blink_t", 3.0)) - delta
+		if float(v["blink_t"]) <= 0.0:
+			v["blink_t"] = rng.randf_range(2.2, 5.0)
+			v["blinking"] = 0.13
+		v["blinking"] = maxf(0.0, float(v.get("blinking", 0.0)) - delta)
+		if v.has("eyes"):
+			for eye_node in v["eyes"]:
+				(eye_node as Node3D).scale.y = \
+					0.12 if float(v["blinking"]) > 0.0 else 1.0
+
+# ---------- sheep behaviour (v0.143) ----------
+# Walk (diagonal trot), graze head-down, watch a close player,
+# step away when crowded. Extracted from _process so the
+# selftest can step it deterministically.
+func _update_sheep(delta: float, tsec: float) -> void:
+	for m in mobs:
+		var node: Node3D = m["node"]
+		var vel: Vector3 = m["vel"]
+		if vel.length() > 0.5:
+			vel.y -= 24.0 * delta
+			node.position += vel * delta
+			node.rotation.z += delta * 6.0
+			var gy: float = m.get("under_y", height_at(node.position.x, node.position.z))
+			if node.position.y <= gy:
+				node.position.y = gy
+				node.rotation.z = 0
+				vel = Vector3.ZERO
+			m["vel"] = vel
+			_wool_sway(m, delta, node.transform.basis.inverse() * vel,
+				Vector3.ZERO, 0.03 + rain_level * 0.05)
+			continue
+		var mode := String(m.get("mode", "walk"))
+		var head: Node3D = m.get("head")
+		# a close player interrupts grazing/walking: head up, watch;
+		# crowding makes the sheep step away from him
+		var player_dist := 99.0
+		var to_player := Vector3.ZERO
+		if player:
+			to_player = player.position - node.position
+			to_player.y = 0.0
+			player_dist = to_player.length()
+		if m.has("wool_mats") and player_dist < 4.0 and mode != "look" \
+				and float(m.get("look_cool", 0.0)) <= 0.0:
+			mode = "look"
+			m["mode"] = mode
+			m["timer"] = rng.randf_range(1.0, 1.8)
+			m["looks"] = int(m.get("looks", 0)) + 1
+		m["look_cool"] = maxf(0.0, float(m.get("look_cool", 0.0)) - delta)
+		m["timer"] = float(m["timer"]) - delta
+		if float(m["timer"]) <= 0.0:
+			if mode == "walk" and m.has("wool_mats") and rng.randf() < 0.55:
+				mode = "graze"
+				m["timer"] = rng.randf_range(2.5, 5.0)
+				m["grazes"] = int(m.get("grazes", 0)) + 1
+			else:
+				if mode == "look":
+					m["look_cool"] = rng.randf_range(3.0, 6.0)
+				mode = "walk"
+				m["timer"] = rng.randf_range(1.5, 4.0)
+				m["dir"] = rng.randf_range(0, TAU)
+			m["mode"] = mode
+		var spd := 0.0
+		if mode == "walk":
+			spd = float(m.get("speed", 1.1))
+			var dir: float = m["dir"]
+			node.position.x += sin(dir) * delta * spd
+			node.position.z += cos(dir) * delta * spd
+			node.rotation.y = dir
+		elif mode == "look" and player_dist < 1.6 and player_dist > 0.01:
+			# crowded: shuffle away, still facing the player
+			spd = 0.8
+			var away := -to_player / player_dist
+			node.position.x += away.x * delta * spd
+			node.position.z += away.z * delta * spd
+		if m.has("bounds"):
+			var b: Rect2 = m["bounds"]
+			node.position.x = clampf(node.position.x, b.position.x, b.position.x + b.size.x)
+			node.position.z = clampf(node.position.z, b.position.y, b.position.y + b.size.y)
+		# diagonal trot: opposite legs together, rate tied to speed;
+		# legs settle to still while grazing or watching
+		m["phase"] = float(m.get("phase", 0.0)) + delta * spd * 6.5
+		var swing := sin(float(m["phase"])) * 0.55 if spd > 0.01 else 0.0
+		if m.has("legs"):
+			var legs: Array = m["legs"]
+			for li in legs.size():
+				var target_rot := swing if li == 0 or li == 3 else -swing
+				var leg := legs[li] as Node3D
+				leg.rotation.x = lerpf(leg.rotation.x, target_rot,
+					minf(1.0, delta * 14.0))
+		var ground_y: float = m.get("under_y",
+			height_at(node.position.x, node.position.z))
+		node.position.y = ground_y \
+			+ (absf(sin(float(m["phase"]))) * 0.035 if spd > 0.01 else 0.0)
+		node.rotation.z = sin(float(m["phase"])) * 0.03 if spd > 0.01 else 0.0
+		# head: down nibbling while grazing, up watching the player,
+		# gentle bob while walking; ears flick now and then
+		if head:
+			var want_pitch := 0.0
+			var want_yaw := 0.0
+			if mode == "graze":
+				want_pitch = 0.82 + sin(tsec * 5.0
+					+ float(m.get("phase", 0.0))) * 0.07
+			elif mode == "look" and player_dist > 0.05:
+				want_yaw = clampf(wrapf(atan2(to_player.x, to_player.z)
+					- node.rotation.y, -PI, PI), -0.95, 0.95)
+				want_pitch = -0.10
+			elif mode == "walk":
+				want_pitch = 0.12 + sin(float(m["phase"]) * 2.0) * 0.05
+			head.rotation.x = lerpf(head.rotation.x, want_pitch,
+				minf(1.0, delta * 4.5))
+			head.rotation.y = lerpf(head.rotation.y, want_yaw,
+				minf(1.0, delta * 5.0))
+		m["ear_t"] = float(m.get("ear_t", rng.randf_range(2.0, 6.0))) - delta
+		if float(m["ear_t"]) <= 0.0:
+			m["ear_t"] = rng.randf_range(2.0, 7.0)
+			m["ear_flick"] = 0.22
+			m["ear_side"] = rng.randi_range(0, 1)
+		m["ear_flick"] = maxf(0.0, float(m.get("ear_flick", 0.0)) - delta)
+		if m.has("ears"):
+			var ears: Array = m["ears"]
+			for ei in ears.size():
+				var side := -1.0 if ei == 0 else 1.0
+				var flick := 0.0
+				if float(m["ear_flick"]) > 0.0 \
+						and int(m.get("ear_side", 0)) == ei:
+					flick = sin(float(m["ear_flick"]) / 0.22 * PI) * 0.55
+				(ears[ei] as Node3D).rotation.z = side * (-0.85 - flick)
+		# blink, same rhythm as the villagers
+		m["blink_t"] = float(m.get("blink_t", rng.randf_range(2.0, 5.0))) - delta
+		if float(m["blink_t"]) <= 0.0:
+			m["blink_t"] = rng.randf_range(2.2, 5.5)
+			m["blinking"] = 0.13
+		m["blinking"] = maxf(0.0, float(m.get("blinking", 0.0)) - delta)
+		if m.has("eyes"):
+			for eye_node in m["eyes"]:
+				(eye_node as Node3D).scale.y = \
+					0.12 if float(m["blinking"]) > 0.0 else 1.25
+		# coat lags the walk cycle and any player bump (v0.134)
+		var bounce := absf(sin(float(m.get("phase", 0.0)))) * spd
+		var contact := Vector3.ZERO
+		if player and player_dist > 0.01 and player_dist < 1.5:
+			contact = node.transform.basis.inverse() \
+				* (-to_player / player_dist) * (1.5 - player_dist) * 0.10
+		_wool_sway(m, delta,
+			Vector3(0, bounce * 0.55, spd), contact,
+			0.012 + rain_level * 0.055
+			+ 0.010 * (0.5 + 0.5 * sin(tsec * 0.6 + node.position.x * 0.05)))
 
 # ---------- HUD ----------
 func _build_hud() -> void:
@@ -11563,7 +12114,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.140 起動中…"
+	debug_label.text = "DEBUG v0.150 起動中…"
 	layer.add_child(debug_label)
 	# crosshair is only an aid (v0.103): tap/click anywhere digs there
 	var cross := Label.new()
@@ -12047,6 +12598,144 @@ func _update_hud() -> void:
 		help_label.offset_left = 154.0 if DisplayServer.window_get_size().x < 620 else 16.0
 
 # ---------- destruction ----------
+# ---------- airborne fines (v0.142) ----------
+# Dust, sawdust and leaf flakes: the fine fraction of broken
+# material. Each mote is a real little body in the air with its
+# own velocity - drag slows it, gravity (or near-none, for dust)
+# pulls it, and the same wind field that bends the grass
+# (v0.136) carries it downwind. Leaves flutter and sway as they
+# fall. Capped so a collapsing house cannot flood the scene.
+func _dust_color(mat: String) -> Color:
+	match mat:
+		"sand": return Color(0.87, 0.78, 0.58)
+		"rock": return Color(0.62, 0.62, 0.64)
+		"snow": return Color(0.96, 0.97, 1.0)
+		"mud": return Color(0.36, 0.28, 0.20)
+		"grass": return Color(0.52, 0.48, 0.32)
+		_: return Color(0.62, 0.52, 0.38)  # dirt
+
+func _spawn_motes(pos: Vector3, color: Color, count: int,
+		kind: String, speed: float, life: float, size: float,
+		alpha: float) -> void:
+	if count <= 0:
+		return
+	if mote_mesh_dust == null:
+		mote_mesh_dust = SphereMesh.new()
+		mote_mesh_dust.radius = 0.5
+		mote_mesh_dust.height = 1.0
+		mote_mesh_dust.radial_segments = 8
+		mote_mesh_dust.rings = 4
+		mote_mesh_flake = BoxMesh.new()
+		mote_mesh_flake.size = Vector3(1.0, 0.07, 0.68)
+	for i in count:
+		var node := MeshInstance3D.new()
+		node.mesh = mote_mesh_dust if kind == "dust" else mote_mesh_flake
+		var mat := _mat()
+		var c := color
+		c = c.lightened(rng.randf_range(0.0, 0.12)) if rng.randf() < 0.5 \
+			else c.darkened(rng.randf_range(0.0, 0.12))
+		c.a = alpha
+		mat.albedo_color = c
+		mat.roughness = 1.0
+		if alpha < 0.99:
+			mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED \
+				if kind == "dust" else BaseMaterial3D.SHADING_MODE_PER_PIXEL
+		node.material_override = mat
+		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var spread := 0.35 if kind != "leaf" else 1.1
+		node.position = pos + Vector3(rng.randf_range(-spread, spread),
+			rng.randf_range(-0.08, 0.22), rng.randf_range(-spread, spread))
+		node.rotation = Vector3(rng.randf_range(0, TAU),
+			rng.randf_range(0, TAU), rng.randf_range(0, TAU))
+		var sc := size * rng.randf_range(0.7, 1.45)
+		node.scale = Vector3(sc, sc * (0.62 if kind == "dust" else 1.0), sc)
+		add_child(node)
+		var ang := rng.randf_range(0, TAU)
+		var vel := Vector3(cos(ang), 0, sin(ang)) \
+			* speed * rng.randf_range(0.25, 1.0)
+		vel.y = rng.randf_range(0.25, 1.0) * speed * 0.55
+		if kind == "leaf":
+			vel.y = rng.randf_range(-0.25, 0.35)
+		motes.append({"node": node, "vel": vel, "age": 0.0,
+			"life": life * rng.randf_range(0.7, 1.3), "kind": kind,
+			"size": sc, "alpha": alpha,
+			"spin": Vector3(rng.randf_range(-3, 3), rng.randf_range(-3, 3),
+				rng.randf_range(-3, 3)),
+			"phase": rng.randf_range(0, TAU)})
+		mote_counts[kind] = int(mote_counts.get(kind, 0)) + 1
+	while motes.size() > 300:
+		var old: Dictionary = motes.pop_front()
+		if is_instance_valid(old["node"]):
+			(old["node"] as Node).queue_free()
+
+func _update_motes(delta: float) -> void:
+	var wind_v := Vector3(wind_dir.x, 0, wind_dir.y) * wind_strength
+	for i in range(motes.size() - 1, -1, -1):
+		var m: Dictionary = motes[i]
+		var node: MeshInstance3D = m["node"]
+		if not is_instance_valid(node):
+			motes.remove_at(i)
+			continue
+		m["age"] = float(m["age"]) + delta
+		var k := float(m["age"]) / float(m["life"])
+		if k >= 1.0:
+			node.queue_free()
+			motes.remove_at(i)
+			continue
+		var vel: Vector3 = m["vel"]
+		match str(m["kind"]):
+			"dust":
+				# drag to a near stop, then drift with the wind
+				# and settle slowly; the puff expands as it thins
+				vel = vel.lerp(wind_v * 0.85, clampf(delta * 1.6, 0, 1))
+				vel.y = move_toward(vel.y, -0.06, delta * 0.55)
+				var grow := float(m["size"]) * (1.0 + k * 1.9)
+				node.scale = Vector3(grow, grow * 0.62, grow)
+			"sawdust":
+				vel.y -= 3.4 * delta
+				vel.x = move_toward(vel.x, wind_v.x * 0.5, delta * 1.2)
+				vel.z = move_toward(vel.z, wind_v.z * 0.5, delta * 1.2)
+			"leaf":
+				# a leaf falls at its own slow rate, swaying side
+				# to side and riding the wind like the grass bends
+				var ph := float(m["phase"]) + float(m["age"]) * 5.2
+				vel.y = move_toward(vel.y, -0.55, delta * 2.2)
+				vel.x = move_toward(vel.x,
+					wind_v.x * 0.9 + sin(ph) * 0.55, delta * 2.6)
+				vel.z = move_toward(vel.z,
+					wind_v.z * 0.9 + cos(ph * 0.83) * 0.55, delta * 2.6)
+		m["vel"] = vel
+		node.position += vel * delta
+		var spin: Vector3 = m["spin"]
+		node.rotation += spin * delta * (0.35 if str(m["kind"]) == "dust" else 1.0)
+		# fade in fast, out slow - no popping at either end
+		var fade := clampf(k / 0.12, 0.0, 1.0) * (1.0 - smoothstep(0.55, 1.0, k))
+		var mat := node.material_override as StandardMaterial3D
+		if mat != null and mat.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA:
+			var c := mat.albedo_color
+			c.a = float(m["alpha"]) * fade
+			mat.albedo_color = c
+		elif k > 0.9:
+			node.scale = node.scale * 0.92
+
+func _dig_dust(center: Vector3, radius: float, power: int) -> void:
+	# v0.142: how much dust a scoop raises depends on what it cut
+	# and how wet it is - soaked soil and mud clump, dry sand and
+	# rock powder, snow puffs white
+	var mat := _step_material(center.x, center.z)
+	var base := 7.0 + radius * 7.0 + float(power) * 1.5
+	match mat:
+		"sand": base *= 1.5
+		"rock": base *= 1.25
+		"snow": base *= 1.35
+		"grass": base *= 0.55
+		"mud": base *= 0.12
+	var dry := 1.0 - ground_wetness * (0.35 if mat == "snow" else 0.88)
+	_spawn_motes(center + Vector3(0, 0.12, 0), _dust_color(mat),
+		maxi(2, int(round(base * dry))), "dust",
+		0.8 + radius * 0.55, 1.5, 0.16 + radius * 0.07, 0.15)
+
 func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3) -> void:
 	var body := RigidBody3D.new()
 	body.position = pos
@@ -12164,6 +12853,99 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 				get_tree().create_timer(rng.randf_range(24.0, 36.0)).timeout.connect(func() -> void:
 					if is_instance_valid(piece):
 						piece.queue_free())
+	# v0.142: the fracture sheds its fine fraction as dust of the
+	# block's own colour (throttled by the mote cap)
+	_spawn_motes(xf.origin, color.lightened(0.05),
+		clampi(int(size.length() * 5.0), 3, 14), "dust",
+		1.15, 1.6, 0.22, 0.15)
+
+
+# ---------- tool weight swing (v0.144) ----------
+func _swing_spec(level: int) -> Dictionary:
+	return TOOL_SWING[clampi(level, 0, TOOL_SWING.size() - 1)]
+
+func _swing_total(level: int) -> float:
+	var sp := _swing_spec(level)
+	return float(sp["wind"]) + float(sp["strike"]) + float(sp["recover"])
+
+func _swing_impact_time(level: int) -> float:
+	var sp := _swing_spec(level)
+	return float(sp["wind"]) + float(sp["strike"])
+
+# Pose along the swing: 0 rest, negative hauled back in the
+# wind-up, 1.0 at impact, then a damped spring back through rest
+# (heavier tools overshoot more and settle slower).
+func _swing_pose(level: int, t: float) -> float:
+	var sp := _swing_spec(level)
+	var wind := float(sp["wind"])
+	var strike := float(sp["strike"])
+	var recover := float(sp["recover"])
+	if t < wind:
+		var u := t / wind
+		return -0.38 * (1.0 - pow(1.0 - u, 2.0))
+	if t < wind + strike:
+		var u := (t - wind) / strike
+		return lerpf(-0.38, 1.0, u * u)  # accelerates into the hit
+	var u := clampf((t - wind - strike) / recover, 0.0, 1.0)
+	var damp := lerpf(3.2, 1.6, clampf(float(sp["kg"]) / 14.0, 0.0, 1.0))
+	return exp(-damp * u) * cos(u * PI * 1.15)
+
+func _land_recoil(strength: float) -> void:
+	# a solid hit kicks the hand and camera back; the spring in
+	# _update_tool_swing brings them home with an overshoot
+	last_recoil = strength
+	recoil_vel += strength * 2.6
+
+func _update_tool_swing(delta: float) -> void:
+	if not tool_view:
+		return
+	var was := swing_time
+	swing_time += delta
+	if pending_hit_t >= 0.0 and was < pending_hit_t \
+			and swing_time >= pending_hit_t:
+		pending_hit_t = -1.0
+		_smash_hit(pending_from, pending_dir, pending_screen)
+	var sp := _swing_spec(swing_level if swing_time < 2.0 else tool_level)
+	var pose := _swing_pose(swing_level, swing_time) \
+		if swing_time < _swing_total(swing_level) else 0.0
+	var arc := float(sp["arc"])
+	# recoil spring (stiffer for light tools, wallowing for heavy)
+	var stiff := lerpf(90.0, 34.0, clampf(float(sp["kg"]) / 14.0, 0.0, 1.0))
+	recoil_vel += (-stiff * recoil_pos - 7.0 * recoil_vel) * delta
+	recoil_pos += recoil_vel * delta
+	# look lag: the held mass trails yaw/pitch changes, then catches up
+	var dyaw := wrapf(yaw - prev_yaw, -PI, PI)
+	var dpitch := pitch - prev_pitch
+	prev_yaw = yaw
+	prev_pitch = pitch
+	var lag_gain := clampf(0.25 + float(sp["kg"]) * 0.16, 0.25, 2.2)
+	tool_lag_vel += (-42.0 * tool_lag - 8.0 * tool_lag_vel) * delta \
+		- Vector2(dyaw, dpitch) * lag_gain * 6.0
+	tool_lag = (tool_lag + tool_lag_vel * delta).limit_length(0.22)
+	# walking bob, phase-lagged and damped by the mass in hand
+	var spd := 0.0
+	if player:
+		spd = Vector2(player.velocity.x, player.velocity.z).length()
+	if spd > 0.4 and player.is_on_floor():
+		bob_phase += delta * spd * 1.9
+	var bob_amp := 0.012 / (1.0 + float(sp["kg"]) * 0.35) \
+		* clampf(spd / 4.0, 0.0, 1.0)
+	var bob := sin(bob_phase * 2.0) * bob_amp
+	tool_view.rotation_degrees = Vector3(
+		-18.0 - pose * arc + recoil_pos * 26.0 + tool_lag.y * 30.0,
+		-12.0 + tool_lag.x * 34.0,
+		24.0 - pose * arc * 0.32 + recoil_pos * 9.0)
+	tool_view.position = Vector3(
+		0.44 - pose * 0.20 + tool_lag.x * 0.10,
+		-0.40 + pose * 0.16 + recoil_pos * 0.05 + bob,
+		-1.0 - pose * 0.15 + recoil_pos * 0.06)
+	_sync_tool_view()
+	var ts: float = [1.0, 1.02, 1.0, 1.05, 1.0, 1.08, 1.12][clampi(tool_level, 0, 6)]
+	tool_view.scale = Vector3.ONE * ts * 0.62
+	# the kick reaches the camera too, small and brief
+	if camera:
+		camera.rotation.x = pitch + recoil_pos * 0.045
+		camera.rotation.z = recoil_pos * 0.02
 
 
 func smash(screen_pos := Vector2(-1, -1)) -> void:
@@ -12200,25 +12982,36 @@ func smash(screen_pos := Vector2(-1, -1)) -> void:
 		4:
 			_use_jerrycan()
 			return
+	# v0.144: the swing starts now, the hit lands when the strike
+	# does. The ray is captured at the tap so turning during the
+	# wind-up does not move the hit; heavier tools take longer to
+	# land and longer before the next swing (cooldown below).
 	swing_t = 0.0
-	var tool: Dictionary = TOOLS[tool_level]
+	swing_time = 0.0
+	swing_level = tool_level
+	smash_cooldown = maxf(0.24, _swing_total(tool_level) * 0.9)
+	pending_from = camera.global_position
+	pending_dir = -camera.global_transform.basis.z
+	if screen_pos.x >= 0.0:
+		pending_from = camera.project_ray_origin(screen_pos)
+		pending_dir = camera.project_ray_normal(screen_pos)
+	pending_screen = screen_pos
+	pending_hit_t = _swing_impact_time(tool_level)
+
+func _smash_hit(from: Vector3, dir: Vector3,
+		screen_pos: Vector2) -> void:
+	var tool: Dictionary = TOOLS[swing_level]
 	var radius: float = tool["radius"]
 	var reach: float = tool.get("reach", 4.5)
-	# v0.103 (user correction): dig where the finger/cursor pressed,
-	# anywhere on screen except buttons. The + is only an aid; with
-	# no screen position (keys / captured mouse) the centre is used.
-	var from := camera.global_position
-	var dir := -camera.global_transform.basis.z
-	if screen_pos.x >= 0.0:
-		from = camera.project_ray_origin(screen_pos)
-		dir = camera.project_ray_normal(screen_pos)
+	var recoil := float(_swing_spec(swing_level)["recoil"])
 	for m in monsters:
 		var mnode: Node3D = m["node"]
 		var mcenter := mnode.position + Vector3(0, 0.55, 0)
 		var along := clampf((mcenter - from).dot(dir), 0.0, reach)
 		if (from + dir * along).distance_to(mcenter) < 1.05:
+			_land_recoil(recoil)
 			_explode(mnode.position + Vector3(0, 0.4, 0), radius,
-				int(tool["power"]), tool_level,
+				int(tool["power"]), swing_level,
 				atan2(-(mnode.position.x - player.position.x),
 					-(mnode.position.z - player.position.z)))
 			return
@@ -12228,6 +13021,7 @@ func smash(screen_pos := Vector2(-1, -1)) -> void:
 	query.exclude = [player.get_rid()]
 	var hit := space.intersect_ray(query)
 	if not hit:
+		_land_recoil(recoil * 0.08)
 		if screen_pos.x >= 0.0:
 			_show_notice("そこには届かない。近くの地面・壁・物をタップ")
 		return
@@ -12239,6 +13033,7 @@ func smash(screen_pos := Vector2(-1, -1)) -> void:
 			_show_notice("遠すぎる！%sは%.0fm先まで。近づいて掘ろう"
 				% [tool["name"], reach])
 			return
+		_land_recoil(recoil * 0.8)
 		_chop_tree(tree_records[int(hit_body.get_meta("tree_idx"))],
 			center, int(tool["power"]), dir)
 		return
@@ -12251,7 +13046,8 @@ func smash(screen_pos := Vector2(-1, -1)) -> void:
 		return
 	var dig_yaw := atan2(-(center.x - player.position.x),
 		-(center.z - player.position.z))
-	_explode(center, radius, int(tool["power"]), tool_level, dig_yaw)
+	_land_recoil(recoil)
+	_explode(center, radius, int(tool["power"]), swing_level, dig_yaw)
 
 func _explode(center: Vector3, radius: float, power: int = 99,
 		tool_idx := -1, facing := 0.0) -> void:
@@ -12315,7 +13111,13 @@ func _explode(center: Vector3, radius: float, power: int = 99,
 		if power >= 6:
 			_play_sfx("boom")
 		elif tool_idx >= 0:
-			_play_sfx("dig", 1.15 - float(tool_idx) * 0.09)
+			# v0.141: the scoop sounds like what it cuts; soaked
+			# soil digs lower and wetter
+			var dmat := _step_material(center.x, center.z)
+			dig_counts[dmat] = int(dig_counts.get(dmat, 0)) + 1
+			_play_sfx("dig_" + dmat,
+				(1.15 - float(tool_idx) * 0.09)
+				* (1.0 - ground_wetness * 0.18))
 		_rebuild_terrain_region(center, dig_r)
 		_check_cave_breakthrough(center)
 		money += maxi(2, int(radius * 14))
@@ -12342,6 +13144,7 @@ func _explode(center: Vector3, radius: float, power: int = 99,
 		add_child(soil)
 		_fracture_block(soil, center + Vector3(0, -0.4, 0), 2.0, 60.0, "土")
 		soil.queue_free()
+		_dig_dust(center, radius, power)
 	if not changed and power >= 6:
 		_play_sfx("boom")
 	_explode_blocks(center, radius, power, tool_idx)
@@ -12828,7 +13631,19 @@ func _walk(delta: float, input_dir: Vector2) -> void:
 		player.velocity.y = 8.5 * (0.75 + 0.25 * _bag_load_factor())
 	player.rotation.y = yaw
 	camera.rotation.x = pitch
+	var before := player.position
 	player.move_and_slide()
+	# v0.141 footsteps: real travel on real ground only - silent
+	# while swimming, climbing a rope, or airborne
+	var travelled := Vector2(player.position.x - before.x,
+		player.position.z - before.z).length()
+	var wading := swim_surf > -900.0 \
+		and player.position.y < swim_surf + 0.45 \
+		and player.position.y > swim_surf - 0.6
+	_update_footsteps(travelled,
+		Vector2(player.velocity.x, player.velocity.z).length(),
+		player.is_on_floor() and not swimming and rope.is_empty(),
+		wading)
 	# safety net: never fall through the world (slow devices can tunnel
 	# through the heightmap between physics frames)
 	var ground_h := height_at(player.position.x, player.position.z)
@@ -12901,13 +13716,7 @@ func _physics_process(delta: float) -> void:
 			if c.position.z < -125.0:
 				c.position.z = 125.0
 	smash_cooldown = maxf(0.0, smash_cooldown - delta)
-	if tool_view:
-		swing_t = minf(1.0, swing_t + delta * 3.2)
-		var sw := sin(swing_t * PI)
-		tool_view.rotation_degrees = Vector3(-18 - sw * 95.0, -12, 24 - sw * 30.0)
-		tool_view.position = Vector3(0.44 - sw * 0.2, -0.4 + sw * 0.18, -1.0 - sw * 0.15)
-		var ts := 1.0 + float(tool_level) * 0.22
-		tool_view.scale = Vector3.ONE * ts * 0.62
+	swing_t = minf(1.0, swing_t + delta * 3.2)
 	if Engine.get_physics_frames() % 30 == 0:
 		_update_fov()
 	for f in fish:
@@ -12932,6 +13741,7 @@ func _physics_process(delta: float) -> void:
 	input_dir = input_dir.limit_length(1.0)
 	_update_weather(delta)
 	_update_wind(delta)
+	_update_motes(delta)
 	_update_pump(delta)
 	_update_river_world(delta)
 	_update_waterwheel(delta)
@@ -12968,17 +13778,19 @@ func _physics_process(delta: float) -> void:
 		camera.rotation.x = pitch
 	else:
 		_walk(delta, input_dir)
+	_update_tool_swing(delta)  # v0.144 mass swing + recoil
 	_update_engine_audio(delta)
 	_update_siren_audio(delta)
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.140 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.150 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
 			player.position.x,
 			player.position.y, player.position.z, height_at(player.position.x, player.position.z),
+			_step_material(player.position.x, player.position.z),
 			"はい" if player.is_on_floor() else "いいえ", mobs.size(), fish.size(), monsters.size(),
 			yaw, pitch, camera.global_position.x, camera.global_position.y,
 			camera.global_position.z, -camera.global_transform.basis.z.x,
@@ -13043,57 +13855,8 @@ func _physics_process(delta: float) -> void:
 		pitch = clampf(pitch + delta * 1.4, -1.35, 1.35)
 	if Input.is_key_pressed(KEY_DOWN):
 		pitch = clampf(pitch - delta * 1.4, -1.35, 1.35)
-	# mobs wander / flee / fly
-	for m in mobs:
-		var node: Node3D = m["node"]
-		var vel: Vector3 = m["vel"]
-		if vel.length() > 0.5:
-			vel.y -= 24.0 * delta
-			node.position += vel * delta
-			node.rotation.z += delta * 6.0
-			var gy: float = m.get("under_y", height_at(node.position.x, node.position.z))
-			if node.position.y <= gy:
-				node.position.y = gy
-				node.rotation.z = 0
-				vel = Vector3.ZERO
-			m["vel"] = vel
-			_wool_sway(m, delta, node.transform.basis.inverse() * vel,
-				Vector3.ZERO, 0.03 + rain_level * 0.05)
-		else:
-			m["timer"] -= delta
-			if m["timer"] <= 0.0:
-				m["timer"] = rng.randf_range(1.5, 4.0)
-				m["dir"] = rng.randf_range(0, TAU)
-			var dir: float = m["dir"]
-			var spd: float = m.get("speed", 1.1)
-			node.position.x += sin(dir) * delta * spd
-			node.position.z += cos(dir) * delta * spd
-			if m.has("bounds"):
-				var b: Rect2 = m["bounds"]
-				node.position.x = clampf(node.position.x, b.position.x, b.position.x + b.size.x)
-				node.position.z = clampf(node.position.z, b.position.y, b.position.y + b.size.y)
-			node.position.y = m.get("under_y", height_at(node.position.x, node.position.z))
-			node.rotation.y = dir
-			if m.has("legs"):
-				m["phase"] = float(m.get("phase", 0.0)) + delta * 7.0
-				var swing := sin(float(m["phase"])) * 0.55
-				var legs: Array = m["legs"]
-				for li in legs.size():
-					(legs[li] as Node3D).rotation.x = swing if li % 2 == 0 else -swing
-			# coat lags the walk cycle and any player bump (v0.134)
-			var bounce := absf(sin(float(m.get("phase", 0.0)))) * spd
-			var contact := Vector3.ZERO
-			if player:
-				var to_sheep := node.position - player.position
-				to_sheep.y = 0.0
-				var cd := to_sheep.length()
-				if cd > 0.01 and cd < 1.5:
-					contact = node.transform.basis.inverse() \
-						* (to_sheep / cd) * (1.5 - cd) * 0.10
-			_wool_sway(m, delta,
-				Vector3(0, bounce * 0.55, spd), contact,
-				0.012 + rain_level * 0.055
-				+ 0.010 * (0.5 + 0.5 * sin(tsec * 0.6 + node.position.x * 0.05)))
+	# sheep walk / graze / watch / fly (v0.143)
+	_update_sheep(delta, tsec)
 
 # ---------- dev checks (only with --selftest / --shot=<place> user args) ----------
 func _handle_dev_args() -> void:
@@ -13124,9 +13887,8 @@ func _run_selftest() -> void:
 	check.call("sheep near spawn (%d)" % near_sheep, near_sheep >= 3)
 	var wool_batches := 0
 	for m in mobs:
-		for c in (m["node"] as Node3D).get_children():
-			if c is MultiMeshInstance3D:
-				wool_batches += 1
+		for c in (m["node"] as Node3D).find_children("*", "MultiMeshInstance3D", true, false):
+			wool_batches += 1
 	check.call("sheep wool batched (%d)" % wool_batches, wool_batches >= 120)
 	# v0.134 wool is curl tufts, not spheres: tuft mesh has tapered
 	# strands with dark roots / cream tips, coat layers are instanced
@@ -13148,9 +13910,8 @@ func _run_selftest() -> void:
 		if m.has("wool_mats"):
 			first_sheep = m
 			break
-	for c in (first_sheep["node"] as Node3D).get_children():
-		if c is MultiMeshInstance3D:
-			coat_instances += (c as MultiMeshInstance3D).multimesh.instance_count
+	for c in (first_sheep["node"] as Node3D).find_children("*", "MultiMeshInstance3D", true, false):
+		coat_instances += (c as MultiMeshInstance3D).multimesh.instance_count
 	check.call("sheep coat layered tufts (%d)" % coat_instances,
 		coat_instances >= 200)
 	# sway spring: walking makes the coat trail, then it settles
@@ -13453,6 +14214,43 @@ func _run_selftest() -> void:
 	check.call("spoon viewmodel compact with hollow bowl",
 		tool_view != null and tool_view.scale.x < 0.7
 		and tool_view.get_child_count() >= 3)
+	# v0.145: seven distinct tool shapes, only the equipped shows
+	var shapes_ok := tool_views.size() == TOOLS.size()
+	var part_counts := {}
+	for i in tool_views.size():
+		var c: int = (tool_views[i] as Node3D).get_child_count()
+		part_counts[c] = true
+		if c < 3:
+			shapes_ok = false
+	var saved_lvl := tool_level
+	tool_level = 3
+	_sync_tool_view()
+	var hammer_only: bool = (tool_views[3] as Node3D).visible \
+		and not (tool_views[0] as Node3D).visible
+	tool_level = saved_lvl
+	_sync_tool_view()
+	check.call("seven distinct tool viewmodels (%d part-counts)"
+		% part_counts.size(),
+		shapes_ok and part_counts.size() >= 5 and hammer_only)
+	# v0.144 tool weight: heavier tools wind up longer, land later,
+	# recover slower and kick harder; pose hauls back before impact
+	check.call("hammer lands later than spoon (%.2fs vs %.2fs)"
+		% [_swing_impact_time(3), _swing_impact_time(0)],
+		_swing_impact_time(3) > _swing_impact_time(0) + 0.12
+		and _swing_total(6) > _swing_total(3)
+		and _swing_total(3) > _swing_total(0))
+	check.call("swing pose winds back then strikes (%.2f -> %.2f)"
+		% [_swing_pose(3, 0.18), _swing_pose(3, _swing_impact_time(3))],
+		_swing_pose(3, 0.18) < -0.25
+		and _swing_pose(3, _swing_impact_time(3)) > 0.95
+		and absf(_swing_pose(3, _swing_total(3))) < 0.25)
+	check.call("recoil grows with mass (%.2f/%.2f/%.2f)"
+		% [float(_swing_spec(0)["recoil"]),
+		float(_swing_spec(3)["recoil"]),
+		float(_swing_spec(6)["recoil"])],
+		float(_swing_spec(6)["recoil"]) > float(_swing_spec(3)["recoil"])
+		and float(_swing_spec(3)["recoil"])
+		> float(_swing_spec(0)["recoil"]) * 3.0)
 	check.call("diggable rock face placed (%d)" % diggable_rock_count,
 		diggable_rock_count == 45)
 	var rock_destroyed_before := destroyed
@@ -14853,15 +15651,15 @@ func _run_selftest() -> void:
 		for j in 4:
 			_explode(Vector3(dp.x, height_at(dp.x, dp.z), dp.z),
 				3.4, 99)
-	var gpos0 := ship_pos
+	var graze_pos0 := ship_pos
 	for i in 200:
 		_update_ship(0.25)
 		if not ship_grounded:
 			break
 	check.call("digging shoal refloats ship (moved %.0fm list %.2f)"
-		% [ship_pos.distance_to(gpos0), ship_list],
+		% [ship_pos.distance_to(graze_pos0), ship_list],
 		not ship_grounded and ship_refloats >= 1
-		and ship_pos.distance_to(gpos0) > 14.0 and ship_list < 0.02)
+		and ship_pos.distance_to(graze_pos0) > 14.0 and ship_list < 0.02)
 	day_hour = 9.0
 	_update_daynight(0.0)
 # forklift damage & repair (v0.087): spoon cannot dent it, iron
@@ -15128,11 +15926,16 @@ func _run_selftest() -> void:
 	riding_dozer = false
 	dozer_speed = 0.0
 	# effect sounds (v0.085): dig / crack / boom actually trigger
-	var dig_before := int(sfx_counts["dig"])
+	var dig_before := 0
+	for k in dig_counts:
+		dig_before += int(dig_counts[k])
 	var dig_at2 := Vector3(-2.0, height_at(-2.0, 23.5), 23.5)
 	_explode(dig_at2, 0.55, 1, 0, 0.0)
-	check.call("dig sound on spoon dig",
-		int(sfx_counts["dig"]) > dig_before)
+	var dig_after := 0
+	for k in dig_counts:
+		dig_after += int(dig_counts[k])
+	check.call("dig sound on spoon dig (material %s)" % str(dig_counts.keys()),
+		dig_after > dig_before)
 	sfx_last_msec.clear()
 	var boom_before := int(sfx_counts["boom"])
 	_explode(Vector3(-6.0, height_at(-6.0, 23.5), 23.5), 3.6, 6, 4, 0.0)
@@ -15230,6 +16033,8 @@ func _run_selftest() -> void:
 	camera.rotation.x = pitch
 	smash_cooldown = 0.0
 	smash()
+	for i in 30:  # v0.144: the hit lands at strike time
+		await get_tree().physics_frame
 	check.call("far dig refused with reach notice (%s)" % notice,
 		notice.contains("遠すぎる") and bag_kg == kg_before_far)
 	pitch = -0.55
@@ -15359,6 +16164,8 @@ func _run_selftest() -> void:
 		var destroyed_before_tap := destroyed
 		smash_cooldown = 0.0
 		smash(Vector2(vp_size.x * fx, vp_size.y * 0.75))
+		for i in 40:  # v0.144: hit lands at strike time
+			await get_tree().physics_frame
 		check.call("tap at screen x=%.1f digs there" % fx,
 			destroyed > destroyed_before_tap)
 	var destroyed_before_sky := destroyed
@@ -15366,6 +16173,8 @@ func _run_selftest() -> void:
 	camera.rotation.x = pitch
 	smash_cooldown = 0.0
 	smash(Vector2(vp_size.x * 0.5, vp_size.y * 0.08))
+	for i in 40:
+		await get_tree().physics_frame
 	check.call("tap at sky/far digs nothing, says unreachable (%s)" % notice,
 		destroyed == destroyed_before_sky
 		and (notice.contains("届かない") or notice.contains("遠すぎる")))
@@ -15407,6 +16216,8 @@ func _run_selftest() -> void:
 	tap_up.pressed = false
 	smash_cooldown = 0.0
 	_unhandled_input(tap_up)
+	for i in 40:
+		await get_tree().physics_frame
 	check.call("left-side still tap digs there",
 		destroyed > destroyed_before_tap2)
 	# buttons/hotbar eat their own taps before _unhandled_input
@@ -15999,11 +16810,245 @@ func _run_selftest() -> void:
 		trees_felled == felled_before + 1
 		and int(chop_rec["state"]) == 2 and wood_pieces >= 12
 		and regrowing_trees.any(func(e): return e["rec"] == chop_rec))
+	# v0.141 material sounds: classification follows the terrain
+	# painting rules, wet ground squelches, strides pace steps
+	var mat_found := {}
+	for gx in range(-90, 91, 3):
+		for gz in range(-90, 91, 3):
+			var gmat := _ground_material(float(gx), float(gz))
+			if not mat_found.has(gmat):
+				mat_found[gmat] = Vector2(gx, gz)
+	check.call("ground materials all exist (%s)" % str(mat_found.keys()),
+		mat_found.size() >= 5 and mat_found.has("sand")
+		and mat_found.has("grass") and mat_found.has("rock"))
+	var saved_wet2 := ground_wetness
+	ground_wetness = 0.0
+	var dry_mat := _step_material(0.0, 27.0)
+	ground_wetness = 1.0
+	var wet_mat := _step_material(0.0, 27.0)
+	ground_wetness = saved_wet2
+	check.call("soaked ground squelches (%s -> %s)" % [dry_mat, wet_mat],
+		dry_mat in ["grass", "dirt"] and wet_mat == "mud")
+	var streams_ok := true
+	for kind in ["step_grass", "step_sand", "step_rock", "step_snow",
+			"step_mud", "step_water", "dig_sand", "dig_rock", "dig_mud"]:
+		streams_ok = streams_ok and sfx_streams.has(kind) \
+			and (sfx_streams[kind] as AudioStreamWAV).data.size() > 4000
+	check.call("material sound streams synthesized", streams_ok)
+	var steps_before := 0
+	for k in step_counts:
+		steps_before += int(step_counts[k])
+	step_accum = 0.0
+	for i in 30:
+		_update_footsteps(0.12, 7.0, true, false)  # 3.6 m of walking
+	var steps_after := 0
+	for k in step_counts:
+		steps_after += int(step_counts[k])
+	check.call("stride paces footsteps (%d in 3.6m)"
+		% (steps_after - steps_before),
+		steps_after - steps_before == 1)
+	var air_before := steps_after
+	for i in 30:
+		_update_footsteps(0.12, 7.0, false, false)  # airborne: silent
+	var air_after := 0
+	for k in step_counts:
+		air_after += int(step_counts[k])
+	check.call("no footsteps in the air", air_after == air_before)
+	# v0.142 airborne fines: dry ground dusts, soaked ground does
+	# not; dust expands and drifts downwind; leaves flutter down
+	# slowly; the mote pool is capped
+	var clear_motes := func() -> void:
+		for m in motes:
+			if is_instance_valid(m["node"]):
+				(m["node"] as Node).queue_free()
+		motes.clear()
+	clear_motes.call()
+	var saved_wet3 := ground_wetness
+	ground_wetness = 0.0
+	_dig_dust(Vector3(0, height_at(0, 27), 27), 1.0, 2)
+	var dry_dust := motes.size()
+	clear_motes.call()
+	ground_wetness = 1.0
+	_dig_dust(Vector3(0, height_at(0, 27), 27), 1.0, 2)
+	var wet_dust := motes.size()
+	clear_motes.call()
+	ground_wetness = saved_wet3
+	check.call("dry dig dusts, soaked dig does not (%d vs %d)"
+		% [dry_dust, wet_dust], dry_dust >= 10 and wet_dust <= dry_dust / 4)
+	var saved_wind_dir := wind_dir
+	var saved_wind_str := wind_strength
+	wind_dir = Vector2(1, 0)
+	wind_strength = 1.2
+	_spawn_motes(Vector3(0, 3, 27), Color(0.6, 0.5, 0.4), 1,
+		"dust", 0.2, 3.0, 0.25, 0.32)
+	var dust_node: MeshInstance3D = motes[0]["node"]
+	var dust_x0 := dust_node.position.x
+	var dust_s0 := dust_node.scale.x
+	for i in 60:
+		_update_motes(1.0 / 60.0)
+	check.call("dust expands and drifts downwind (dx %.2f, scale %.2f->%.2f)"
+		% [dust_node.position.x - dust_x0, dust_s0, dust_node.scale.x],
+		dust_node.position.x - dust_x0 > 0.35
+		and dust_node.scale.x > dust_s0 * 1.4)
+	clear_motes.call()
+	_spawn_motes(Vector3(0, 6, 27), Color(0.3, 0.58, 0.24), 1,
+		"leaf", 0.1, 4.0, 0.17, 0.95)
+	var leaf_node: MeshInstance3D = motes[0]["node"]
+	var leaf_y0 := leaf_node.position.y
+	var leaf_x0 := leaf_node.position.x
+	for i in 60:
+		_update_motes(1.0 / 60.0)
+	var leaf_fall := leaf_y0 - leaf_node.position.y
+	check.call("leaf flutters down slowly, rides wind (fall %.2f, dx %.2f)"
+		% [leaf_fall, leaf_node.position.x - leaf_x0],
+		leaf_fall > 0.15 and leaf_fall < 1.1
+		and leaf_node.position.x - leaf_x0 > 0.25)
+	clear_motes.call()
+	wind_dir = saved_wind_dir
+	wind_strength = saved_wind_str
+	_spawn_motes(Vector3(0, 3, 27), Color(0.6, 0.5, 0.4), 420,
+		"dust", 1.0, 2.0, 0.25, 0.3)
+	check.call("mote pool capped (%d)" % motes.size(), motes.size() <= 300)
+	clear_motes.call()
+	var saw_before := int(mote_counts.get("sawdust", 0))
+	var leaf_before := int(mote_counts.get("leaf", 0))
+	for rec in tree_records:
+		if int(rec["state"]) == 0:
+			_chop_tree(rec, (rec["pos"] as Vector3) + Vector3(0, 1, 0),
+				2, Vector3(0, 0, -1))
+			break
+	check.call("chop sprays sawdust and shakes leaves (%d/%d)"
+		% [int(mote_counts.get("sawdust", 0)) - saw_before,
+			int(mote_counts.get("leaf", 0)) - leaf_before],
+		int(mote_counts.get("sawdust", 0)) > saw_before
+		and int(mote_counts.get("leaf", 0)) > leaf_before)
+	clear_motes.call()
+	ground_wetness = 0.0
+	player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+	var heel_before := int(mote_counts.get("dust", 0))
+	step_accum = 99.0
+	_update_footsteps(0.1, 6.0, true, false)
+	ground_wetness = 1.0
+	step_accum = 99.0
+	_update_footsteps(0.1, 6.0, true, false)
+	ground_wetness = saved_wet3
+	check.call("running heels dust dry dirt only (%d)"
+		% (int(mote_counts.get("dust", 0)) - heel_before),
+		int(mote_counts.get("dust", 0)) - heel_before == 5)
+	clear_motes.call()
+	# v0.143 gait & gaze: grazing head-down and still, a close
+	# player lifts the head to watch, diagonal trot legs, and a
+	# villager turns to an idle-nearby player and blinks
+	var gs: Dictionary = {}
+	for m in mobs:
+		if m.has("wool_mats"):
+			gs = m
+			break
+	var gnode: Node3D = gs["node"]
+	player.position = Vector3(0, height_at(0, 44) + 0.2, 44)
+	gnode.position = Vector3(0, height_at(0, 20), 20)
+	gnode.rotation.y = 0.0
+	gs["mode"] = "graze"
+	gs["timer"] = 30.0
+	gs["vel"] = Vector3.ZERO
+	var gait_pos0 := gnode.position
+	for i in 25:
+		_update_sheep(0.1, float(i) * 0.1)
+	var ghead: Node3D = gs["head"]
+	check.call("sheep grazes head-down, standing still (pitch %.2f)"
+		% ghead.rotation.x,
+		ghead.rotation.x > 0.5
+		and Vector2(gnode.position.x - gait_pos0.x,
+			gnode.position.z - gait_pos0.z).length() < 0.05)
+	player.position = Vector3(2.4, height_at(2.4, 20) + 0.2, 20)
+	gs["look_cool"] = 0.0
+	for i in 8:
+		_update_sheep(0.1, 3.0 + float(i) * 0.1)
+	check.call("close player lifts sheep head to watch (mode %s, yaw %.2f)"
+		% [String(gs.get("mode", "")), ghead.rotation.y],
+		String(gs.get("mode", "")) == "look"
+		and absf(ghead.rotation.y) > 0.3
+		and int(gs.get("looks", 0)) >= 1)
+	player.position = Vector3(0, height_at(0, 44) + 0.2, 44)
+	gs["mode"] = "walk"
+	gs["timer"] = 30.0
+	gs["dir"] = 0.0
+	var trot_ok := false
+	for i in 60:
+		_update_sheep(0.05, 6.0 + float(i) * 0.05)
+		var gl: Array = gs["legs"]
+		var l0 := (gl[0] as Node3D).rotation.x
+		if absf(l0) > 0.25:
+			trot_ok = absf(l0 - (gl[3] as Node3D).rotation.x) < 0.06 \
+				and absf(l0 + (gl[1] as Node3D).rotation.x) < 0.06
+			break
+	check.call("sheep trot is diagonal (opposite legs together)", trot_ok)
+	var gv: Dictionary = villagers[0]
+	var gvnode: Node3D = gv["node"]
+	var saved_queue := rebuild_queue.duplicate()
+	rebuild_queue.clear()
+	var saved_market := market_active
+	market_active = false
+	day_hour = 10.0
+	gv["target"] = {}
+	gv["build"] = -1
+	gv["flee"] = 0.0
+	gv["timer"] = 1.1
+	gvnode.position = Vector3(-6, height_at(-6, 20), 20)
+	gvnode.rotation.y = 0.0
+	player.position = Vector3(-3.2, height_at(-3.2, 20) + 0.2, 20)
+	for i in 12:
+		_update_villagers(0.05)
+	var gvhead: Node3D = gv["head"]
+	check.call("idle villager turns head to nearby player (yaw %.2f)"
+		% gvhead.rotation.y, gvhead.rotation.y > 0.35)
+	gv["blink_t"] = 0.01
+	_update_villagers(0.05)
+	var veye: Node3D = (gv["eyes"] as Array)[0]
+	check.call("villager blinks (eye scale %.2f)" % veye.scale.y,
+		veye.scale.y < 0.5)
+	rebuild_queue = saved_queue
+	market_active = saved_market
+	player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
 	print("SELFTEST DONE fails=%d" % fails.size())
 	get_tree().quit(1 if fails.size() > 0 else 0)
 
 func _take_shot(place: String) -> void:
 	match place:
+		"dust", "dustwet":
+			# v0.142: a real scoop in dry vs soaked ground, caught
+			# while the fines still hang over the hollow
+			ground_wetness = 1.0 if place == "dustwet" else 0.0
+			var dig_at := Vector3(0, height_at(0, 24.5), 24.5)
+			player.position = Vector3(1.7, height_at(1.7, 27.6) + 0.55, 27.6)
+			_explode(dig_at, 1.15, 3, 2, 0.0)
+			_explode(dig_at + Vector3(0.5, 0, -0.4), 1.15, 3, 2, 0.4)
+			for i in 16:
+				_update_motes(1.0 / 60.0)
+			yaw = atan2(-(dig_at.x - player.position.x),
+				-(dig_at.z - player.position.z))
+			pitch = -0.42
+		"sandfeet", "mudfeet":
+			# v0.141: stand on the named material, look at the
+			# ground; DEBUG line names the material underfoot
+			var spot := Vector2(0, 27)
+			if place == "mudfeet":
+				ground_wetness = 1.0  # soaked spawn grass squelches
+			else:
+				# dry beach sand just above the waterline
+				for gx in range(-95, 96, 2):
+					for gz in range(-95, 96, 2):
+						var hh := height_at(float(gx), float(gz))
+						if _ground_material(float(gx), float(gz)) == "sand" \
+								and hh > SEA_Y + 0.15:
+							spot = Vector2(gx, gz)
+							break
+					if spot != Vector2(0, 27):
+						break
+			player.position = Vector3(spot.x,
+				height_at(spot.x, spot.y) + 0.2, spot.y)
+			yaw = 0.6
+			pitch = -0.85
 		"tank":
 			# tank bought and driving, turret turned toward the village
 			tank_owned = true
@@ -16105,6 +17150,7 @@ func _take_shot(place: String) -> void:
 			if place == "treechop":
 				for i in 14:
 					_update_tree_motion(1.0 / 60.0)
+					_update_motes(1.0 / 60.0)
 				player.position = tpos + Vector3(1.35, 0.55, 2.3)
 				yaw = atan2(-(tpos.x - player.position.x),
 					-(tpos.z - player.position.z))
@@ -16122,6 +17168,8 @@ func _take_shot(place: String) -> void:
 				else:
 					for i in 240:
 						_update_tree_motion(1.0 / 60.0)
+					for i in 26:
+						_update_motes(1.0 / 60.0)
 					player.position = tpos + Vector3(5.8, 2.0, 0.8)
 				var look := tpos + Vector3(-0.7, 1.1, -1.9)
 				yaw = atan2(-(look.x - player.position.x),
@@ -16210,6 +17258,75 @@ func _take_shot(place: String) -> void:
 			if help_label:
 				help_label.visible = false
 			_update_wind(0.0)
+		"graze":
+			# v0.143: grazing sheep head-down, one mid-trot, one
+			# watching, villager head turned to the camera
+			player.position = Vector3(0, height_at(0, 44) + 0.2, 44)
+			var spots_g := [Vector2(-2.3, 19.6), Vector2(-1.1, 18.4),
+				Vector2(2.5, 19.9)]
+			var modes_g := ["graze", "walk", "look"]
+			var sheep_list: Array = []
+			for m in mobs:
+				if m.has("wool_mats"):
+					sheep_list.append(m)
+			for gi in 3:
+				var gm: Dictionary = sheep_list[gi]
+				var gn: Node3D = gm["node"]
+				gn.position = Vector3(spots_g[gi].x,
+					height_at(spots_g[gi].x, spots_g[gi].y), spots_g[gi].y)
+				gn.rotation.y = 0.5 if gi == 0 else (1.25 if gi == 1 else 0.9)
+				gm["mode"] = modes_g[gi]
+				gm["timer"] = 30.0
+				gm["dir"] = 1.25
+				gm["vel"] = Vector3.ZERO
+				gm["phase"] = 1.2
+			for si in range(3, sheep_list.size()):
+				var sn: Node3D = sheep_list[si]["node"]
+				sn.position.z = minf(sn.position.z, 8.0)
+			# the watching sheep looks at where the camera will be
+			player.position = Vector3(0.4, height_at(0.4, 25.6) + 0.2, 25.6)
+			for i in 30:
+				_update_sheep(0.1, float(i) * 0.1)
+			var gvn: Node3D = villagers[0]["node"]
+			gvn.position = Vector3(-3.0, height_at(-3.0, 21.8), 21.8)
+			gvn.rotation.y = 0.3
+			(villagers[0]["head"] as Node3D).rotation.y = 0.55
+			player.position = Vector3(0.4, height_at(0.4, 25.6) + 2.0, 25.6)
+			yaw = 0.02
+			pitch = -0.27
+		"toolscoop", "toolshovel", "toolhammer", "tooldyna", "toolbreaker", "tooldrill":
+			# v0.145: each tool shape at rest, same spawn view
+			tool_level = {"toolscoop": 1, "toolshovel": 2,
+				"toolhammer": 3, "tooldyna": 4,
+				"toolbreaker": 5, "tooldrill": 6}[place]
+			_select_hotbar(0)
+			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+			yaw = 0.0
+			pitch = -0.3
+			player.rotation.y = yaw
+			camera.rotation.x = pitch
+			swing_time = 99.0
+			pending_hit_t = -1.0
+			_update_tool_swing(0.0)
+		"hammerwind", "hammerhit", "spoonflick":
+			# v0.144: heavy tool hauled back / landed with recoil,
+			# spoon mid-flick - same spawn view for comparison
+			tool_level = 0 if place == "spoonflick" else 3
+			_select_hotbar(0)
+			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+			yaw = 0.0
+			pitch = -0.35
+			player.rotation.y = yaw
+			camera.rotation.x = pitch
+			swing_level = tool_level
+			if place == "hammerhit":
+				swing_time = _swing_impact_time(3) + 0.05
+			else:
+				swing_time = float(_swing_spec(tool_level)["wind"]) * 0.95
+			pending_hit_t = -1.0
+			if place == "hammerhit":
+				recoil_pos = 0.55
+			_update_tool_swing(0.0)
 		"spawn":
 			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
 			yaw = 0.0
@@ -17513,8 +18630,9 @@ func _take_shot(place: String) -> void:
 	if place.begins_with("sheep"):
 		_set_hand_views_visible(false)
 	if debug_label:
-		debug_label.text = "DEBUG v0.140 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.150 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
+			_step_material(player.position.x, player.position.z),
 			mobs.size(), fish.size()]
 	for i in 20:
 		await get_tree().process_frame

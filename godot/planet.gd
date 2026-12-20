@@ -1,4 +1,48 @@
 extends Node3D
+## v0.150 planet collapse: at the final breaking stage one more
+## planet-drill tap inside the shaft splits the planet. Crust
+## chunks tear off around both mouths and along the crack lines,
+## drifting outward and tumbling while the quake runs; gravity
+## fades to 15% as the mass breaks up, so jumps float and the
+## shaft no longer pulls hard to the centre. Simplified: the
+## terrain shell itself stays (chunks + gravity loss carry the
+## breakup); full disappearance is the next stage.
+## v0.149 planet breaking stage: inside the through-shaft, tapping
+## with the planet drill widens the shaft itself (radius 1.6 m ->
+## 6.4 m in 6 stages). The tube, rings, ladder and both mouths grow
+## with it, the player can drift across the wider bore, each stage
+## shakes the planet and glowing cracks run across the surface
+## around both mouths, longer and more numerous per stage. The HUD
+## names the stage; at the last stage the planet is ready to split
+## (the collapse itself is next). Simplified: cracks are surface
+## ribbons, the bore stays one straight tube.
+## v0.148 planet through-shaft: past the centre-core crystal the
+## far wall is bedrock to the other side of the planet. Only the
+## planet drill (tool 7; the plain drill cannot) digs it, 6 taps,
+## opening a real straight shaft along the radial line through
+## the centre to the antipode surface. Inside, gravity pulls
+## toward the centre in proportion to distance from it (zero at
+## the centre, flipping past it), so you fall in, float through
+## the middle and climb the ladder rungs out the far side
+## (W / stick up toward the antipode, S back). The exit mouth
+## is a real dent with a rock rim on the far surface and can be
+## re-entered for the trip back. Simplified: the shaft is one
+## straight tube with rings/rungs/lights, not chunked terrain.
+## v0.147 planet impact timing: a tap no longer digs instantly.
+## The target is fixed at the tap, the swing winds up, and the
+## dig / hit lands when the strike does (spoon 0.12 s, hammer
+## 0.30 s, planet drill 0.48 s), with the next swing gated by
+## the tool's total time. The held mass also trails view turns
+## (look lag) and bobs with walking, damped by tool weight -
+## the last of the island hand feel ported over.
+## v0.146 planet tool shapes + weight: the planet hand is no
+## longer a spoon for every tool. All 8 tools (spoon .. planet
+## drill) have their own first-person shape with forearm and
+## fist, only the equipped one shows, and the swing follows the
+## island's mass phases (wind-up, accelerating strike, spring
+## recovery) with recoil landing at impact - heavy tools haul
+## back, land late and kick; the spoon flicks. DEBUG version
+## also synced (was stale at v0.138).
 ## v0.138 planet living water: the sea/lake shell rides radial
 ## waves that grow with the same wind that sways the canopies,
 ## flatten and break into moving foam over the shallows (depth
@@ -129,7 +173,44 @@ var player_vel := Vector3.ZERO
 var heading := Vector3.UP    # tangent forward
 var pitch := -0.15
 var on_ground := true
-var swing_t := 0.0
+# v0.146 tool weight (same phases as the island, 8 tools here)
+const TOOL_SWING := [
+	{"kg": 0.05, "wind": 0.05, "strike": 0.07, "recover": 0.14,
+		"arc": 70.0, "recoil": 0.15},
+	{"kg": 0.25, "wind": 0.08, "strike": 0.08, "recover": 0.20,
+		"arc": 85.0, "recoil": 0.30},
+	{"kg": 1.2, "wind": 0.13, "strike": 0.09, "recover": 0.30,
+		"arc": 100.0, "recoil": 0.55},
+	{"kg": 3.0, "wind": 0.20, "strike": 0.10, "recover": 0.42,
+		"arc": 115.0, "recoil": 1.0},
+	{"kg": 0.5, "wind": 0.12, "strike": 0.12, "recover": 0.30,
+		"arc": 90.0, "recoil": 0.40},
+	{"kg": 8.0, "wind": 0.24, "strike": 0.14, "recover": 0.55,
+		"arc": 120.0, "recoil": 1.5},
+	{"kg": 10.0, "wind": 0.27, "strike": 0.16, "recover": 0.62,
+		"arc": 125.0, "recoil": 1.8},
+	{"kg": 14.0, "wind": 0.30, "strike": 0.18, "recover": 0.70,
+		"arc": 130.0, "recoil": 2.2},
+]
+var swing_time := 99.0
+var swing_level := 0
+var pending_recoil := 0.0
+# v0.147 impact timing: queued tap action fired at strike time
+var pending_action := Callable()
+var pending_hit_t := -1.0
+var swing_cooldown := 0.0
+var _impact_firing := false
+var tool_lag := Vector2.ZERO
+var tool_lag_vel := Vector2.ZERO
+var prev_heading := Vector3.ZERO
+var prev_pitch := 0.0
+var bob_phase := 0.0
+var bob_offset := 0.0
+var prev_player_pos := Vector3.ZERO
+var recoil_pos := 0.0
+var recoil_vel := 0.0
+var last_recoil := 0.0
+var tool_views: Array = []
 var camera: Camera3D
 var hand: Node3D
 var terrain_mi: MeshInstance3D
@@ -238,6 +319,36 @@ var centre_core_node: Node3D
 var centre_crystal_node: Node3D
 var centre_crystal_taken := false
 var centre_label: Label3D
+# v0.148 through-shaft to the antipode (planet drill only)
+var shaft_hp := 6
+var shaft_open := false
+var shaft_plug_node: Node3D
+var shaft_root: Node3D
+var in_shaft := false
+var shaft_axis := Vector3.ZERO  # entry direction; exit is -axis
+var shaft_entry := Vector3.ZERO
+var shaft_side := Vector3.RIGHT
+var shaft_up := Vector3.UP
+var shaft_yaw := 0.0
+var shaft_mouth_armed := false
+var shaft_reached_antipode := false
+# v0.149 widening the shaft toward planet collapse
+const SHAFT_MAX_STAGE := 6
+var shaft_radius := 1.6
+var shaft_widen_stage := 0
+var shaft_basis := Basis.IDENTITY
+var shaft_tubes: Array = []
+var shaft_rings: Array = []
+var shaft_ladder: Node3D
+var shaft_mouth_node: MeshInstance3D
+var shaft_entry_disc: MeshInstance3D
+var crack_root: Node3D
+var crack_count := 0
+var quake_t := 0.0
+# v0.150 planet collapse
+var collapse_state := 0  # 0 intact, 1 collapsing, 2 collapsed
+var collapse_t := 0.0
+var crust_chunks: Array = []
 const TRIBUTE_YEN := 1000
 const DESCENT_DROP := 14.0
 const DESCENT_PLUG_T := 0.08
@@ -313,6 +424,12 @@ func in_magma(pos: Vector3) -> bool:
 		and pos.length() > cave_floor_r(caves[1]) - 0.6
 
 func heat_at(pos: Vector3) -> float:
+	if shaft_open and shaft_axis != Vector3.ZERO:
+		var ss := pos.dot(shaft_axis)
+		if ss < shaft_entry.length() + 1.0 \
+				and ss > -radius - 1.0 \
+				and (pos - shaft_axis * ss).length() < shaft_radius + 0.4:
+			return clampf(1.05 - absf(ss) / radius * 1.15, 0.0, 1.0)
 	if in_core_road(pos):
 		var prog := clampf((-2.3 - empire_local(pos).x) / 18.0, 0.0, 1.0)
 		return 0.55 + 0.45 * prog
@@ -450,7 +567,7 @@ func in_molten_core(pos: Vector3) -> bool:
 func dig_bedrock() -> bool:
 	if bedrock_hp <= 0 or not descent_built:
 		return false
-	swing_t = 0.35
+	_start_swing()
 	if tool_level < 4:
 		_notice("超硬い岩盤だ！ ダイナマイト以上で爆破できる")
 		return false
@@ -478,7 +595,7 @@ func dig_inner_wall() -> bool:
 	# v0.131: dynamite is not enough - hydraulic breaker or better
 	if inner_wall_hp <= 0 or not descent_built or bedrock_hp > 0:
 		return false
-	swing_t = 0.35
+	_start_swing()
 	if tool_level < 5:
 		_notice("超硬い内核の壁だ！ 油圧ブレーカー以上で砕ける")
 		return false
@@ -506,7 +623,7 @@ func dig_centre_core() -> bool:
 	# v0.133: only a drill or better can dig the inner-core sphere
 	if centre_core_hp <= 0 or not descent_built or inner_wall_hp > 0:
 		return false
-	swing_t = 0.35
+	_start_swing()
 	if tool_level < 6:
 		_notice("超硬い内核だ！ ドリル以上で掘れる")
 		return false
@@ -529,6 +646,440 @@ func dig_centre_core() -> bool:
 		_notice("内核を掘った（あと%d回）" % centre_core_hp)
 	return true
 
+func shaft_entry_pos() -> Vector3:
+	var axes := chamber_axes()
+	return descent_point(1.0) + axes[0] * -31.0 + axes[1] * -11.85 \
+		+ axes[2] * 7.9
+
+func dig_shaft() -> bool:
+	# v0.148: only the planet drill can pierce to the antipode;
+	# the plain drill that opened the centre core cannot.
+	if shaft_open or centre_core_hp > 0 or not descent_built:
+		return false
+	_start_swing()
+	if tool_level < 7:
+		_notice("惑星の反対側への岩盤だ！ 惑星破壊ドリルで貫通できる")
+		return false
+	shaft_hp -= 1
+	destroyed += 1
+	_spawn_loose_fragments(shaft_entry_pos() + descent_end_dir() * 0.4,
+		descent_end_dir(), Color(0.65, 0.85, 1.0), 10, 1.2, 400)
+	if shaft_plug_node:
+		var sc := 0.45 + 0.09 * float(shaft_hp)
+		shaft_plug_node.scale = Vector3(sc, sc, sc)
+	if shaft_hp <= 0:
+		_open_shaft()
+	else:
+		_notice("反対側へ掘り進んだ（あと%d回）" % shaft_hp)
+	return true
+
+func _open_shaft() -> void:
+	shaft_open = true
+	if shaft_plug_node:
+		shaft_plug_node.visible = false
+	shaft_entry = shaft_entry_pos()
+	shaft_axis = shaft_entry.normalized()
+	var edir := descent_end_dir()
+	var up0 := (edir - shaft_axis * edir.dot(shaft_axis)).normalized()
+	shaft_side = shaft_axis.cross(up0).normalized()
+	shaft_up = shaft_side.cross(shaft_axis).normalized()
+	var exit_dir := -shaft_axis
+	# the far mouth is a real dent in the antipode surface
+	dents.append({"dir": exit_dir, "depth": 0.45,
+		"ang": 2.2 / radius})
+	_build_terrain_mesh()
+	var exit_r := ground_radius(exit_dir)
+	var entry_s := shaft_entry.length()
+	shaft_root = Node3D.new()
+	descent_root.add_child(shaft_root)
+	var basis := Basis(shaft_side, shaft_axis,
+		shaft_side.cross(shaft_axis).normalized())
+	shaft_basis = basis
+	shaft_tubes.clear()
+	shaft_rings.clear()
+	# tube in 16 m segments so each piece only meets nearby lights
+	# tube ends just inside both mouths, never poking into the
+	# chamber or out of the far surface
+	var s_top := entry_s - 0.5
+	var s_bot := -(exit_r - 0.5)
+	var seg_n := int(ceil((s_top - s_bot) / 16.0))
+	for i in seg_n:
+		var s0 := s_top - float(i) * 16.0
+		var s1 := maxf(s0 - 16.0, s_bot)
+		var tube := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = 1.6
+		cm.bottom_radius = 1.6
+		cm.height = s0 - s1
+		cm.radial_segments = 20
+		tube.mesh = cm
+		var tm := StandardMaterial3D.new()
+		var mid := (s0 + s1) * 0.5
+		var hot := clampf(1.0 - absf(mid) / radius, 0.0, 1.0)
+		tm.albedo_color = Color(0.21, 0.18, 0.16).lerp(
+			Color(0.34, 0.18, 0.11), hot)
+		tm.roughness = 1.0
+		# double-sided so the inside faces catch the shaft lights;
+		# near the centre the walls themselves glow with heat
+		tm.cull_mode = BaseMaterial3D.CULL_DISABLED
+		if hot > 0.35:
+			tm.emission_enabled = true
+			tm.emission = Color(1.0, 0.42, 0.10)
+			tm.emission_energy_multiplier = 0.16 * hot
+		tube.material_override = tm
+		tube.transform = Transform3D(basis, shaft_axis * mid)
+		shaft_root.add_child(tube)
+		shaft_tubes.append(tube)
+	# rings + ladder rails/rungs the whole way through
+	var ring_s := entry_s - 4.0
+	while ring_s > -exit_r + 3.0:
+		var ring := MeshInstance3D.new()
+		var tor := TorusMesh.new()
+		tor.inner_radius = 1.28
+		tor.outer_radius = 1.62
+		tor.rings = 20
+		tor.ring_segments = 8
+		ring.mesh = tor
+		var rm := StandardMaterial3D.new()
+		if absf(ring_s) < 24.0:
+			rm.albedo_color = Color(1.0, 0.55, 0.18)
+			rm.emission_enabled = true
+			rm.emission = Color(1.0, 0.45, 0.10)
+			rm.emission_energy_multiplier = 1.4
+		elif ring_s < -exit_r + 28.0:
+			rm.albedo_color = Color(0.45, 0.75, 1.0)
+			rm.emission_enabled = true
+			rm.emission = Color(0.30, 0.60, 1.0)
+			rm.emission_energy_multiplier = 1.2
+		else:
+			rm.albedo_color = Color(0.62, 0.58, 0.52)
+		ring.material_override = rm
+		ring.transform = Transform3D(basis, shaft_axis * ring_s)
+		shaft_root.add_child(ring)
+		shaft_rings.append(ring)
+		ring_s -= 8.0
+	var ladder := Node3D.new()
+	ladder.transform = Transform3D(basis, Vector3.ZERO)
+	shaft_root.add_child(ladder)
+	shaft_ladder = ladder
+	var rail_len := s_top - s_bot
+	for rx in [-0.35, 0.35]:
+		_box(ladder, Vector3(0.07, rail_len, 0.07),
+			Vector3(rx, (s_top + s_bot) * 0.5, -1.28),
+			Color(0.55, 0.48, 0.36))
+	var rung_s := entry_s - 2.0
+	while rung_s > -exit_r + 2.0:
+		_box(ladder, Vector3(0.77, 0.07, 0.07),
+			Vector3(0, rung_s, -1.28), Color(0.62, 0.54, 0.40))
+		rung_s -= 6.0
+	for ls in [80.0, 64.0, 48.0, 32.0, 16.0, 0.0, -16.0, -32.0,
+			-48.0, -64.0, -80.0, -96.0, -112.0]:
+		var ol := OmniLight3D.new()
+		ol.position = shaft_axis * ls
+		ol.light_color = Color(1.0, 0.62, 0.30).lerp(
+			Color(0.55, 0.75, 1.0), clampf(-ls / radius, 0.0, 1.0))
+		ol.light_energy = 1.7
+		ol.omni_range = 17.0
+		ol.omni_attenuation = 1.0
+		shaft_root.add_child(ol)
+	# entry mouth: black disc where the plug was, in the chamber wall
+	var entry_disc := MeshInstance3D.new()
+	var edm := CylinderMesh.new()
+	edm.top_radius = 1.55
+	edm.bottom_radius = 1.55
+	edm.height = 0.12
+	entry_disc.mesh = edm
+	var edmat := StandardMaterial3D.new()
+	edmat.albedo_color = Color(0.03, 0.03, 0.04)
+	entry_disc.material_override = edmat
+	entry_disc.transform = Transform3D(basis,
+		shaft_entry - shaft_axis * 0.10)
+	shaft_root.add_child(entry_disc)
+	shaft_entry_disc = entry_disc
+	# far mouth: dark hole disc + broken rock rim on the surface
+	var mouth := MeshInstance3D.new()
+	var mm := CylinderMesh.new()
+	mm.top_radius = 1.6
+	mm.bottom_radius = 1.6
+	mm.height = 0.12
+	mouth.mesh = mm
+	var mmat := StandardMaterial3D.new()
+	mmat.albedo_color = Color(0.03, 0.03, 0.04)
+	mouth.material_override = mmat
+	mouth.transform = Transform3D(_basis_for(exit_dir, 0.0),
+		exit_dir * (exit_r + 0.30))
+	shaft_root.add_child(mouth)
+	shaft_mouth_node = mouth
+	for j in 9:
+		var a := TAU * float(j) / 9.0
+		var rim_dir := _dir_at(exit_dir, cos(a) * 2.3, sin(a) * 2.3)
+		var rock := _sphere(shaft_root, rng.randf_range(0.22, 0.38),
+			rim_dir * (ground_radius(rim_dir) + 0.08),
+			Color(0.40, 0.35, 0.30))
+		rock.transform = Transform3D(
+			_basis_for(rim_dir, a).scaled(Vector3(1.15, 0.55, 0.9)),
+			rim_dir * (ground_radius(rim_dir) + 0.08))
+	_notice("貫通した！ 惑星の反対側への穴が開いた")
+
+func shaft_exit_pos() -> Vector3:
+	return -shaft_axis * ground_radius(-shaft_axis)
+
+func widen_shaft() -> bool:
+	# v0.149: the planet drill bores the through-shaft wider.
+	# Each stage shakes the planet and cracks run over the surface
+	# around both mouths - the road from a hole to a broken planet.
+	if not shaft_open or collapse_state > 0:
+		return false
+	_start_swing()
+	if tool_level < 7:
+		_notice("シャフトの壁だ！ 惑星破壊ドリルで広げられる")
+		return false
+	if shaft_widen_stage >= SHAFT_MAX_STAGE:
+		return start_collapse()
+	shaft_widen_stage += 1
+	shaft_radius = 1.6 + 0.8 * float(shaft_widen_stage)
+	destroyed += 1
+	quake_t = 1.4
+	var ratio := shaft_radius / 1.6
+	for tube in shaft_tubes:
+		(tube as Node3D).scale = Vector3(ratio, 1.0, ratio)
+	for ring in shaft_rings:
+		(ring as Node3D).scale = Vector3(ratio, 1.0, ratio)
+	if shaft_ladder:
+		shaft_ladder.transform = Transform3D(
+			shaft_basis.scaled(Vector3(ratio, 1.0, ratio)),
+			Vector3.ZERO)
+	if shaft_mouth_node:
+		shaft_mouth_node.scale = Vector3(ratio, 1.0, ratio)
+	if shaft_entry_disc:
+		shaft_entry_disc.scale = Vector3(ratio, 1.0, ratio)
+	_build_planet_cracks()
+	_spawn_loose_fragments(player_pos + shaft_up * 0.3, shaft_up,
+		Color(0.65, 0.85, 1.0), 12, 1.5, 500)
+	if shaft_widen_stage >= SHAFT_MAX_STAGE:
+		_notice("惑星が悲鳴を上げている！ シャフト半径%.1fm 破壊段階%d/%d"
+			% [shaft_radius, shaft_widen_stage, SHAFT_MAX_STAGE])
+	else:
+		_notice("シャフトが広がった！ 半径%.1fm 破壊段階%d/%d 地表にひびが走った"
+			% [shaft_radius, shaft_widen_stage, SHAFT_MAX_STAGE])
+	_update_hud()
+	return true
+
+func gravity_scale() -> float:
+	# v0.150: as the planet breaks up its pull fades to 15%
+	if collapse_state == 0:
+		return 1.0
+	var k := clampf(collapse_t / 5.0, 0.0, 1.0)
+	return 1.0 - 0.85 * k * k * (3.0 - 2.0 * k)
+
+func start_collapse() -> bool:
+	# v0.150: the final tap splits the planet. Crust chunks tear
+	# off around both shaft mouths and along the equator crack
+	# ring, drifting outward and tumbling; gravity fades with
+	# the breakup (see gravity_scale).
+	if collapse_state > 0 or shaft_widen_stage < SHAFT_MAX_STAGE:
+		return false
+	collapse_state = 1
+	collapse_t = 0.0
+	quake_t = 6.0
+	destroyed += 1
+	var crng := RandomNumberGenerator.new()
+	crng.seed = 1500
+	var cols := [Color(0.35, 0.50, 0.26), Color(0.42, 0.35, 0.28),
+		Color(0.55, 0.48, 0.40), Color(0.30, 0.26, 0.24)]
+	for i in 110:
+		var dir: Vector3
+		if i < 70:
+			# around both mouths, following the crack fields
+			var mouth: Vector3 = -shaft_axis if i % 2 == 0 else shaft_axis
+			var ang := crng.randf_range(0.0, TAU)
+			var dist := shaft_radius + crng.randf_range(1.0, 34.0)
+			dir = _dir_at(mouth, cos(ang) * dist, sin(ang) * dist)
+		else:
+			# a ring of crust along the great circle through
+			# both mouths: the split line itself
+			var t := TAU * float(i - 70) / 40.0
+			dir = (shaft_axis * cos(t) + shaft_side * sin(t)
+				+ shaft_up * crng.randf_range(-0.06, 0.06)).normalized()
+		var sz := crng.randf_range(0.8, 3.2)
+		var col: Color = cols[i % cols.size()]
+		var node := _box(self, Vector3(sz, sz * crng.randf_range(0.35, 0.7),
+			sz * crng.randf_range(0.7, 1.3)),
+			dir * (ground_radius(dir) + 0.3), col)
+		node.rotation = Vector3(crng.randf_range(0, TAU),
+			crng.randf_range(0, TAU), crng.randf_range(0, TAU))
+		if i % 5 == 0:
+			# glowing magma underside on some chunks
+			var m := StandardMaterial3D.new()
+			m.albedo_color = Color(0.25, 0.10, 0.05)
+			m.emission_enabled = true
+			m.emission = Color(1.0, 0.35, 0.06)
+			m.emission_energy_multiplier = 0.45
+			node.material_override = m
+		var tangent := dir.cross(shaft_up)
+		if tangent.length() < 0.05:
+			tangent = dir.cross(shaft_side)
+		tangent = tangent.normalized()
+		var vel := dir * crng.randf_range(1.2, 4.5) \
+			+ tangent * crng.randf_range(-1.2, 1.2)
+		crust_chunks.append({"node": node, "vel": vel,
+			"spin": Vector3(crng.randf_range(-0.7, 0.7),
+				crng.randf_range(-0.7, 0.7), crng.randf_range(-0.7, 0.7))})
+	_notice("惑星が割れ始めた！ 地殻が剥がれて飛んでいく")
+	_update_hud()
+	return true
+
+func _update_collapse(delta: float) -> void:
+	if collapse_state == 0:
+		return
+	collapse_t += delta
+	if collapse_state == 1:
+		quake_t = maxf(quake_t, 1.2)
+		if collapse_t >= 5.0:
+			collapse_state = 2
+			quake_t = 2.0
+			_notice("惑星が割れた！ 重力が弱まり、破片が漂っている")
+			_update_hud()
+	for c in crust_chunks:
+		var node: Node3D = c["node"]
+		node.position += (c["vel"] as Vector3) * delta
+		var spin: Vector3 = c["spin"]
+		node.rotate_x(spin.x * delta)
+		node.rotate_y(spin.y * delta)
+		node.rotate_z(spin.z * delta)
+
+func _build_planet_cracks() -> void:
+	if crack_root:
+		crack_root.queue_free()
+	crack_root = Node3D.new()
+	add_child(crack_root)
+	crack_count = 0
+	var crack_rng := RandomNumberGenerator.new()
+	crack_rng.seed = 1490 + shaft_widen_stage
+	# cracks radiate from both mouths: the antipode exit and the
+	# surface above the centre-core chamber
+	for mouth_dir in [-shaft_axis, shaft_axis]:
+		var n := shaft_widen_stage * (4 if mouth_dir == -shaft_axis else 2)
+		for ci in n:
+			var ang := TAU * float(ci) / float(maxi(n, 1)) \
+				+ crack_rng.randf_range(-0.25, 0.25)
+			var dist := shaft_radius + 0.8
+			var length := 7.0 + float(shaft_widen_stage) * 5.0 \
+				+ crack_rng.randf_range(0.0, 8.0)
+			while dist < length:
+				var seg := 3.0
+				var mid_d := dist + seg * 0.5
+				var dir := _dir_at(mouth_dir, cos(ang) * mid_d,
+					sin(ang) * mid_d)
+				var up := dir
+				var fwd := (cos(ang) * Vector3.RIGHT \
+					+ sin(ang) * Vector3.UP)
+				fwd = (fwd - up * fwd.dot(up)).normalized()
+				var right := fwd.cross(up).normalized()
+				var mi := MeshInstance3D.new()
+				var bm := BoxMesh.new()
+				var taper := 1.0 - dist / length
+				bm.size = Vector3(0.035 + 0.13 * taper, 0.04, seg + 0.2)
+				mi.mesh = bm
+				var m := StandardMaterial3D.new()
+				m.albedo_color = Color(0.07, 0.04, 0.03)
+				m.emission_enabled = true
+				m.emission = Color(1.0, 0.38, 0.08)
+				m.emission_energy_multiplier = 0.55
+				mi.material_override = m
+				mi.transform = Transform3D(Basis(right, up, -fwd),
+					dir * (ground_radius(dir) + 0.05))
+				crack_root.add_child(mi)
+				crack_count += 1
+				dist += seg
+				ang += crack_rng.randf_range(-0.45, 0.45)
+
+func _check_shaft_mouths() -> void:
+	if not shaft_open or in_shaft:
+		return
+	var exit_pos := shaft_exit_pos()
+	if player_pos.distance_to(exit_pos) > shaft_radius + 2.0:
+		shaft_mouth_armed = true
+	elif shaft_mouth_armed \
+			and player_pos.distance_to(exit_pos) < shaft_radius * 0.75:
+		# walk back into the far mouth for the return trip
+		shaft_mouth_armed = false
+		in_shaft = true
+		shaft_yaw = PI
+		pitch = 0.0
+		player_pos = exit_pos + shaft_axis * 1.5
+		player_vel = shaft_axis * 2.0
+		_notice("貫通シャフトだ。Wで中心核へ、Sで反対側へ戻る")
+		return
+	if player_pos.distance_to(shaft_entry) < 1.55 \
+			and empire_local(player_pos).x < -30.0:
+		in_shaft = true
+		shaft_yaw = 0.0
+		pitch = -0.08
+		player_vel = -shaft_axis * 2.5
+		_notice("貫通シャフトだ。中心へ落ちる。Wで反対側へ、Sで戻る")
+
+func _update_shaft(delta: float, climb_override := 999.0) -> void:
+	# gravity inside the planet points at the centre and fades
+	# with distance from it: fall in, float at the middle, then
+	# it pulls you back until you climb out the far side.
+	player_vel += -player_pos * (18.0 / radius) * gravity_scale() * delta
+	var climb := climb_override
+	if climb > 900.0:
+		climb = 0.0
+		if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+			climb -= 1.0
+		if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+			climb += 1.0
+		climb -= touch_move.y
+		climb = clampf(climb, -1.0, 1.0)
+	var axial := player_vel.dot(shaft_axis)
+	var perp_vel := player_vel - shaft_axis * axial
+	if climb != 0.0:
+		# ladder grip: haul along the rungs against gravity
+		axial = lerpf(axial, climb * 7.5, clampf(delta * 3.5, 0.0, 1.0))
+	else:
+		axial *= exp(-0.03 * delta)
+	var side_in := touch_move.x
+	if Input.is_key_pressed(KEY_A):
+		side_in -= 1.0
+	if Input.is_key_pressed(KEY_D):
+		side_in += 1.0
+	perp_vel = perp_vel.lerp(shaft_side * clampf(side_in, -1.0, 1.0) * 2.0,
+		clampf(delta * 4.0, 0.0, 1.0))
+	player_vel = shaft_axis * axial + perp_vel
+	player_pos += player_vel * delta
+	var s := player_pos.dot(shaft_axis)
+	var perp := player_pos - shaft_axis * s
+	if perp.length() > shaft_radius - 0.55:
+		perp = perp.normalized() * (shaft_radius - 0.55)
+		player_pos = shaft_axis * s + perp
+		var out_v := player_vel - shaft_axis * player_vel.dot(shaft_axis)
+		player_vel -= out_v
+		player_vel += out_v.slide(perp.normalized()) * 0.4
+	on_ground = false
+	swimming = false
+	if s > shaft_entry.length() + 1.0:
+		# climbed back into the centre-core chamber
+		in_shaft = false
+		var axes := chamber_axes()
+		player_pos = descent_point(1.0) + axes[0] * -29.9 \
+			+ axes[2] * 7.9 + axes[1] * -11.95
+		heading = axes[0]
+		pitch = -0.05
+		player_vel = Vector3.ZERO
+		_notice("中心核の広間に戻った")
+	elif s < -(ground_radius(-shaft_axis) - 0.3):
+		in_shaft = false
+		shaft_reached_antipode = true
+		shaft_mouth_armed = false
+		player_pos = shaft_exit_pos() + (-shaft_axis) * 0.05
+		heading = (shaft_up - (-shaft_axis)
+			* shaft_up.dot(-shaft_axis)).normalized()
+		pitch = -0.05
+		player_vel = Vector3.ZERO
+		_notice("惑星の反対側に出た！ 穴から戻れる")
+
 func try_open_core_gate() -> bool:
 	if core_gate_open:
 		return true
@@ -544,7 +1095,7 @@ func try_open_core_gate() -> bool:
 func dig_empire_door() -> bool:
 	if empire_door_hp <= 0 or not descent_built:
 		return false
-	swing_t = 0.35
+	_start_swing()
 	if tool_level < 3:
 		_notice("地下帝国の鉄の扉だ！ ハンマー以上で壊せる")
 		return false
@@ -579,7 +1130,7 @@ func pay_tribute() -> bool:
 func hit_guard(g: Dictionary) -> bool:
 	if int(g.get("hp", 0)) <= 0 or empire_pass:
 		return false
-	swing_t = 0.35
+	_start_swing()
 	if tool_level < 3:
 		_notice("衛兵の鎧は硬い！ ハンマー以上で戦える")
 		return false
@@ -616,7 +1167,7 @@ func dig_gold_ore(go: Dictionary) -> bool:
 	# hit knocks gold fragments loose into the bag economy.
 	if go.get("collected", false):
 		return false
-	swing_t = 0.35
+	_start_swing()
 	if tool_level < 3:
 		_notice("金鉱石だ！ ハンマー以上で掘れる")
 		return false
@@ -656,7 +1207,7 @@ func _spawn_loose_fragments(at: Vector3, up: Vector3, color: Color,
 func dig_descent_plug() -> bool:
 	if descent_plug_hp <= 0 or not descent_built:
 		return false
-	swing_t = 0.35
+	_start_swing()
 	if tool_level < 3:
 		_notice("冷えた玄武岩だ！ ハンマー以上で掘れる")
 		return false
@@ -674,6 +1225,8 @@ func dig_descent_plug() -> bool:
 	return true
 
 func water_surface_r_at(pos: Vector3) -> float:
+	if in_shaft:
+		return -1.0  # the through-shaft stays dry end to end
 	# position-based: the underground lake only counts below ground,
 	# surface sea/lake only by their original mask
 	if in_ug_lake(pos):
@@ -696,6 +1249,8 @@ func cave_floor_r(cave: Dictionary) -> float:
 	return cave_surface_r(cave) - float(cave["floor_depth"])
 
 func floor_radius_for(pos: Vector3) -> float:
+	if in_shaft:
+		return 0.0  # no floor: gravity to the centre rules here
 	# Inside an opened cave (below its ceiling) the floor is the cave
 	# floor; everywhere else it is the (possibly dug) surface. This
 	# keeps a jump inside the cave from snapping up through the roof.
@@ -767,7 +1322,7 @@ func tunnel_t_for(pos: Vector3) -> float:
 func dig_plug() -> bool:
 	if plug_hp <= 0 or not tunnel_built:
 		return false
-	swing_t = 0.35
+	_start_swing()
 	if tool_level < 2:
 		_notice("硬い岩盤だ！ 鉄のシャベル以上で掘れる")
 		return false
@@ -1804,6 +2359,31 @@ func _build_caves() -> void:
 	centre_crystal_node = null
 	centre_crystal_taken = false
 	centre_label = null
+	shaft_hp = 6
+	shaft_open = false
+	shaft_plug_node = null
+	shaft_root = null
+	in_shaft = false
+	shaft_axis = Vector3.ZERO
+	shaft_mouth_armed = false
+	shaft_reached_antipode = false
+	shaft_radius = 1.6
+	shaft_widen_stage = 0
+	shaft_tubes.clear()
+	shaft_rings.clear()
+	shaft_ladder = null
+	shaft_mouth_node = null
+	shaft_entry_disc = null
+	if crack_root:
+		crack_root.queue_free()
+	crack_root = null
+	crack_count = 0
+	quake_t = 0.0
+	collapse_state = 0
+	collapse_t = 0.0
+	for c in crust_chunks:
+		(c["node"] as Node3D).queue_free()
+	crust_chunks.clear()
 	# ceiling/floor depths in metres; deeper cave needs a stronger tool
 	for spec in [[-6.0, -14.0, 4.5, 8.5, 6.0], [24.0, 14.0, 13.0, 18.0, 7.0]]:
 		var dir := _dir_at(spawn_dir(), spec[0], spec[1])
@@ -2735,6 +3315,46 @@ func _build_inner_core(chamber: Node3D, stone: Color,
 		dark_stone)
 	_box(chamber, Vector3(0.5, 4.6, 4.4), Vector3(-31.8, -9.9, -7.9),
 		Color(0.20, 0.18, 0.22))
+	# v0.148 bedrock plug to the antipode, behind the centre core:
+	# dark disc with blue-white cracks, planet drill only.
+	shaft_plug_node = Node3D.new()
+	chamber.add_child(shaft_plug_node)
+	shaft_plug_node.position = Vector3(-31.0, -11.85, -7.9)
+	var plug_disc := MeshInstance3D.new()
+	var pdm := CylinderMesh.new()
+	pdm.top_radius = 1.55
+	pdm.bottom_radius = 1.55
+	pdm.height = 0.35
+	plug_disc.mesh = pdm
+	var pdmat := StandardMaterial3D.new()
+	pdmat.albedo_color = Color(0.10, 0.12, 0.20)
+	pdmat.roughness = 0.9
+	plug_disc.material_override = pdmat
+	shaft_plug_node.add_child(plug_disc)
+	for j in 5:
+		var crack3 := _box(shaft_plug_node, Vector3(0.85, 0.06, 0.07),
+			Vector3(-0.8 + float(j) * 0.4, 0.20,
+			-0.9 + float(j % 3) * 0.8), Color(0.55, 0.85, 1.0))
+		crack3.rotation.y = 0.6 - float(j) * 0.3
+		var cm3 := StandardMaterial3D.new()
+		cm3.albedo_color = Color(0.55, 0.85, 1.0)
+		cm3.emission_enabled = true
+		cm3.emission = Color(0.35, 0.65, 1.0)
+		cm3.emission_energy_multiplier = 1.8
+		crack3.material_override = cm3
+	var slab := Label3D.new()
+	slab.text = "惑星の反対側へ"
+	slab.font_size = 128
+	slab.pixel_size = 0.0024
+	slab.modulate = Color(0.65, 0.9, 1.0)
+	slab.position = Vector3(-31.45, -8.35, -7.9)
+	slab.rotation.y = PI / 2.0
+	slab.double_sided = true
+	if jp_font:
+		slab.font = jp_font
+	_box(chamber, Vector3(0.12, 0.6, 2.2), Vector3(-31.6, -8.35, -7.9),
+		Color(0.16, 0.13, 0.12))
+	chamber.add_child(slab)
 	# the solid inner core itself: a white-hot iron sphere
 	var core_ball := _sphere(chamber, 1.35, Vector3(-30.2, -10.9, -7.9),
 		Color(1.0, 0.88, 0.62))
@@ -2956,35 +3576,310 @@ func order_house() -> bool:
 	_update_hud()
 	return true
 
+func _vm_mat(c: Color, metal := 0.0, rough := 0.55) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = c
+	m.metallic = metal
+	m.roughness = rough
+	m.emission_enabled = true
+	m.emission = c * 0.55
+	m.emission_energy_multiplier = 0.22
+	return m
+
+func _vm_part(parent: Node3D, mesh: Mesh, mat: Material,
+		pos: Vector3, rot := Vector3.ZERO,
+		scl := Vector3.ONE) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = mat
+	mi.position = pos
+	mi.rotation_degrees = rot
+	mi.scale = scl
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
+	return mi
+
+func _vm_box(parent: Node3D, size: Vector3, mat: Material,
+		pos: Vector3, rot := Vector3.ZERO) -> MeshInstance3D:
+	var b := BoxMesh.new()
+	b.size = size
+	return _vm_part(parent, b, mat, pos, rot)
+
+func _vm_cyl(parent: Node3D, r_top: float, r_bot: float, h: float,
+		mat: Material, pos: Vector3,
+		rot := Vector3.ZERO) -> MeshInstance3D:
+	var c := CylinderMesh.new()
+	c.top_radius = r_top
+	c.bottom_radius = r_bot
+	c.height = h
+	c.radial_segments = 14
+	return _vm_part(parent, c, mat, pos, rot)
+
+func _vm_sphere(parent: Node3D, r: float, mat: Material,
+		pos: Vector3, scl := Vector3.ONE) -> MeshInstance3D:
+	var s := SphereMesh.new()
+	s.radius = r
+	s.height = r * 2.0
+	s.radial_segments = 16
+	s.rings = 10
+	return _vm_part(parent, s, mat, pos, Vector3.ZERO, scl)
+
 func _build_hand() -> void:
+	# v0.146: 8 distinct tool shapes in hand (was: one spoon for
+	# every tool), forearm + fist on the grip, equipped only.
 	for c in hand.get_children():
 		c.queue_free()
-	hand.position = Vector3(0.21, -0.33, -0.70)
-	hand.rotation_degrees = Vector3(-18, -12, 0)
-	var handle := MeshInstance3D.new()
-	var cm := CylinderMesh.new()
-	cm.top_radius = 0.011
-	cm.bottom_radius = 0.011
-	cm.height = 0.34
-	handle.mesh = cm
-	var metal := StandardMaterial3D.new()
-	metal.albedo_color = Color(0.88, 0.9, 0.94)
-	metal.metallic = 0.8
-	metal.roughness = 0.35
-	handle.material_override = metal
-	handle.rotation_degrees = Vector3(72, 0, 0)
-	hand.add_child(handle)
-	var bowl := MeshInstance3D.new()
-	var sm := SphereMesh.new()
-	sm.radius = 0.055
-	sm.height = 0.11
-	sm.radial_segments = 14
-	sm.rings = 8
-	bowl.mesh = sm
-	bowl.material_override = metal
-	bowl.scale = Vector3(1.0, 0.38, 1.45)
-	bowl.position = Vector3(0, 0.055, -0.155)
-	hand.add_child(bowl)
+	hand.position = Vector3(0.27, -0.34, -1.0)
+	hand.rotation_degrees = Vector3(-18, -12, 24)
+	hand.scale = Vector3.ONE * 0.62
+	var steel := _vm_mat(Color(0.72, 0.76, 0.83), 0.35, 0.35)
+	var dark_steel := _vm_mat(Color(0.34, 0.37, 0.42), 0.45, 0.4)
+	var wood := _vm_mat(Color(0.55, 0.38, 0.22), 0.0, 0.8)
+	var wood_dark := _vm_mat(Color(0.4, 0.27, 0.16), 0.0, 0.85)
+	tool_views.clear()
+	for lvl in TOOLS.size():
+		var root := Node3D.new()
+		root.name = "tool%d" % lvl
+		hand.add_child(root)
+		tool_views.append(root)
+		match lvl:
+			0:  # spoon: slim handle, hollow oval bowl
+				_vm_cyl(root, 0.016, 0.02, 0.42, steel, Vector3(0, 0.02, 0))
+				_vm_sphere(root, 0.08, steel, Vector3(0, 0.32, 0),
+					Vector3(0.78, 1.25, 0.32))
+				_vm_sphere(root, 0.08,
+					_vm_mat(Color(0.42, 0.47, 0.56), 0.35, 0.45),
+					Vector3(0, 0.32, 0.014), Vector3(0.6, 1.02, 0.2))
+			1:  # kids' scoop: fat red plastic handle, wide yellow blade
+				var red := _vm_mat(Color(0.85, 0.22, 0.18), 0.0, 0.45)
+				var yellow := _vm_mat(Color(0.98, 0.78, 0.15), 0.0, 0.45)
+				_vm_cyl(root, 0.035, 0.042, 0.34, red, Vector3(0, 0.0, 0))
+				_vm_sphere(root, 0.05, red, Vector3(0, -0.19, 0))
+				_vm_box(root, Vector3(0.2, 0.3, 0.035), yellow,
+					Vector3(0, 0.34, 0), Vector3(-8, 0, 0))
+				_vm_box(root, Vector3(0.2, 0.3, 0.02),
+					_vm_mat(Color(0.82, 0.62, 0.1), 0.0, 0.5),
+					Vector3(0, 0.34, 0.02), Vector3(-8, 0, 0))
+				for sx in [-0.09, 0.09]:
+					_vm_box(root, Vector3(0.025, 0.3, 0.07), yellow,
+						Vector3(sx, 0.34, 0.015), Vector3(-8, 0, 0))
+			2:  # iron shovel: long wood shaft, D-grip, pointed blade
+				_vm_cyl(root, 0.026, 0.03, 0.62, wood, Vector3(0, 0.08, 0))
+				_vm_cyl(root, 0.02, 0.02, 0.16, wood_dark,
+					Vector3(0, -0.28, 0), Vector3(0, 0, 90))
+				for sx in [-0.07, 0.07]:
+					_vm_cyl(root, 0.016, 0.016, 0.12, wood_dark,
+						Vector3(sx, -0.21, 0))
+				_vm_cyl(root, 0.045, 0.055, 0.14, dark_steel,
+					Vector3(0, 0.42, 0))
+				_vm_sphere(root, 0.13, steel, Vector3(0, 0.62, 0),
+					Vector3(0.85, 1.35, 0.22))
+				_vm_cyl(root, 0.001, 0.07, 0.18, steel,
+					Vector3(0, 0.84, 0), Vector3(0, 0, 0))
+				_vm_box(root, Vector3(0.03, 0.34, 0.02), dark_steel,
+					Vector3(0, 0.62, 0.025))
+			3:  # sledge hammer: thick shaft, big steel head, wedges
+				_vm_cyl(root, 0.032, 0.04, 0.66, wood, Vector3(0, 0.08, 0))
+				_vm_cyl(root, 0.045, 0.045, 0.1, wood_dark,
+					Vector3(0, -0.22, 0))
+				_vm_cyl(root, 0.105, 0.105, 0.34, dark_steel,
+					Vector3(0, 0.46, 0), Vector3(0, 0, 90))
+				for sx in [-0.18, 0.18]:
+					_vm_cyl(root, 0.115, 0.115, 0.035, steel,
+						Vector3(sx, 0.46, 0), Vector3(0, 0, 90))
+				_vm_box(root, Vector3(0.07, 0.05, 0.07), wood_dark,
+					Vector3(0, 0.575, 0))
+			4:  # dynamite: three red sticks, bands, fuse with spark
+				var red := _vm_mat(Color(0.78, 0.16, 0.12), 0.0, 0.6)
+				var paper := _vm_mat(Color(0.92, 0.85, 0.7), 0.0, 0.8)
+				for off in [Vector3(-0.075, 0.12, 0), Vector3(0.075, 0.12, 0),
+						Vector3(0, 0.16, 0.06)]:
+					_vm_cyl(root, 0.055, 0.055, 0.5, red, off)
+					_vm_cyl(root, 0.057, 0.057, 0.07, paper,
+						off + Vector3(0, 0.05, 0))
+				for by in [-0.02, 0.28]:
+					_vm_cyl(root, 0.14, 0.14, 0.045, wood_dark,
+						Vector3(0, by, 0.02))
+				_vm_cyl(root, 0.012, 0.012, 0.22,
+					_vm_mat(Color(0.25, 0.2, 0.15), 0.0, 0.9),
+					Vector3(0.05, 0.5, 0.03), Vector3(0, 0, -28))
+				_vm_sphere(root, 0.035,
+					_vm_mat(Color(1.0, 0.75, 0.2), 0.0, 0.3),
+					Vector3(0.11, 0.6, 0.03), Vector3.ONE)
+			5:  # hydraulic breaker: motor body, side handles, chisel
+				var body := _vm_mat(Color(0.9, 0.55, 0.1), 0.2, 0.5)
+				_vm_box(root, Vector3(0.24, 0.42, 0.24), body,
+					Vector3(0, 0.28, 0))
+				_vm_box(root, Vector3(0.28, 0.1, 0.28), dark_steel,
+					Vector3(0, 0.52, 0))
+				for sx in [-0.2, 0.2]:
+					_vm_cyl(root, 0.028, 0.028, 0.3, dark_steel,
+						Vector3(sx, 0.05, 0), Vector3(0, 0, 90))
+					_vm_cyl(root, 0.035, 0.035, 0.14,
+						_vm_mat(Color(0.15, 0.15, 0.16), 0.0, 0.8),
+						Vector3(sx * 1.35, 0.05, 0), Vector3(0, 0, 90))
+				_vm_cyl(root, 0.07, 0.09, 0.16, dark_steel,
+					Vector3(0, 0.02, 0))
+				_vm_cyl(root, 0.001, 0.05, 0.34, steel,
+					Vector3(0, 0.72, 0))
+				_vm_cyl(root, 0.02, 0.02, 0.3,
+					_vm_mat(Color(0.2, 0.2, 0.22), 0.0, 0.7),
+					Vector3(0.14, 0.3, -0.1), Vector3(18, 0, -12))
+			6:  # drill: teal housing, shorter spiral bit than planet drill
+				var body := _vm_mat(Color(0.1, 0.55, 0.55), 0.3, 0.45)
+				_vm_cyl(root, 0.13, 0.16, 0.3, body, Vector3(0, 0.08, 0))
+				_vm_cyl(root, 0.16, 0.16, 0.06, dark_steel,
+					Vector3(0, 0.26, 0))
+				for sx in [-0.2, 0.2]:
+					_vm_cyl(root, 0.026, 0.026, 0.17, dark_steel,
+						Vector3(sx, -0.06, 0), Vector3(0, 0, 90))
+				_vm_cyl(root, 0.001, 0.11, 0.46, steel,
+					Vector3(0, 0.55, 0))
+				for i in 4:
+					var fy := 0.36 + float(i) * 0.1
+					var fr := lerpf(0.12, 0.04, float(i) / 3.0)
+					var tor := TorusMesh.new()
+					tor.inner_radius = fr * 0.72
+					tor.outer_radius = fr
+					_vm_part(root, tor, dark_steel, Vector3(0, fy, 0),
+						Vector3(90, 0, float(i) * 40.0))
+			7:  # planet drill: housing + spiral conical bit
+				var body := _vm_mat(Color(0.25, 0.45, 0.85), 0.3, 0.45)
+				_vm_cyl(root, 0.16, 0.19, 0.34, body, Vector3(0, 0.1, 0))
+				_vm_cyl(root, 0.19, 0.19, 0.07, dark_steel,
+					Vector3(0, 0.3, 0))
+				for sx in [-0.24, 0.24]:
+					_vm_cyl(root, 0.03, 0.03, 0.2, dark_steel,
+						Vector3(sx, -0.08, 0), Vector3(0, 0, 90))
+				_vm_cyl(root, 0.001, 0.15, 0.62, steel,
+					Vector3(0, 0.66, 0))
+				for i in 5:
+					var fy := 0.42 + float(i) * 0.11
+					var fr := lerpf(0.16, 0.045, float(i) / 4.0)
+					var tor := TorusMesh.new()
+					tor.inner_radius = fr * 0.72
+					tor.outer_radius = fr
+					_vm_part(root, tor, dark_steel, Vector3(0, fy, 0),
+						Vector3(90, 0, float(i) * 36.0))
+				_vm_sphere(root, 0.045,
+					_vm_mat(Color(1.0, 0.6, 0.15), 0.0, 0.3),
+					Vector3(0, 0.99, 0))
+	# forearm, sleeve cuff and fist wrapped on the grip
+	var skin := _vm_mat(Color(0.82, 0.55, 0.36), 0.0, 0.7)
+	var sleeve := _vm_mat(Color(0.2, 0.42, 0.78), 0.0, 0.7)
+	var grip := Vector3(0, -0.15, 0)
+	var dir := Vector3(0.24, -0.86, 0.45).normalized()
+	var arm := _vm_cyl(hand, 0.052, 0.062, 0.62, skin, grip + dir * 0.3)
+	arm.transform = Transform3D(Basis(Quaternion(Vector3.UP, dir)),
+		grip + dir * 0.3)
+	var cuff := _vm_cyl(hand, 0.072, 0.082, 0.24, sleeve,
+		grip + dir * 0.52)
+	cuff.transform = Transform3D(Basis(Quaternion(Vector3.UP, dir)),
+		grip + dir * 0.52)
+	_vm_sphere(hand, 0.078, skin, grip, Vector3(1.0, 0.88, 1.18))
+	_sync_tool_view()
+
+func _sync_tool_view() -> void:
+	for i in tool_views.size():
+		(tool_views[i] as Node3D).visible = i == tool_level
+
+# ---------- tool weight swing (v0.146, island phases) ----------
+func _swing_spec(level: int) -> Dictionary:
+	return TOOL_SWING[clampi(level, 0, TOOL_SWING.size() - 1)]
+
+func _swing_total(level: int) -> float:
+	var sp := _swing_spec(level)
+	return float(sp["wind"]) + float(sp["strike"]) + float(sp["recover"])
+
+func _swing_impact_time(level: int) -> float:
+	var sp := _swing_spec(level)
+	return float(sp["wind"]) + float(sp["strike"])
+
+func _swing_pose(level: int, t: float) -> float:
+	var sp := _swing_spec(level)
+	var wind := float(sp["wind"])
+	var strike := float(sp["strike"])
+	var recover := float(sp["recover"])
+	if t < wind:
+		var u := t / wind
+		return -0.38 * (1.0 - pow(1.0 - u, 2.0))
+	if t < wind + strike:
+		var u := (t - wind) / strike
+		return lerpf(-0.38, 1.0, u * u)
+	var u := clampf((t - wind - strike) / recover, 0.0, 1.0)
+	var damp := lerpf(3.2, 1.6, clampf(float(sp["kg"]) / 14.0, 0.0, 1.0))
+	return exp(-damp * u) * cos(u * PI * 1.15)
+
+func _start_swing() -> void:
+	if _impact_firing:
+		return  # the queued action landing must not restart it
+	swing_time = 0.0
+	swing_level = tool_level
+	pending_recoil = float(_swing_spec(tool_level)["recoil"])
+
+# v0.147: queue a tap's effect for the strike moment. The target
+# (dir / guard / ore) is captured now, so turning or walking
+# during the wind-up does not move the hit; a second tap while
+# the tool is still recovering is ignored, like the island.
+func _queue_swing(action: Callable) -> bool:
+	if swing_cooldown > 0.0 or pending_action.is_valid():
+		return false
+	_start_swing()
+	pending_action = action
+	pending_hit_t = _swing_impact_time(tool_level)
+	swing_cooldown = maxf(0.24, _swing_total(tool_level) * 0.9)
+	return true
+
+func _update_tool_swing(delta: float) -> void:
+	var was := swing_time
+	swing_time += delta
+	swing_cooldown = maxf(0.0, swing_cooldown - delta)
+	if pending_action.is_valid() and pending_hit_t >= 0.0 \
+			and was < pending_hit_t and swing_time >= pending_hit_t:
+		var action := pending_action
+		pending_action = Callable()
+		pending_hit_t = -1.0
+		var held := tool_level
+		tool_level = swing_level  # the tool that was swung lands it
+		_impact_firing = true
+		action.call()
+		_impact_firing = false
+		tool_level = held
+		_sync_tool_view()
+	if pending_recoil > 0.0 and was < _swing_impact_time(swing_level) \
+			and swing_time >= _swing_impact_time(swing_level):
+		last_recoil = pending_recoil
+		recoil_vel += pending_recoil * 2.6
+		pending_recoil = 0.0
+	var sp := _swing_spec(swing_level if swing_time < 2.0 else tool_level)
+	var stiff := lerpf(90.0, 34.0, clampf(float(sp["kg"]) / 14.0, 0.0, 1.0))
+	recoil_vel += (-stiff * recoil_pos - 7.0 * recoil_vel) * delta
+	recoil_pos += recoil_vel * delta
+	# look lag: the held mass trails heading/pitch turns, then
+	# catches up with an overshoot (heavier = more lag)
+	if prev_heading.length() < 0.01:
+		prev_heading = heading
+		prev_pitch = pitch
+		prev_player_pos = player_pos
+	var up := up_at(player_pos)
+	var dyaw := prev_heading.signed_angle_to(heading, up)
+	var dpitch := pitch - prev_pitch
+	prev_heading = heading
+	prev_pitch = pitch
+	var lag_gain := clampf(0.25 + float(sp["kg"]) * 0.16, 0.25, 2.2)
+	tool_lag_vel += (-42.0 * tool_lag - 8.0 * tool_lag_vel) * delta \
+		- Vector2(dyaw, dpitch) * lag_gain * 6.0
+	tool_lag = (tool_lag + tool_lag_vel * delta).limit_length(0.22)
+	# walking bob from real travel, damped by the mass in hand;
+	# teleports (respawn / radius rebuild) do not count as steps
+	var step := player_pos.distance_to(prev_player_pos)
+	prev_player_pos = player_pos
+	var spd := step / maxf(delta, 0.001) if step < 1.0 else 0.0
+	if spd > 0.4 and on_ground and not swimming:
+		bob_phase += delta * spd * 1.9
+	var bob_amp := 0.012 / (1.0 + float(sp["kg"]) * 0.35) \
+		* clampf(spd / 4.0, 0.0, 1.0)
+	bob_offset = sin(bob_phase * 2.0) * bob_amp
 
 func _mk_label(parent: Node, size: int, col: Color) -> Label:
 	var l := Label.new()
@@ -3024,13 +3919,13 @@ func _build_hud() -> void:
 	help.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	help.offset_left = 14
 	help.offset_right = -14
-	help.offset_top = 152
+	help.offset_top = 208
 	help.text = "ボタン以外をタップ／クリック：その場所を掘る\n左ドラッグ移動・右ドラッグ視点／WASD移動・Spaceジャンプ・泳ぐ／C潜る\n星を歩いて回れる。中心へ掘るほど硬くなり強い道具が要る"
 	notice_label = _mk_label(layer, 24, Color(1, 0.95, 0.6))
 	notice_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	notice_label.offset_left = -340
 	notice_label.offset_right = 340
-	notice_label.offset_top = 248
+	notice_label.offset_top = 296
 	notice_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	debug_label = _mk_label(layer, 15, Color(1, 0.95, 0.6))
 	debug_label.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
@@ -3130,6 +4025,20 @@ func _update_hud() -> void:
 		hud_label.text += "\n熱さ %s HP %d%s" % [
 			"■■■■■".substr(0, int(round(heat * 5.0))), int(hp),
 			"　マグマに触れてる！" if in_magma(player_pos) else ""]
+	if in_shaft:
+		hud_label.text += "\n貫通シャフト 中心まで%.0fm 重力%.0f%%　W:反対側へ S:戻る" % [
+			player_pos.length(),
+			clampf(player_pos.length() / radius, 0.0, 1.0) * 100.0]
+	if shaft_open:
+		var stage_note := " シャフト内でタップ"
+		if collapse_state == 1:
+			stage_note = " 崩壊中！ 重力%.0f%%" % (gravity_scale() * 100.0)
+		elif collapse_state == 2:
+			stage_note = " 惑星は割れた 重力%.0f%%" % (gravity_scale() * 100.0)
+		elif shaft_widen_stage >= SHAFT_MAX_STAGE:
+			stage_note = " 割れかけている シャフト内で最後の一掘り"
+		hud_label.text += "\n破壊段階 %d/%d 半径%.1fm%s" % [
+			shaft_widen_stage, SHAFT_MAX_STAGE, shaft_radius, stage_note]
 	tool_btn.text = "道具：%s ▸" % TOOLS[tool_level]["name"]
 	if shop_btn:
 		if near_shop() and bag_kg > 0.01:
@@ -3143,7 +4052,7 @@ func _update_hud() -> void:
 			shop_btn.text = "建築を頼む 家 ¥8,000"
 		else:
 			shop_btn.visible = false
-	debug_label.text = "DEBUG v0.138 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s" % [
+	debug_label.text = "DEBUG v0.150 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s" % [
 		int(radius), player_pos.length(), dir.x, dir.y, dir.z, LAYERS[lay]["name"]]
 	var open_n := 0
 	for cave in caves:
@@ -3159,7 +4068,7 @@ func dig_at(dir: Vector3) -> bool:
 	if tool_level < need:
 		_notice("硬すぎる！ %sには%s以上が要る" % [
 			LAYERS[need]["name"], TOOLS[need]["name"]])
-		swing_t = 0.35
+		_start_swing()
 		return false
 	dents.append({"dir": dir, "depth": float(tool["depth"]),
 		"ang": float(tool["radius"]) / radius})
@@ -3169,7 +4078,7 @@ func dig_at(dir: Vector3) -> bool:
 				and dir.angle_to(cave["dir"]) * radius < 3.2 \
 				and maxf(dent_depth(dir), dent_depth(cave["dir"])) >= float(cave["ceiling"]):
 			_open_cave(cave)
-	swing_t = 0.35
+	_start_swing()
 	_build_terrain_mesh()
 	_spawn_crater(dir, float(tool["radius"]) * 0.85, float(tool["depth"]))
 	_spawn_fragments(dir, tool)
@@ -3239,119 +4148,124 @@ func _spawn_fragments(dir: Vector3, tool: Dictionary) -> void:
 		fragments.append({"node": node, "vel": vel, "t": 0.0, "kg": 0.2, "yen": 2 + lay * 6})
 
 func _physics_process(delta: float) -> void:
+	quake_t = maxf(0.0, quake_t - delta)
+	_update_collapse(delta)
 	_update_canopy_wind(delta)
-	var up := up_at(player_pos)
-	heading = (heading - up * heading.dot(up))
-	if heading.length() < 0.01:
-		heading = Vector3.UP.cross(up)
+	if in_shaft:
+		_update_shaft(delta)
+	else:
+		var up := up_at(player_pos)
+		heading = (heading - up * heading.dot(up))
 		if heading.length() < 0.01:
-			heading = Vector3.RIGHT.cross(up)
-	heading = heading.normalized()
-	var right := heading.cross(up).normalized()
-	var input := Vector2.ZERO
-	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
-		input.y += 1.0
-	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
-		input.y -= 1.0
-	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
-		input.x -= 1.0
-	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
-		input.x += 1.0
-	input += touch_move
-	if input.length() > 1.0:
-		input = input.normalized()
-	var surf_r := water_surface_r_at(player_pos)
-	swimming = surf_r > 0.0 and player_pos.length() < surf_r - 0.25
-	var speed := 14.0 if Input.is_key_pressed(KEY_SHIFT) else 6.0
-	if swimming:
-		speed = 3.4  # water drag: no walking-speed swimming
-	var wish := (heading * input.y + right * input.x) * speed
-	var radial := up * player_vel.dot(up)
-	var tangent := player_vel - radial
-	tangent = tangent.lerp(wish, clampf(delta * (3.0 if swimming else 8.0), 0.0, 1.0))
-	if swimming:
-		# buoyancy floats you toward the surface; Space swims up, C dives
-		var target_r := clampf((surf_r - 1.35 - player_pos.length()) * 1.5, -2.2, 2.2)
-		if Input.is_key_pressed(KEY_SPACE):
-			target_r = 2.8
-		elif Input.is_key_pressed(KEY_C):
-			target_r = -2.8
-		var rv := lerpf(player_vel.dot(up), target_r, clampf(delta * 3.0, 0.0, 1.0))
-		player_vel = tangent + up * rv
-	else:
-		player_vel = tangent + radial - up * 18.0 * delta
-		if Input.is_key_pressed(KEY_SPACE) and on_ground:
-			player_vel += up * 7.0
-			on_ground = false
-	# rope ladder in a discovered cave: Space climbs, C descends,
-	# holding neither grips in place - never trapped underground
-	var rope_cave := near_rope(player_pos)
-	var on_rope := not rope_cave.is_empty() and not swimming \
-		and (Input.is_key_pressed(KEY_SPACE) or Input.is_key_pressed(KEY_C) \
-			or player_pos.length() < cave_ceiling_r(rope_cave))
-	if on_rope:
-		var climb := 0.0
-		if Input.is_key_pressed(KEY_SPACE):
-			climb = 3.0
-		elif Input.is_key_pressed(KEY_C):
-			climb = -3.0
-		player_vel = tangent + up * climb
-	player_pos += player_vel * delta
-	var dir := up_at(player_pos)
-	var ground := floor_radius_for(player_pos)
-	if on_rope:
-		var top_r := cave_surface_r(rope_cave) + 0.05
-		if player_pos.length() > top_r:
-			player_pos = dir * top_r
-		if player_pos.length() < cave_floor_r(rope_cave):
-			player_pos = dir * cave_floor_r(rope_cave)
-		on_ground = player_pos.length() <= cave_floor_r(rope_cave) + 0.05
-	elif player_pos.length() <= ground:
-		player_pos = dir * ground
-		var inward := player_vel.dot(dir)
-		if inward < 0.0:
-			player_vel -= dir * inward
-		on_ground = true
-	else:
-		on_ground = player_pos.length() - ground < 0.05
-	# tunnel plug blocks the corridor until dug through; reaching the
-	# far end discovers the deep cave from inside
-	if tunnel_built and player_pos.length() < radius - 2.0:
-		var tt2 := tunnel_t_for(player_pos)
-		if plug_hp > 0 and tt2 > PLUG_T - 0.02:
-			player_pos = tunnel_point(PLUG_T - 0.035) + up_at(player_pos) * 0.05
-		elif plug_hp <= 0 and tt2 > 0.93 and not caves[1]["open"]:
-			_open_cave(caves[1], true)
-	if descent_built and descent_plug_hp > 0 and player_pos.length() < radius - 2.0:
-		var dt2 := descent_t_for(player_pos)
-		if dt2 > DESCENT_PLUG_T - 0.01:
-			player_pos = descent_point(DESCENT_PLUG_T - 0.04) + up_at(player_pos) * 0.05
-	# v0.127: the sealed empire door blocks the hall until broken
-	if descent_built and empire_door_hp > 0 \
-			and player_pos.length() < radius - 2.0:
-		var el := empire_local(player_pos)
-		if el.z > 4.55 and el.z < 6.5 and absf(el.x) < 1.5 \
-				and el.y > -0.6 and el.y < 3.2:
-			var axes_e := chamber_axes()
-			player_pos = descent_point(1.0) + axes_e[0] * el.x \
-				+ axes_e[1] * el.y + axes_e[2] * 4.55
-	# v0.129 core gate blocks without the pass; corridor walls bound
-	if descent_built and player_pos.length() < radius - 2.0:
-		var cl2 := empire_local(player_pos)
-		if not core_gate_open and cl2.x < -2.0 and cl2.x > -4.0 \
-				and absf(cl2.z - 7.9) < 1.6 and cl2.y > -2.0:
-			var axes_c := chamber_axes()
-			player_pos = descent_point(1.0) + axes_c[0] * -2.0 \
-				+ axes_c[1] * cl2.y + axes_c[2] * cl2.z
-		elif in_core_road(player_pos):
-			var cz := clampf(cl2.z, 6.5, 9.3)
-			var cx2 := maxf(cl2.x,
-				-15.0 if bedrock_hp > 0 else \
-				(-22.7 if inner_wall_hp > 0 else -30.7))
-			if cz != cl2.z or cx2 != cl2.x:
-				var axes_c2 := chamber_axes()
-				player_pos = descent_point(1.0) + axes_c2[0] * cx2 \
-					+ axes_c2[1] * cl2.y + axes_c2[2] * cz
+			heading = Vector3.UP.cross(up)
+			if heading.length() < 0.01:
+				heading = Vector3.RIGHT.cross(up)
+		heading = heading.normalized()
+		var right := heading.cross(up).normalized()
+		var input := Vector2.ZERO
+		if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+			input.y += 1.0
+		if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+			input.y -= 1.0
+		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+			input.x -= 1.0
+		if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+			input.x += 1.0
+		input += touch_move
+		if input.length() > 1.0:
+			input = input.normalized()
+		var surf_r := water_surface_r_at(player_pos)
+		swimming = surf_r > 0.0 and player_pos.length() < surf_r - 0.25
+		var speed := 14.0 if Input.is_key_pressed(KEY_SHIFT) else 6.0
+		if swimming:
+			speed = 3.4  # water drag: no walking-speed swimming
+		var wish := (heading * input.y + right * input.x) * speed
+		var radial := up * player_vel.dot(up)
+		var tangent := player_vel - radial
+		tangent = tangent.lerp(wish, clampf(delta * (3.0 if swimming else 8.0), 0.0, 1.0))
+		if swimming:
+			# buoyancy floats you toward the surface; Space swims up, C dives
+			var target_r := clampf((surf_r - 1.35 - player_pos.length()) * 1.5, -2.2, 2.2)
+			if Input.is_key_pressed(KEY_SPACE):
+				target_r = 2.8
+			elif Input.is_key_pressed(KEY_C):
+				target_r = -2.8
+			var rv := lerpf(player_vel.dot(up), target_r, clampf(delta * 3.0, 0.0, 1.0))
+			player_vel = tangent + up * rv
+		else:
+			player_vel = tangent + radial - up * 18.0 * gravity_scale() * delta
+			if Input.is_key_pressed(KEY_SPACE) and on_ground:
+				player_vel += up * 7.0
+				on_ground = false
+		# rope ladder in a discovered cave: Space climbs, C descends,
+		# holding neither grips in place - never trapped underground
+		var rope_cave := near_rope(player_pos)
+		var on_rope := not rope_cave.is_empty() and not swimming \
+			and (Input.is_key_pressed(KEY_SPACE) or Input.is_key_pressed(KEY_C) \
+				or player_pos.length() < cave_ceiling_r(rope_cave))
+		if on_rope:
+			var climb := 0.0
+			if Input.is_key_pressed(KEY_SPACE):
+				climb = 3.0
+			elif Input.is_key_pressed(KEY_C):
+				climb = -3.0
+			player_vel = tangent + up * climb
+		player_pos += player_vel * delta
+		var dir := up_at(player_pos)
+		var ground := floor_radius_for(player_pos)
+		if on_rope:
+			var top_r := cave_surface_r(rope_cave) + 0.05
+			if player_pos.length() > top_r:
+				player_pos = dir * top_r
+			if player_pos.length() < cave_floor_r(rope_cave):
+				player_pos = dir * cave_floor_r(rope_cave)
+			on_ground = player_pos.length() <= cave_floor_r(rope_cave) + 0.05
+		elif player_pos.length() <= ground:
+			player_pos = dir * ground
+			var inward := player_vel.dot(dir)
+			if inward < 0.0:
+				player_vel -= dir * inward
+			on_ground = true
+		else:
+			on_ground = player_pos.length() - ground < 0.05
+		# tunnel plug blocks the corridor until dug through; reaching the
+		# far end discovers the deep cave from inside
+		if tunnel_built and player_pos.length() < radius - 2.0:
+			var tt2 := tunnel_t_for(player_pos)
+			if plug_hp > 0 and tt2 > PLUG_T - 0.02:
+				player_pos = tunnel_point(PLUG_T - 0.035) + up_at(player_pos) * 0.05
+			elif plug_hp <= 0 and tt2 > 0.93 and not caves[1]["open"]:
+				_open_cave(caves[1], true)
+		if descent_built and descent_plug_hp > 0 and player_pos.length() < radius - 2.0:
+			var dt2 := descent_t_for(player_pos)
+			if dt2 > DESCENT_PLUG_T - 0.01:
+				player_pos = descent_point(DESCENT_PLUG_T - 0.04) + up_at(player_pos) * 0.05
+		# v0.127: the sealed empire door blocks the hall until broken
+		if descent_built and empire_door_hp > 0 \
+				and player_pos.length() < radius - 2.0:
+			var el := empire_local(player_pos)
+			if el.z > 4.55 and el.z < 6.5 and absf(el.x) < 1.5 \
+					and el.y > -0.6 and el.y < 3.2:
+				var axes_e := chamber_axes()
+				player_pos = descent_point(1.0) + axes_e[0] * el.x \
+					+ axes_e[1] * el.y + axes_e[2] * 4.55
+		# v0.129 core gate blocks without the pass; corridor walls bound
+		if descent_built and player_pos.length() < radius - 2.0:
+			var cl2 := empire_local(player_pos)
+			if not core_gate_open and cl2.x < -2.0 and cl2.x > -4.0 \
+					and absf(cl2.z - 7.9) < 1.6 and cl2.y > -2.0:
+				var axes_c := chamber_axes()
+				player_pos = descent_point(1.0) + axes_c[0] * -2.0 \
+					+ axes_c[1] * cl2.y + axes_c[2] * cl2.z
+			elif in_core_road(player_pos):
+				var cz := clampf(cl2.z, 6.5, 9.3)
+				var cx2 := maxf(cl2.x,
+					-15.0 if bedrock_hp > 0 else \
+					(-22.7 if inner_wall_hp > 0 else -30.7))
+				if cz != cl2.z or cx2 != cl2.x:
+					var axes_c2 := chamber_axes()
+					player_pos = descent_point(1.0) + axes_c2[0] * cx2 \
+						+ axes_c2[1] * cl2.y + axes_c2[2] * cz
 	# fragments: gravity toward centre, land on the sphere, fade out
 	for i in range(fragments.size() - 1, -1, -1):
 		var f: Dictionary = fragments[i]
@@ -3359,7 +4273,7 @@ func _physics_process(delta: float) -> void:
 		var node: Node3D = f["node"]
 		var fdir := up_at(node.position)
 		var vel: Vector3 = f["vel"]
-		vel -= fdir * 18.0 * delta
+		vel -= fdir * 18.0 * gravity_scale() * delta
 		node.position += vel * delta
 		var g := floor_radius_for(node.position) + 0.06
 		if node.position.length() < g:
@@ -3378,8 +4292,7 @@ func _physics_process(delta: float) -> void:
 		if float(f["t"]) > 5.0:
 			node.queue_free()
 			fragments.remove_at(i)
-	if swing_t > 0.0:
-		swing_t -= delta
+	_update_tool_swing(delta)
 	if notice_t > 0.0:
 		notice_t -= delta
 		if notice_t <= 0.0:
@@ -3407,6 +4320,7 @@ func _physics_process(delta: float) -> void:
 			onode2.visible = false
 			money += 800
 			_notice("黒曜石を拾った！ ¥800")
+	_check_shaft_mouths()
 	_update_empire(delta)
 	# v0.126: gold ore is dug with a hammer (dig_gold_ore), the
 	# fragments land on the chamber floor and enter the bag.
@@ -3496,19 +4410,42 @@ func _update_camera() -> void:
 	if cam_override:
 		return
 	var up := up_at(player_pos)
-	var look := (heading * cos(pitch) + up * sin(pitch)).normalized()
+	var look := (heading * cos(pitch + recoil_pos * 0.045) + up * sin(pitch + recoil_pos * 0.045)).normalized()
 	var eye := player_pos + up * 1.7
+	if in_shaft:
+		# fixed shaft frame: local up never flips at the centre
+		up = shaft_up
+		var hs := (-shaft_axis * cos(shaft_yaw)
+			+ shaft_side * sin(shaft_yaw)).normalized()
+		look = (hs * cos(pitch + recoil_pos * 0.045)
+			+ up * sin(pitch + recoil_pos * 0.045)).normalized()
+		eye = player_pos + up * 0.35
+	if quake_t > 0.0:
+		var qt := Time.get_ticks_msec() * 0.001
+		eye += (heading * sin(qt * 47.0) + up * cos(qt * 39.0)) \
+			* 0.05 * quake_t
 	var r := up.cross(-look)
 	if r.length() < 0.01:
 		r = heading.cross(up)
 	r = r.normalized()
 	var u := (-look).cross(r).normalized()
 	camera.transform = Transform3D(Basis(r, u, -look), eye)
-	var swing := sin(clampf(swing_t / 0.35, 0.0, 1.0) * PI) if swing_t > 0.0 else 0.0
-	hand.rotation_degrees = Vector3(-18.0 - swing * 55.0, -12, 0)
-	hand.position = Vector3(0.21, -0.33 + swing * 0.08, -0.70 - swing * 0.12)
+	var pose := _swing_pose(swing_level, swing_time) \
+		if swing_time < _swing_total(swing_level) else 0.0
+	var arc := float(_swing_spec(swing_level)["arc"])
+	hand.rotation_degrees = Vector3(
+		-18.0 - pose * arc + recoil_pos * 26.0 + tool_lag.y * 30.0,
+		-12.0 + tool_lag.x * 34.0,
+		24.0 - pose * arc * 0.32 + recoil_pos * 9.0)
+	hand.position = Vector3(0.27 - pose * 0.16 + tool_lag.x * 0.10,
+		-0.34 + pose * 0.14 + recoil_pos * 0.05 + bob_offset,
+		-1.0 - pose * 0.15 + recoil_pos * 0.06)
+	_sync_tool_view()
 
 func _dig_from_screen(screen_pos: Vector2) -> void:
+	if in_shaft:
+		_queue_swing(Callable(self, "widen_shaft"))
+		return
 	if descent_built and not core_gate_open \
 			and player_pos.distance_to(core_gate_pos()) < 3.2:
 		try_open_core_gate()
@@ -3516,38 +4453,43 @@ func _dig_from_screen(screen_pos: Vector2) -> void:
 	if descent_built and inner_wall_hp <= 0 and centre_core_hp > 0 \
 			and in_core_road(player_pos) \
 			and player_pos.distance_to(centre_core_pos()) < 6.5:
-		dig_centre_core()
+		_queue_swing(Callable(self, "dig_centre_core"))
+		return
+	if descent_built and centre_core_hp <= 0 and not shaft_open \
+			and in_core_road(player_pos) \
+			and player_pos.distance_to(shaft_entry_pos()) < 6.5:
+		_queue_swing(Callable(self, "dig_shaft"))
 		return
 	if descent_built and bedrock_hp <= 0 and inner_wall_hp > 0 \
 			and in_core_road(player_pos) \
 			and player_pos.distance_to(inner_wall_pos()) < 5.5:
-		dig_inner_wall()
+		_queue_swing(Callable(self, "dig_inner_wall"))
 		return
 	if descent_built and bedrock_hp > 0 and in_core_road(player_pos) \
 			and player_pos.distance_to(bedrock_pos()) < 5.5:
-		dig_bedrock()
+		_queue_swing(Callable(self, "dig_bedrock"))
 		return
 	if in_empire_hall(player_pos) and not empire_pass:
 		for g in empire_guards:
 			if int(g["hp"]) > 0 and (g["node"] as Node3D).global_position.distance_to(player_pos) < 3.4:
-				hit_guard(g)
+				_queue_swing(Callable(self, "hit_guard").bind(g))
 				return
 	if descent_built and empire_door_hp > 0 \
 			and player_pos.distance_to(empire_gate_pos()) < 4.2:
-		dig_empire_door()
+		_queue_swing(Callable(self, "dig_empire_door"))
 		return
 	for go in gold_ore:
 		if not go.get("collected", false) and player_pos.distance_to(
 				(go["node"] as Node3D).global_position) < 6.5:
-			dig_gold_ore(go)
+			_queue_swing(Callable(self, "dig_gold_ore").bind(go))
 			return
 	if descent_built and descent_plug_hp > 0 \
 			and player_pos.distance_to(descent_point(DESCENT_PLUG_T)) < 6.5:
-		dig_descent_plug()
+		_queue_swing(Callable(self, "dig_descent_plug"))
 		return
 	if tunnel_built and plug_hp > 0 \
 			and player_pos.distance_to(tunnel_point(PLUG_T)) < 6.5:
-		dig_plug()
+		_queue_swing(Callable(self, "dig_plug"))
 		return
 	var origin := camera.project_ray_origin(screen_pos)
 	var dir_ray := camera.project_ray_normal(screen_pos)
@@ -3566,7 +4508,7 @@ func _dig_from_screen(screen_pos: Vector2) -> void:
 		_notice("遠すぎる（近づいて掘る）")
 		return
 	var hit := origin + dir_ray * t
-	dig_at(hit.normalized())
+	_queue_swing(Callable(self, "dig_at").bind(hit.normalized()))
 
 func _unhandled_input(event: InputEvent) -> void:
 	# v0.123: same multi-touch fix as the island - roles fixed at
@@ -3589,8 +4531,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			if mouse_down.is_empty() or mm.position.distance_to(mouse_down.get("pos", mm.position)) > 14.0:
 				var rel := Vector2(clampf(mm.relative.x, -40.0, 40.0),
 					clampf(mm.relative.y, -40.0, 40.0))
-				var up := up_at(player_pos)
-				heading = heading.rotated(up, -rel.x * 0.0032)
+				if in_shaft:
+					shaft_yaw -= rel.x * 0.0032
+				else:
+					var up := up_at(player_pos)
+					heading = heading.rotated(up, -rel.x * 0.0032)
 				pitch = clampf(pitch - rel.y * 0.0032, -1.35, 1.2)
 	elif event is InputEventScreenTouch:
 		var st_ev := event as InputEventScreenTouch
@@ -3632,8 +4577,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif dr.index == look_touch_id:
 			var rel2 := Vector2(clampf(dr.relative.x, -40.0, 40.0),
 				clampf(dr.relative.y, -40.0, 40.0))
-			var up2 := up_at(player_pos)
-			heading = heading.rotated(up2, -rel2.x * 0.0032)
+			if in_shaft:
+				shaft_yaw -= rel2.x * 0.0032
+			else:
+				var up2 := up_at(player_pos)
+				heading = heading.rotated(up2, -rel2.x * 0.0032)
 			pitch = clampf(pitch - rel2.y * 0.0032, -1.35, 1.2)
 
 # ---------- dev checks ----------
@@ -4165,6 +5113,120 @@ func _run_selftest() -> void:
 		_update_empire(0.01)
 	check.call("centre-core crystal pays ¥30,000 once",
 		centre_crystal_taken and money == money_centre + 30000)
+	# v0.148 through-shaft: planet drill only, gravity to centre,
+	# climb out the antipode, re-enter and come back.
+	check.call("shaft plug built, sealed (hp %d)" % shaft_hp,
+		shaft_plug_node != null and not shaft_open and shaft_hp == 6)
+	tool_level = 6
+	check.call("plain drill cannot pierce to antipode",
+		not dig_shaft() and shaft_hp == 6 and not shaft_open)
+	tool_level = 7
+	var sdig := 0
+	while shaft_hp > 0 and sdig < 10:
+		dig_shaft()
+		sdig += 1
+	check.call("planet drill pierces in 6 (%d), shaft open" % sdig,
+		shaft_open and sdig == 6 and shaft_root != null
+		and shaft_root.get_child_count() > 20
+		and not shaft_plug_node.visible)
+	check.call("shaft exit is the antipode (dot %.2f)"
+		% shaft_axis.dot(-shaft_axis),
+		shaft_axis.dot(-shaft_axis) < -0.99
+		and shaft_exit_pos().normalized().dot(shaft_axis) < -0.99)
+	# interior gravity: half-way in, half gravity toward centre
+	in_shaft = true
+	player_pos = shaft_axis * 64.0
+	player_vel = Vector3.ZERO
+	_update_shaft(0.5, 0.0)
+	check.call("shaft gravity fades toward centre (v %.1f)"
+		% player_vel.dot(shaft_axis),
+		player_vel.dot(shaft_axis) < -3.5
+		and player_vel.dot(shaft_axis) > -5.5)
+	# float through the centre: crosses, keeps most of its speed
+	player_pos = shaft_axis * 2.0
+	player_vel = -shaft_axis * 3.0
+	for i in 60:
+		_update_shaft(1.0 / 60.0, 0.0)
+	check.call("floats through centre (s %.1f, v %.1f)"
+		% [player_pos.dot(shaft_axis), player_vel.dot(shaft_axis)],
+		player_pos.dot(shaft_axis) < -0.5
+		and player_vel.dot(shaft_axis) < -2.0
+		and heat_at(player_pos) > 0.9)
+	# climb the whole way out the far side
+	player_pos = shaft_entry - shaft_axis * 2.0
+	player_vel = Vector3.ZERO
+	var steps := 0
+	while in_shaft and steps < 60 * 70:
+		_update_shaft(1.0 / 60.0, -1.0)
+		steps += 1
+	check.call("climbs out the antipode (%d steps)" % steps,
+		not in_shaft and shaft_reached_antipode
+		and player_pos.normalized().dot(shaft_axis) < -0.98
+		and absf(player_pos.length()
+			- ground_radius(player_pos.normalized())) < 0.3)
+	# walk away, come back to the mouth, re-enter, return trip
+	var exit_pos := shaft_exit_pos()
+	player_pos = _dir_at(-shaft_axis, 6.0, 0.0) \
+		* ground_radius(_dir_at(-shaft_axis, 6.0, 0.0))
+	_check_shaft_mouths()
+	check.call("far mouth arms after leaving", shaft_mouth_armed
+		and not in_shaft)
+	player_pos = exit_pos
+	_check_shaft_mouths()
+	check.call("re-enters far mouth", in_shaft)
+	steps = 0
+	while in_shaft and steps < 60 * 70:
+		_update_shaft(1.0 / 60.0, 1.0)
+		steps += 1
+	check.call("return trip reaches centre chamber (%d steps)" % steps,
+		not in_shaft and in_core_road(player_pos))
+	# v0.149 widening: planet drill only, bore + cracks grow
+	tool_level = 6
+	check.call("plain drill cannot widen shaft",
+		not widen_shaft() and shaft_widen_stage == 0)
+	tool_level = 7
+	in_shaft = true
+	player_pos = shaft_axis * 30.0
+	var widened := widen_shaft()
+	check.call("planet drill widens shaft (r %.1f, cracks %d)"
+		% [shaft_radius, crack_count],
+		widened and shaft_widen_stage == 1
+		and shaft_radius > 2.3 and crack_count > 10
+		and quake_t > 0.0)
+	while shaft_widen_stage < SHAFT_MAX_STAGE:
+		widen_shaft()
+	check.call("shaft widens to final stage (r %.1f, cracks %d)"
+		% [shaft_radius, crack_count],
+		shaft_widen_stage == SHAFT_MAX_STAGE
+		and shaft_radius > 6.3 and crack_count > 150)
+	player_pos = shaft_axis * 30.0 + shaft_side * 20.0
+	player_vel = Vector3.ZERO
+	_update_shaft(1.0 / 60.0, 0.0)
+	var perp_now := player_pos - shaft_axis * player_pos.dot(shaft_axis)
+	check.call("wide bore lets player drift (perp %.1f)" % perp_now.length(),
+		perp_now.length() > 5.0
+		and perp_now.length() <= shaft_radius - 0.5)
+	# v0.150 collapse: final tap splits the planet, gravity fades
+	tool_level = 6
+	check.call("plain drill cannot split planet",
+		not widen_shaft() and collapse_state == 0)
+	tool_level = 7
+	var chunk0 := Vector3.ZERO
+	var split := widen_shaft()
+	if not crust_chunks.is_empty():
+		chunk0 = (crust_chunks[0]["node"] as Node3D).position
+	check.call("planet drill splits planet (chunks %d)" % crust_chunks.size(),
+		split and collapse_state == 1 and crust_chunks.size() >= 100
+		and gravity_scale() > 0.99)
+	for i in 60 * 6:
+		_update_collapse(1.0 / 60.0)
+	var chunk1 := (crust_chunks[0]["node"] as Node3D).position
+	check.call("collapse completes, chunks drift, gravity %.2f"
+		% gravity_scale(),
+		collapse_state == 2 and gravity_scale() < 0.2
+		and chunk1.distance_to(chunk0) > 5.0
+		and not start_collapse())
+	in_shaft = false
 	oxygen = 100.0
 	player_pos = spawn_dir() * (ground_radius(spawn_dir()) + 0.05)
 	# radius comparison rebuilds keep the player on the surface
@@ -4176,6 +5238,84 @@ func _run_selftest() -> void:
 	radius = 128.0
 	rebuild_planet()
 	tool_level = 0
+	# v0.146 planet tool shapes + mass swing
+	var shapes_ok := tool_views.size() == TOOLS.size()
+	var part_counts := {}
+	for v in tool_views:
+		part_counts[(v as Node3D).get_child_count()] = true
+	check.call("planet 8 tool shapes (%d kinds of part counts)" % part_counts.size(),
+		shapes_ok and part_counts.size() >= 5)
+	tool_level = 3
+	_sync_tool_view()
+	var vis_n := 0
+	for v in tool_views:
+		if (v as Node3D).visible:
+			vis_n += 1
+	check.call("only equipped planet tool shows", vis_n == 1
+		and (tool_views[3] as Node3D).visible)
+	check.call("planet swing lands later when heavy (hammer %.2fs spoon %.2fs)"
+		% [_swing_impact_time(3), _swing_impact_time(0)],
+		_swing_impact_time(3) > _swing_impact_time(0) + 0.12
+		and _swing_total(7) > _swing_total(6)
+		and _swing_total(6) > _swing_total(3)
+		and _swing_total(3) > _swing_total(0))
+	check.call("planet swing winds back then strikes (%.2f -> %.2f)"
+		% [_swing_pose(3, 0.18), _swing_pose(3, _swing_impact_time(3))],
+		_swing_pose(3, 0.18) < -0.25
+		and _swing_pose(3, _swing_impact_time(3)) > 0.95)
+	tool_level = 7
+	_start_swing()
+	for i in 40:
+		_update_tool_swing(1.0 / 60.0)
+	check.call("planet drill recoil lands at impact (%.1f)" % last_recoil,
+		last_recoil > 2.0 and pending_recoil == 0.0)
+	# v0.147 impact timing: tap queues, ground breaks at strike
+	tool_level = 3
+	swing_cooldown = 0.0
+	pending_action = Callable()
+	var destroyed_before := destroyed
+	var qdir := _dir_at(spawn_dir(), 2.0, -2.0)
+	var queued := _queue_swing(Callable(self, "dig_at").bind(qdir))
+	check.call("planet tap queues instead of digging instantly",
+		queued and destroyed == destroyed_before
+		and pending_action.is_valid())
+	_update_tool_swing(0.1)
+	check.call("planet wind-up has not dug yet (hammer)",
+		destroyed == destroyed_before)
+	var second := _queue_swing(Callable(self, "dig_at").bind(qdir))
+	check.call("planet second tap ignored while recovering",
+		not second)
+	for i in 30:
+		_update_tool_swing(1.0 / 60.0)
+	check.call("planet dig lands at impact (%d -> %d)"
+		% [destroyed_before, destroyed],
+		destroyed == destroyed_before + 1
+		and not pending_action.is_valid())
+	# look lag + walking bob
+	tool_level = 3
+	prev_heading = heading
+	prev_pitch = pitch
+	heading = heading.rotated(up_at(player_pos), 0.5)
+	for i in 6:
+		_update_tool_swing(1.0 / 60.0)
+	var lag_peak := tool_lag.length()
+	for i in 120:
+		_update_tool_swing(1.0 / 60.0)
+	check.call("planet tool lags view turn then settles (%.3f -> %.3f)"
+		% [lag_peak, tool_lag.length()],
+		lag_peak > 0.02 and tool_lag.length() < lag_peak * 0.5)
+	var bob_before := bob_phase
+	on_ground = true
+	swimming = false
+	prev_player_pos = player_pos
+	for i in 30:
+		player_pos += heading * 0.08
+		_update_tool_swing(1.0 / 60.0)
+	check.call("planet hand bobs while walking (%.2f -> %.2f)"
+		% [bob_before, bob_phase], bob_phase > bob_before + 0.5)
+	tool_level = 0
+	swing_time = 99.0
+	swing_cooldown = 0.0
 	print("SELFTEST DONE fails=%d" % fails.size())
 	get_tree().quit(1 if fails.size() > 0 else 0)
 
@@ -4522,6 +5662,107 @@ func _take_shot(place: String) -> void:
 			_update_empire(0.05)
 			_update_magma(0.05)
 			_update_underwater(0.01)
+		"planetshaft", "planetshaftmid", "planetantipode", "planetcracks", "planetshaftwide", "planetcollapse":
+			_open_cave(caves[1])
+			empire_door_hp = 0
+			if empire_door_node:
+				empire_door_node.visible = false
+			empire_pass = true
+			try_open_core_gate()
+			if core_gate_node:
+				core_gate_node.position.y = -3.2
+			bedrock_hp = 0
+			if bedrock_node:
+				bedrock_node.visible = false
+			inner_wall_hp = 0
+			if inner_wall_node:
+				inner_wall_node.visible = false
+			centre_core_hp = 0
+			if centre_core_node:
+				centre_core_node.visible = false
+			if centre_crystal_node:
+				centre_crystal_node.visible = false
+			centre_crystal_taken = true
+			tool_level = 7
+			while shaft_hp > 0:
+				dig_shaft()
+			for f13 in fragments:
+				(f13["node"] as Node3D).queue_free()
+			fragments.clear()
+			if place == "planetcollapse":
+				while shaft_widen_stage < SHAFT_MAX_STAGE:
+					widen_shaft()
+				widen_shaft()
+				for ci in 60 * 3:
+					_update_collapse(1.0 / 60.0)
+				quake_t = 0.0
+				var exit_dir3 := -shaft_axis
+				var pd15 := _dir_at(exit_dir3, 20.0, 8.0)
+				player_pos = pd15 * (ground_radius(pd15) + 0.05)
+				var toward15: Vector3 = exit_dir3 \
+					- pd15 * pd15.dot(exit_dir3)
+				heading = toward15.normalized()
+				pitch = -0.05
+			elif place in ["planetcracks", "planetshaftwide"]:
+				for wi in 4:
+					widen_shaft()
+				quake_t = 0.0
+				for f14 in fragments:
+					(f14["node"] as Node3D).queue_free()
+				fragments.clear()
+				if place == "planetshaftwide":
+					in_shaft = true
+					player_pos = shaft_axis * 30.0 + shaft_side * 2.0
+					shaft_yaw = 0.12
+					pitch = 0.0
+				else:
+					var exit_dir2 := -shaft_axis
+					var pd14 := _dir_at(exit_dir2, 16.0, 6.0)
+					player_pos = pd14 * (ground_radius(pd14) + 0.05)
+					var toward14: Vector3 = exit_dir2 \
+						- pd14 * pd14.dot(exit_dir2)
+					heading = toward14.normalized()
+					pitch = -0.38
+			elif place == "planetshaft":
+				var axes13 := chamber_axes()
+				player_pos = descent_point(1.0) + axes13[0] * -26.2 \
+					+ axes13[2] * 7.9 + axes13[1] * -11.2
+				heading = (-axes13[0]).normalized()
+				pitch = -0.06
+			elif place == "planetshaftmid":
+				in_shaft = true
+				player_pos = shaft_axis * 30.0
+				shaft_yaw = 0.12
+				pitch = 0.0
+			else:
+				var exit_dir := -shaft_axis
+				var pd13 := _dir_at(exit_dir, 7.0, 2.0)
+				player_pos = pd13 * (ground_radius(pd13) + 0.05)
+				var toward13: Vector3 = exit_dir \
+					- pd13 * pd13.dot(exit_dir)
+				heading = toward13.normalized()
+				pitch = -0.42
+			_update_underwater(0.01)
+		"planettool", "planetdrill":
+			tool_level = 3 if place == "planettool" else 7
+			pitch = -0.12
+			_start_swing()
+			swing_time = _swing_impact_time(tool_level) * 0.55
+		"planetwindup":
+			# hammer hauled back, ground not yet broken
+			tool_level = 3
+			pitch = -0.55
+			_queue_swing(Callable(self, "dig_at").bind(
+				_dir_at(spawn_dir(), 0.0, 2.2)))
+			swing_time = _swing_impact_time(3) * 0.6
+		"planetimpact":
+			# same tap stepped past the strike: crater + fragments
+			tool_level = 3
+			pitch = -0.85
+			_queue_swing(Callable(self, "dig_at").bind(
+				_dir_at(spawn_dir(), 0.0, 2.2)))
+			for i in 40:
+				_update_tool_swing(1.0 / 60.0)
 		"planetdeep":
 			tool_level = 7
 			for i in 3:
