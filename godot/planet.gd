@@ -1,4 +1,13 @@
 extends Node3D
+## v0.138 planet living water: the sea/lake shell rides radial
+## waves that grow with the same wind that sways the canopies,
+## flatten and break into moving foam over the shallows (depth
+## baked per vertex from the original terrain), and the shore
+## edge pulses in and out. Water still exists only in the
+## original sea/lake mask.
+## v0.136 planet tree canopies sway in the same living wind as
+## the island (gust wave travelling over the trees, root-fixed
+## bend in the shader); shadows move with the leaves.
 ## v0.134 sheep wool rebuilt on the planet too (user report
 ## 2026-12-20: round balls stuck on, not fluffy): layered curl
 ## tufts with dark roots and cream tips, irregular silhouette,
@@ -158,6 +167,9 @@ const LAKE_NORTH := -20.0
 const LAKE_R_M := 9.0
 const LAKE_LEVEL_H := -0.35
 var water_mi: MeshInstance3D
+var water_mat: ShaderMaterial  # v0.138 waves + shore foam
+var water_vertex_count := 0
+var water_shore_vertex_count := 0
 var world_env: Environment
 var oxygen := 100.0
 var hp := 100.0
@@ -894,7 +906,9 @@ func _build_terrain_mesh() -> void:
 
 func _build_water_mesh() -> void:
 	# surface shell only over the original water mask (sea + lake);
-	# the mask ignores dents, so digging never extends the water
+	# the mask ignores dents, so digging never extends the water.
+	# v0.138: vertex COLOR.r bakes shallowness from the original
+	# terrain so waves flatten and foam at the real shore.
 	var sectors := 160
 	var rings := 110
 	var st := SurfaceTool.new()
@@ -907,6 +921,8 @@ func _build_water_mesh() -> void:
 			var theta := TAU * float(si) / float(sectors)
 			row.append(Vector3(sin(phi) * cos(theta), cos(phi), sin(phi) * sin(theta)))
 		dirs.append(row)
+	water_vertex_count = 0
+	water_shore_vertex_count = 0
 	for ri in rings:
 		for si in sectors:
 			var quad: Array = [dirs[ri][si], dirs[ri][si + 1],
@@ -918,15 +934,71 @@ func _build_water_mesh() -> void:
 				continue
 			for idx in [0, 2, 1, 1, 2, 3]:
 				var d: Vector3 = quad[idx]
+				var depth := lvl - terrain_h(d)
+				var shallow := clampf(1.0 - depth / 1.4, 0.0, 1.0)
+				st.set_color(Color(shallow, 0.5, 0.5, 1.0))
+				st.set_normal(d)
 				st.add_vertex(d * (radius + lvl))
-	st.generate_normals()
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.1, 0.42, 0.72, 0.78)
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.roughness = 0.15
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+				water_vertex_count += 1
+				if shallow > 0.55:
+					water_shore_vertex_count += 1
+	water_mat = ShaderMaterial.new()
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode blend_mix, depth_draw_never, cull_disabled,
+	diffuse_burley, specular_schlick_ggx;
+uniform vec4 albedo : source_color = vec4(0.10, 0.42, 0.72, 0.78);
+uniform float strength = 0.7;
+varying vec3 wp;
+varying float shallow_v;
+varying float crest;
+void vertex() {
+	wp = VERTEX;
+	shallow_v = COLOR.r;
+	vec3 up = normalize(VERTEX);
+	// waves travel over the sphere, grow with the canopy wind,
+	// flatten over the shallows; the shore edge pulses radially
+	float shoal = 1.0 - 0.78 * smoothstep(0.60, 0.92, shallow_v);
+	float amp = 0.085 * (0.45 + 0.65 * strength) * shoal;
+	float p1 = dot(wp, vec3(0.52, 0.21, 0.39))
+		- TIME * (1.05 + strength * 0.85);
+	float p2 = dot(wp, vec3(-0.34, 0.47, 0.71)) - TIME * 1.65;
+	float h = (sin(p1) * 0.68 + sin(p2) * 0.32) * amp;
+	crest = amp > 0.001 ? h / max(amp, 0.001) : 0.0;
+	float lap = smoothstep(0.55, 0.92, shallow_v)
+		* (0.5 + 0.5 * sin(TIME * 0.85 + wp.x * 0.075
+			+ wp.z * 0.058)) * 0.05;
+	VERTEX += up * (h + lap);
+	NORMAL = up;
+}
+void fragment() {
+	vec3 deep = albedo.rgb * 0.86;
+	vec3 shoal_col = mix(albedo.rgb, vec3(0.20, 0.62, 0.66), 0.38);
+	vec3 col = mix(deep, shoal_col,
+		smoothstep(0.15, 0.88, shallow_v));
+	col += vec3(0.07, 0.09, 0.10) * smoothstep(0.35, 1.0, crest);
+	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
+	col = mix(col, vec3(0.55, 0.72, 0.88), fres * 0.25);
+	float n = sin(wp.x * 2.1 + sin(wp.z * 1.7) * 2.0)
+		* sin(wp.z * 2.3 + sin(wp.x * 1.3) * 2.0);
+	float band = sin(shallow_v * 14.0 - TIME * 1.9 + n * 2.4);
+	float foam = smoothstep(0.68, 0.90, shallow_v)
+		* smoothstep(0.45, 0.95, band) * 0.40;
+	foam += smoothstep(0.90, 0.985, shallow_v) * 0.45;
+	foam += smoothstep(0.82, 1.0, crest) * 0.12
+		* clamp(strength, 0.0, 1.5);
+	foam = clamp(foam, 0.0, 1.0);
+	col = mix(col, vec3(0.96, 0.99, 1.0), foam);
+	ALBEDO = col;
+	ALPHA = clamp(albedo.a + foam * 0.35, 0.0, 1.0);
+	ROUGHNESS = mix(0.28, 0.55, foam);
+	SPECULAR = 0.40;
+}
+"""
+	water_mat.shader = sh
 	water_mi.mesh = st.commit()
-	water_mi.material_override = mat
+	water_mi.material_override = water_mat
 
 func _color_at(v: Vector3) -> Color:
 	var dir := v.normalized()
@@ -990,6 +1062,61 @@ func _sphere(parent: Node3D, r: float, pos: Vector3, col: Color) -> MeshInstance
 	parent.add_child(mi)
 	return mi
 
+# v0.136 canopy wind: same shader family as the island plants.
+# Local-space bend (canopy origin is the pivot), gust wave by
+# world position so a front visibly travels over the trees.
+var _canopy_shader: Shader
+var canopy_mats: Array = []
+var wind_time := 0.0
+var wind_strength := 0.7
+
+func _canopy_material(col: Color, r: float) -> ShaderMaterial:
+	if not _canopy_shader:
+		_canopy_shader = Shader.new()
+		_canopy_shader.code = """
+shader_type spatial;
+render_mode diffuse_lambert_wrap, specular_disabled;
+uniform vec4 albedo : source_color = vec4(1.0);
+uniform float strength = 0.7;
+uniform float half_h = 1.0;
+void vertex() {
+	float flex = clamp(VERTEX.y / (2.0 * half_h) + 0.5, 0.0, 1.0);
+	flex = flex * flex * (3.0 - 2.0 * flex);
+	vec3 origin = MODEL_MATRIX[3].xyz;
+	float wave = 0.55 + 0.45 * sin(TIME * 1.7
+		- (origin.x * 0.8 + origin.z * 0.6) * 0.42);
+	float flutter = sin(TIME * 5.1 + origin.x * 7.3
+		+ origin.z * 6.1) * 0.16;
+	vec3 off = vec3(0.8, 0.0, 0.6) * strength * 0.13
+		* (wave + flutter) * flex;
+	off.y -= length(off.xz) * 0.35 * flex;
+	VERTEX += vec3(
+		dot(off, MODEL_MATRIX[0].xyz) / max(dot(MODEL_MATRIX[0].xyz, MODEL_MATRIX[0].xyz), 0.0001),
+		dot(off, MODEL_MATRIX[1].xyz) / max(dot(MODEL_MATRIX[1].xyz, MODEL_MATRIX[1].xyz), 0.0001),
+		dot(off, MODEL_MATRIX[2].xyz) / max(dot(MODEL_MATRIX[2].xyz, MODEL_MATRIX[2].xyz), 0.0001));
+}
+void fragment() {
+	ALBEDO = albedo.rgb;
+	ROUGHNESS = 1.0;
+}
+"""
+	var mat := ShaderMaterial.new()
+	mat.shader = _canopy_shader
+	mat.set_shader_parameter("albedo", col)
+	mat.set_shader_parameter("half_h", r)
+	canopy_mats.append(mat)
+	return mat
+
+func _update_canopy_wind(delta: float) -> void:
+	wind_time += delta
+	wind_strength = clampf(0.62 + 0.38 * sin(wind_time * 0.13)
+		+ 0.22 * sin(wind_time * 0.041 + 1.3), 0.22, 1.3)
+	for mat in canopy_mats:
+		(mat as ShaderMaterial).set_shader_parameter(
+			"strength", wind_strength)
+	if water_mat:
+		water_mat.set_shader_parameter("strength", wind_strength)
+
 func _dir_at(base: Vector3, east_m: float, north_m: float) -> Vector3:
 	# move east/north in metres along the sphere from base dir
 	var up := base
@@ -1002,6 +1129,7 @@ func _dir_at(base: Vector3, east_m: float, north_m: float) -> Vector3:
 	return d
 
 func _build_props() -> void:
+	canopy_mats.clear()
 	for c in props_root.get_children():
 		c.queue_free()
 	var base := spawn_dir()
@@ -1036,8 +1164,13 @@ func _build_props() -> void:
 		props_root.add_child(tree)
 		_place(tree, d, rng.randf_range(0, TAU), 0.0)
 		_box(tree, Vector3(0.35, 2.2, 0.35), Vector3(0, 1.1, 0), Color(0.4, 0.28, 0.18))
-		_sphere(tree, rng.randf_range(1.2, 1.9), Vector3(0, 3.1, 0), Color(0.18, 0.5, 0.22))
-		_sphere(tree, 0.9, Vector3(0.8, 2.5, 0.3), Color(0.22, 0.56, 0.26))
+		var cr := rng.randf_range(1.2, 1.9)
+		var canopy := _sphere(tree, cr, Vector3(0, 3.1, 0), Color(0.18, 0.5, 0.22))
+		canopy.material_override = _canopy_material(Color(0.18, 0.5, 0.22), cr)
+		canopy.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		var canopy2 := _sphere(tree, 0.9, Vector3(0.8, 2.5, 0.3), Color(0.22, 0.56, 0.26))
+		canopy2.material_override = _canopy_material(Color(0.22, 0.56, 0.26), 0.9)
+		canopy2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	var house := Node3D.new()
 	props_root.add_child(house)
 	_place(house, _dir_at(base, -9.0, 12.0), 0.4, 0.0)
@@ -1089,11 +1222,6 @@ func _build_props() -> void:
 			_box(reed, Vector3(0.05, rng.randf_range(0.9, 1.5), 0.05),
 				Vector3(rng.randf_range(-0.15, 0.15), 0.6, rng.randf_range(-0.15, 0.15)),
 				Color(0.2, 0.55, 0.3))
-	var lake_sign := Node3D.new()
-	props_root.add_child(lake_sign)
-	_place(lake_sign, _dir_at(lake_dir(), -8.5, 3.0), -PI / 2.0, 0.0)
-	_box(lake_sign, Vector3(0.12, 1.3, 0.12), Vector3(0, 0.65, 0), Color(0.45, 0.32, 0.2))
-	_sign(lake_sign, "湖", Vector3(0, 1.55, 0), 1.1, 0.8)
 	# antipode: a flag so walking halfway round has a goal
 	var flag := Node3D.new()
 	props_root.add_child(flag)
@@ -2800,7 +2928,6 @@ func _build_village() -> void:
 		r1.rotation.x = 0.6
 		var r2 := _box(plot_root, Vector3(5.6, 0.3, 2.8), Vector3(0, 3.6, 1.0), Color(0.3, 0.5, 0.75))
 		r2.rotation.x = -0.6
-		_sign(plot_root, "新しい家", Vector3(0, 2.2, -2.15), 2.6, 0.8)
 
 func near_shop() -> bool:
 	return shop_dir != Vector3.ZERO and player_pos.normalized().angle_to(shop_dir) * radius < 5.5
@@ -3016,7 +3143,7 @@ func _update_hud() -> void:
 			shop_btn.text = "建築を頼む 家 ¥8,000"
 		else:
 			shop_btn.visible = false
-	debug_label.text = "DEBUG v0.135 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s" % [
+	debug_label.text = "DEBUG v0.138 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s" % [
 		int(radius), player_pos.length(), dir.x, dir.y, dir.z, LAYERS[lay]["name"]]
 	var open_n := 0
 	for cave in caves:
@@ -3112,6 +3239,7 @@ func _spawn_fragments(dir: Vector3, tool: Dictionary) -> void:
 		fragments.append({"node": node, "vel": vel, "t": 0.0, "kg": 0.2, "yen": 2 + lay * 6})
 
 func _physics_process(delta: float) -> void:
+	_update_canopy_wind(delta)
 	var up := up_at(player_pos)
 	heading = (heading - up * heading.dot(up))
 	if heading.length() < 0.01:
@@ -3614,6 +3742,25 @@ func _run_selftest() -> void:
 	for i in 240:
 		_wool_sway(sheep0, 1.0 / 60.0, Vector3.ZERO, Vector3.ZERO, 0.012)
 	var sway_settled: Vector3 = sheep0.get("wool_sway", Vector3.ZERO)
+	check.call("planet canopy wind mats (%d)" % canopy_mats.size(),
+		canopy_mats.size() >= 10)
+	wind_time = 10.0
+	_update_canopy_wind(0.0)
+	var canopy_calm := wind_strength
+	wind_time = 34.0
+	_update_canopy_wind(0.0)
+	check.call("planet wind gusts (%.2f -> %.2f)"
+		% [canopy_calm, wind_strength],
+		absf(wind_strength - canopy_calm) > 0.1)
+	check.call("planet water shore data (%d verts, %d shore)"
+		% [water_vertex_count, water_shore_vertex_count],
+		water_vertex_count >= 1000
+		and water_shore_vertex_count >= 50 and water_mat != null)
+	_update_canopy_wind(0.0)
+	check.call("planet wind fed to water (%.2f)"
+		% float(water_mat.get_shader_parameter("strength")),
+		absf(float(water_mat.get_shader_parameter("strength"))
+			- wind_strength) < 0.001)
 	check.call("planet wool trails flee then settles (%.3f -> %.3f)"
 		% [sway_trail.length(), sway_settled.length()],
 		sway_trail.z > 0.03 and sway_settled.length() < 0.01)

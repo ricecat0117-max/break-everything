@@ -1,5 +1,49 @@
 extends Node3D
 ## ぜんぶ壊せる！ Godot版
+## v0.140 text audit (user report 2026-12-20): the food stalls
+## are gone as a system - no stall names, prices, buy button,
+## festival-food hotbar slot or favorite-food sharing. The west
+## pavilions stay as plain textless background buildings (real
+## breakable counters, lanterns at night, villagers gather,
+## fireworks still launch from breakable tubes). Every sign was
+## audited: text remains only where it names a real result -
+## buy, sell, build, dig, ride, a consequence. Decorative name
+## boards (scale, lighthouse, underground empire, planet lake)
+## were removed. The village fund is now fed only by exports,
+## and its sign says so.
+## v0.139 wet ground (realism pillar): rain soaks the island.
+## Wetness is a real state that builds while it rains and lingers
+## after the shower (drying faster in daylight), so the ground
+## stays dark and glossy under the rainbow. Soil and sand drink
+## deepest and darken most, grass less, rock and snow least.
+## Puddle sites are baked per vertex from the real terrain -
+## flat hollows (a dug scoop counts) hold standing water once
+## the ground is saturated, mirroring the sky, stippled by rain
+## rings only while it actually rains, shrinking as it dries.
+## v0.138 living water (realism pillar): the sea is no longer a
+## flat sheet. Directional waves travel with the same wind field
+## that bends the grass (stronger and faster in rain), flatten
+## and break into moving foam bands over the shallows, and the
+## waterline itself laps up the beach and retreats along the
+## real uphill direction baked per vertex. Shallow water turns
+## turquoise, crests catch light, rain stipples the surface with
+## expanding rings and wading leaves a ripple ring around the
+## player. The river ribbon ripples downstream along its real
+## flow direction. Same waves + shore foam on the planet sea.
+## v0.137 tree felling (realism pillar): tapping a trunk wounds it -
+## a pale fresh-wood notch grows with each hit, bark chips and leaves
+## fly as real rubble, and the whole tree sways on a spring and
+## settles. Chop through and it creaks over away from you, leaves
+## scattering as it falls; the fallen trunk, branches and leaf piles
+## break into wood rubble the bag collects, leaving a stump that
+## sprouts back. Dynamite and better blast trees over too.
+## v0.136 living wind (realism pillar): one wind field veers and
+## gusts over time and strengthens with rain. Grass, reeds, flower
+## stems/heads, ferns and clover bend in a travelling gust wave
+## (root fixed, tip free); tree canopies and conifers sway so their
+## shadows move; clouds drift with the wind and rain slants with
+## it. Plants near the player are pushed aside by contact and
+## spring back as he passes. Same canopy sway on the planet trees.
 ## v0.134 sheep wool rebuilt (user report 2026-12-20: the wool was
 ## just round balls stuck on, not fluffy). The coat is now layered
 ## curl tufts: each tuft is nine tapered, twisting ribbon strands
@@ -43,7 +87,7 @@ var terrain_mesh_instance: MeshInstance3D
 var terrain_body: StaticBody3D
 var terrain_shape: CollisionShape3D
 var terrain_chunks: Array = []  # {mi, body, shape, cx, cz, fine}
-var terrain_mat: StandardMaterial3D
+var terrain_mat: ShaderMaterial  # v0.139 wet-ground shader
 var terrain_index_cache := {}
 var terrain_lod_timer := 0.0
 var player: CharacterBody3D
@@ -99,11 +143,14 @@ var bubbles: Array = []
 var day_hour := 9.0            # starts mid-morning; full cycle below
 const DAY_LENGTH_SEC := 480.0  # 8 real minutes = 1 game day
 var cloud_mat: StandardMaterial3D
-var sea_mat: StandardMaterial3D
+var sea_mat: ShaderMaterial
+var water_mats: Array = []       # sea + river, fed by _update_wind (v0.139)
+var sea_vertex_count := 0
+var sea_shore_vertex_count := 0
 var star_mat: StandardMaterial3D
 var moon: MeshInstance3D
 var ore_count := 0
-var river_mat: StandardMaterial3D
+var river_mat: ShaderMaterial
 var foam_mm: MultiMesh
 var foam_s: Array = []        # arc-length positions of foam streaks
 var foam_lat: Array = []      # lateral offsets inside the channel
@@ -179,8 +226,6 @@ var soldier_whistles := 0         # lifetime whistles, selftest
 var police_yielding := false      # v0.099: army in, police stand down
 var police_yields := 0            # times police yielded, selftest
 var villagers_evacuated := 0      # villagers sent fleeing by whistle
-var priority_repairs := 0         # v0.100: jobs claimed first by a well-fed villager
-var priority_notice_t := 0.0      # v0.100: notice cooldown for priority repairs
 var sheep_bleat_timer := 6.0
 var sfx_last_msec := {}
 var sfx_next := 0
@@ -209,21 +254,13 @@ var lamp_time := 0.0               # flicker clock when power is weak
 var lamp_lit := false              # notice latch for lamps coming on
 var lamps_broken := 0              # street lamps smashed (v0.065)
 var lamp_pole_mesh: CylinderMesh   # shared pole mesh, reused on rebuild
-var market_stalls: Array = []      # night-market stalls (v0.066)
-var market_active := false         # festival open: night + lamps lit
+var market_stalls: Array = []      # west pavilions, textless (v0.140)
+var market_active := false         # lanterns lit: night + lamps on
 var market_lantern_mat: StandardMaterial3D
-var market_btn: Button
-var festival_food_eaten := 0       # stall food eaten, selftest
-var festival_food_carried := 0     # v0.093: food in hotbar slot 5
-var festival_food_shared := 0      # v0.094: food shared with villagers
-var festival_food_kinds: Array = []  # v0.101: what each carried food is
-var favorite_shares := 0           # v0.101: shares that hit a favorite
-var village_fund := 0              # festival sales fund (v0.068)
+var village_fund := 0              # export-fed village fund (v0.140)
 var fund_lamps_built := 0          # extra lamps the fund paid for
 var fund_houses_built := 0         # new houses the fund paid for (v0.071)
-var fund_stalls_built := 0         # extra stalls each new house brings (v0.071)
 var fund_sign_labels: Array = []
-var fund_shop_timer := 4.0         # villagers shopping at stalls
 const FUND_LAMP_COST := 3000
 const FUND_LAMP_SPOTS := [Vector2(-7.0, 20.0), Vector2(7.0, 20.0),
 	Vector2(-16.0, 14.0), Vector2(18.0, 20.0)]
@@ -236,18 +273,6 @@ const FUND_HOUSE_ROOFS := [Color(0.3, 0.5, 0.7), Color(0.75, 0.4, 0.2),
 	Color(0.45, 0.35, 0.6)]
 const FUND_VILLAGER_SHIRTS := [Color(0.85, 0.6, 0.2), Color(0.55, 0.3, 0.75),
 	Color(0.2, 0.7, 0.65)]
-const FUND_STALL_SPOTS := [Vector2(-22.5, 9.0), Vector2(-12.0, 6.0),
-	Vector2(-22.0, 3.0)]  # market district, west (v0.105)
-const FUND_STALL_NAMES := ["綿あめ ¥250", "フランク ¥350", "りんごあめ ¥300"]
-# v0.101: every villager has one favorite festival food; sharing
-# that one raises favor twice as fast as any other food
-const FAV_FOODS := ["たこ焼き", "焼きそば", "かき氷",
-	"綿あめ", "フランク", "りんごあめ"]
-const FUND_STALL_PRICES := [250, 350, 300]
-const FUND_STALL_CANOPIES := [Color(0.9, 0.45, 0.7), Color(0.9, 0.55, 0.15),
-	Color(0.75, 0.2, 0.35)]
-const FUND_STALL_GOODS := [Color(0.98, 0.8, 0.9), Color(0.75, 0.4, 0.2),
-	Color(0.85, 0.25, 0.2)]
 # town building (v0.105, user report: everything was piled on the
 # spawn point and the bag yard looked like a takoyaki stall). The
 # spawn front is an open plaza; shops live in districts 10-20 m
@@ -316,6 +341,9 @@ var tree_mms: Array = []          # trunk/canopy/conifer MultiMeshes
 var burning_trees: Array = []     # {rec, t} trees on fire (v0.042)
 var trees_burned := 0             # trees burned to stumps, selftest
 var regrowing_trees: Array = []   # {rec, t} stumps sprouting back (v0.044)
+var trees_felled := 0             # trees chopped/blasted down (v0.137)
+var swaying_trees: Array = []     # recs rocking after a chop (v0.137)
+var falling_trees: Array = []     # recs toppling over (v0.137)
 var villagers: Array = []         # village builders who rebuild houses (v0.045)
 # police & wanted level (v0.073): breaking village blocks raises
 # crime points; officers from the koban chase you, catching you
@@ -473,7 +501,14 @@ var blocks_rebuilt := 0           # house parts villagers put back, selftest
 var trees_regrown := 0            # trees fully regrown, selftest
 var raining := false               # weather (v0.041): rain douses fire, swells river
 var rain_level := 0.0              # 0..1 smoothed rain strength
+var ground_wetness := 0.0          # v0.139: soaked ground, outlasts the rain
 var weather_timer := 70.0          # first shower a bit into the session
+# v0.136 living wind: direction veers slowly, strength gusts and
+# rises with rain; every swaying plant shares these uniforms
+var wind_time := 0.0
+var wind_dir := Vector2(0.8, 0.6)
+var wind_strength := 0.7
+var wind_mats: Array = []          # ShaderMaterials fed by _update_wind
 var rain_mm: MultiMesh
 var rain_mi: MultiMeshInstance3D
 var rain_drops: Array = []         # Vector3 offsets around the player
@@ -560,7 +595,7 @@ var rubble_sold_yen := 0       # lifetime rubble income, selftest
 var bag_btn: Button
 var shop_btn: Button          # v0.103: one big sell/buy button at shops
 var shop_btn_style: StyleBoxFlat
-var shop_action := ""         # bag/pump/can/market/vehicle (nearest shop)
+var shop_action := ""         # bag/pump/can/vehicle/build (nearest shop)
 var tap_touches := {}         # index -> {pos, moved, t, role} v0.103
 var mouse_tap_pos := Vector2.ZERO
 var mouse_tap_moved := 0.0
@@ -580,15 +615,14 @@ var bag_root: Node3D
 # you carry lives in a slot; the selected slot is what your hand
 # holds on screen (with forearm and hand, not floating objects).
 # The bag collects rubble because it sits in the hotbar.
-const HOTBAR_SLOTS := 6
-var hotbar_slot := 0            # 0 tool, 1 bag, 2 water, 3 torch, 4 can, 5 food
+const HOTBAR_SLOTS := 5
+var hotbar_slot := 0            # 0 tool, 1 bag, 2 water, 3 torch, 4 can
 var hotbar_btns: Array = []     # the slot Buttons, bottom centre
 var bag_popup_label: Label      # "+1.6kg 袋へ" feedback above the hotbar
 var bag_popup_kg := 0.0
 var bag_popup_timer := 0.0
 var torch_view: Node3D          # held torch (hotbar slot 3)
 var can_view: Node3D            # held jerrycan (hotbar slot 4)
-var food_view: Node3D           # held festival food (hotbar slot 5)
 var pump_view: Node3D           # held pump unit after the upgrade
 const PUMP_COST := 8000
 const PUMP_RATE := 400.0           # litres per second = 8 buckets a second
@@ -1345,44 +1379,6 @@ func _build_can_view() -> void:
 	can_view.add_child(handle)
 	_build_hand(can_view, Vector3(0, 0.26, 0))
 
-func _build_food_view() -> void:
-	# held festival food (hotbar slot 5, v0.093): paper tray with
-	# takoyaki balls, sauce and green flakes, held from below
-	food_view = _held_root()
-	food_view.position.y = -0.42
-	var tray := MeshInstance3D.new()
-	var tb := BoxMesh.new()
-	tb.size = Vector3(0.34, 0.035, 0.24)
-	tray.mesh = tb
-	tray.material_override = _hand_mat(Color(0.92, 0.88, 0.78))
-	tray.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	food_view.add_child(tray)
-	for i in 6:
-		var ball := MeshInstance3D.new()
-		var bs := SphereMesh.new()
-		bs.radius = 0.045
-		bs.height = 0.09
-		bs.radial_segments = 10
-		bs.rings = 6
-		ball.mesh = bs
-		ball.material_override = _hand_mat(Color(0.72, 0.45, 0.22))
-		ball.position = Vector3(-0.11 + float(i % 3) * 0.11, 0.045,
-			-0.055 + float(i / 3) * 0.11)
-		ball.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		food_view.add_child(ball)
-		var sauce := MeshInstance3D.new()
-		var ss := SphereMesh.new()
-		ss.radius = 0.038
-		ss.height = 0.05
-		ss.radial_segments = 8
-		ss.rings = 5
-		sauce.mesh = ss
-		sauce.material_override = _hand_mat(Color(0.35, 0.16, 0.08))
-		sauce.position = ball.position + Vector3(0, 0.028, 0)
-		sauce.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		food_view.add_child(sauce)
-	_build_hand(food_view, Vector3(0, -0.06, 0.05))
-
 func _build_pump_view() -> void:
 	# held pump unit (hotbar slot 2 after the upgrade replaces the
 	# bucket): red body, blue hose loop, nozzle in hand
@@ -1542,8 +1538,9 @@ func _update_daynight(delta: float) -> void:
 		var c := Color(0.34, 0.38, 0.52, 0.95).lerp(Color(1, 1, 1, 0.95), f)
 		cloud_mat.albedo_color = c.lerp(Color(0.42, 0.46, 0.55, 0.97), rain_level)
 	if sea_mat:
-		sea_mat.albedo_color = Color(0.02, 0.08, 0.22, 0.85).lerp(
-			Color(0.08, 0.42, 0.82, 0.78), f)
+		sea_mat.set_shader_parameter("albedo",
+			Color(0.02, 0.08, 0.22, 0.85).lerp(
+				Color(0.08, 0.42, 0.82, 0.78), f))
 
 # ---------- terrain ----------
 func _noise(x: float, z: float) -> float:
@@ -1733,12 +1730,14 @@ func _build_chunk_mesh(chunk: Dictionary) -> void:
 			if dug > 0.015 and h > -1.0:
 				col = col.lerp(Color(0.34, 0.23, 0.14),
 					clampf(dug * 11.0, 0.0, 0.95))
+			col.a = _puddle_factor(ix, iz, h, slope, col)  # v0.139
 			colors[vi] = col
 			vi += 1
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = verts
 	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_COLOR] = colors
 	arrays[Mesh.ARRAY_COLOR] = colors
 	arrays[Mesh.ARRAY_INDEX] = _terrain_indices(step)
 	var mesh := ArrayMesh.new()
@@ -1761,13 +1760,122 @@ func _build_chunk_collision(chunk: Dictionary) -> void:
 	col.shape = shape
 	col.scale = Vector3(cell, 1.0, cell)
 
+# v0.139: how much standing water a vertex can hold. Real
+# cause and effect: flat hollows collect it (a dug scoop too,
+# since this reads the current heights), slopes shed it, the
+# sea and the snowline never puddle.
+func _puddle_factor(ix: int, iz: int, h: float, slope: float,
+		base := Color(0.45, 0.34, 0.22)) -> float:
+	if h < SEA_Y + 0.18 or h > 15.5 or slope > 0.34:
+		return 0.0
+	var r := 20  # 2.5 m ring: is this spot a hollow?
+	var ring := 0.0
+	for d in [Vector2i(r, 0), Vector2i(-r, 0), Vector2i(0, r),
+			Vector2i(0, -r), Vector2i(r, r), Vector2i(-r, -r),
+			Vector2i(r, -r), Vector2i(-r, r)]:
+		var jx := clampi(ix + d.x, 0, GRID)
+		var jz := clampi(iz + d.y, 0, GRID)
+		ring += heights[jz * (GRID + 1) + jx]
+	ring /= 8.0
+	var hollow := clampf((ring - h - 0.01) * 7.0, 0.0, 1.0)
+	var flat := clampf(1.0 - slope * 2.6, 0.0, 1.0)
+	# flat dirt and paths puddle first, grass sheds most of it
+	var absorb := clampf(0.85 - (base.g - base.r) * 2.0, 0.35, 1.0)
+	return flat * absorb * (0.38 + 0.62 * hollow)
+
+func _puddle_factor_at(ix: int, iz: int) -> float:
+	# same bake, with the real local slope (dev checks / shots)
+	var h := heights[iz * (GRID + 1) + ix]
+	var cell := WORLD / GRID
+	var dhdx := (heights[iz * (GRID + 1) + mini(ix + 8, GRID)]
+		- heights[iz * (GRID + 1) + maxi(ix - 8, 0)]) / (16.0 * cell)
+	var dhdz := (heights[mini(iz + 8, GRID) * (GRID + 1) + ix]
+		- heights[maxi(iz - 8, 0) * (GRID + 1) + ix]) / (16.0 * cell)
+	return _puddle_factor(ix, iz, h, absf(dhdx) + absf(dhdz))
+
+func _terrain_material() -> ShaderMaterial:
+	# vertex COLOR rgb = ground colour, a = puddle factor (v0.139)
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode cull_disabled, diffuse_burley, specular_schlick_ggx;
+uniform float wetness = 0.0;
+uniform float rain_level = 0.0;
+varying vec3 wp;
+varying vec4 vcol;
+float hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash12(i), hash12(i + vec2(1, 0)), f.x),
+		mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), f.x),
+		f.y);
+}
+varying vec3 wn;
+void vertex() {
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	vcol = COLOR;
+}
+void fragment() {
+	vec3 base = vcol.rgb;
+	float lum = dot(base, vec3(0.333));
+	// soil and sand drink deepest, grass less, snow least
+	float absorb = clamp(0.76 - (base.g - base.r) * 2.4, 0.26, 0.72);
+	absorb *= 1.0 - smoothstep(0.72, 0.92, lum) * 0.8;
+	float wet = wetness * absorb;
+	vec3 col = base * (1.0 - wet * 0.40);
+	col = mix(vec3(dot(col, vec3(0.333))), col, 1.0 + wet * 0.35);
+	float rough = mix(0.95, 0.42, wet);
+	float spec = mix(0.22, 0.65, wet);
+	// standing water only once the ground is saturated, only
+	// in the baked hollows; it shrinks back as the ground dries
+	// baked hollows hold the most; flat dirt and paths also
+	// puddle in patches, grass and slopes shed the water
+	float pud_patch = smoothstep(0.52, 0.74,
+		vnoise(wp.xz * 0.32) * 0.65 + vnoise(wp.xz * 0.09) * 0.35);
+	float flatness = smoothstep(0.86, 0.985, wn.y);
+	float hold = max(vcol.a, pud_patch * flatness * absorb * 0.85);
+	float pud = smoothstep(0.26, 0.62,
+		hold * smoothstep(0.45, 0.95, wetness));
+	if (pud > 0.003) {
+		float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0),
+			2.0);
+		vec3 water = mix(vec3(0.16, 0.20, 0.23),
+			vec3(0.44, 0.54, 0.63), 0.30 + fres * 0.55);
+		if (rain_level > 0.02) {
+			vec2 cell = floor(wp.xz * 3.4);
+			float hh = hash12(cell);
+			vec2 cpos = (cell + 0.2 + 0.6 * vec2(hh,
+				hash12(cell + 7.0))) / 3.4;
+			float rr = length(wp.xz - cpos);
+			float phase = fract(TIME * 0.9 + hh * 7.0);
+			float ring = smoothstep(0.024, 0.0,
+				abs(rr - phase * 0.11)) * (1.0 - phase);
+			water += vec3(0.18) * ring * rain_level;
+		}
+		col = mix(col, water, pud);
+		rough = mix(rough, 0.06, pud);
+		spec = mix(spec, 1.0, pud);
+	}
+	ALBEDO = col;
+	ROUGHNESS = rough;
+	SPECULAR = spec;
+}
+"""
+	var m := ShaderMaterial.new()
+	m.shader = sh
+	return m
+
 func _build_terrain() -> void:
 	terrain_vertex_count = (GRID + 1) * (GRID + 1)
 	if terrain_chunks.is_empty():
-		terrain_mat = _mat()
-		terrain_mat.vertex_color_use_as_albedo = true
-		terrain_mat.roughness = 0.95
-		terrain_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		terrain_mat = _terrain_material()
 		for cz in CHUNKS:
 			for cx in CHUNKS:
 				var mi := MeshInstance3D.new()
@@ -1835,41 +1943,209 @@ func _update_terrain_lod(force := false) -> void:
 			if not force:
 				return
 
+
+# ---------- living water (v0.139, realism pillar) ----------
+# One shader for sea and river. Vertex COLOR carries the shore
+# data baked from the real terrain: r = shallowness (0 deep,
+# 0.88 at the waterline, 1 above it), g/b = uphill (sea) or
+# downstream (river) direction encoded 0..1. Waves travel with
+# the shared wind field, flatten and foam over the shallows,
+# and the waterline laps up the beach and retreats. Rain rings
+# and a wading ripple around the player are cause-and-effect,
+# not decoration: no rain / dry feet, no rings.
+var _water_shader: Shader
+
+func _water_material(albedo: Color, amp: float, shore: float,
+		flow: float) -> ShaderMaterial:
+	if not _water_shader:
+		_water_shader = Shader.new()
+		_water_shader.code = """
+shader_type spatial;
+render_mode blend_mix, depth_draw_never, cull_disabled,
+	diffuse_burley, specular_schlick_ggx;
+uniform vec4 albedo : source_color = vec4(0.08, 0.42, 0.82, 0.78);
+uniform vec3 wind_vec = vec3(0.5, 0.0, 0.4);
+uniform vec2 wind_dir = vec2(0.8, 0.6);
+uniform vec3 player_pos = vec3(0.0, -100.0, 0.0);
+uniform float rain_level = 0.0;
+uniform float wave_amp = 0.09;
+uniform float shore_data = 1.0;
+uniform float flow_data = 0.0;
+varying vec3 wp;
+varying vec4 vcol;
+varying float crest;
+float hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+void vertex() {
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	vcol = COLOR;
+	float shallow = shore_data > 0.5 ? COLOR.r : 0.45;
+	vec2 uphill = COLOR.gb * 2.0 - 1.0;
+	float wspeed = length(wind_vec.xz);
+	// waves shoal: full height offshore, flatten at the beach
+	float shoal = 1.0 - 0.78 * smoothstep(0.60, 0.92, shallow);
+	float amp = wave_amp * (0.45 + 0.65 * wspeed) * shoal;
+	vec2 side = vec2(-wind_dir.y, wind_dir.x);
+	float p1 = dot(wp.xz, wind_dir) * 0.52
+		- TIME * (1.05 + wspeed * 0.85);
+	float p2 = dot(wp.xz, side) * 0.86
+		+ dot(wp.xz, wind_dir) * 0.24 - TIME * 1.65;
+	float h = (sin(p1) * 0.68 + sin(p2) * 0.32) * amp;
+	vec2 grad = (wind_dir * (cos(p1) * 0.68 * 0.52)
+		+ (side * 0.86 + wind_dir * 0.24) * (cos(p2) * 0.32))
+		* amp;
+	if (flow_data > 0.5) {
+		// river: ripples run downstream along the baked flow dir
+		float pf = dot(wp.xz, uphill) * 2.1 - TIME * 4.2;
+		h += sin(pf) * wave_amp * 0.55;
+		grad += uphill * cos(pf) * wave_amp * 1.15;
+	}
+	crest = amp > 0.001 ? h / max(amp, 0.001) : 0.0;
+	VERTEX.y += h;
+	NORMAL = normalize(vec3(-grad.x, 1.0, -grad.y));
+	if (shore_data > 0.5) {
+		// the waterline laps up the sand and retreats; phase
+		// varies along the coast so the whole island never
+		// pulses in sync
+		float lap_band = smoothstep(0.55, 0.90, shallow);
+		float lap = lap_band * (0.5 + 0.5 * sin(TIME * 0.85
+			+ wp.x * 0.075 + wp.z * 0.058));
+		VERTEX.xz += uphill * lap * 0.60;
+		VERTEX.y += lap * 0.045;
+	}
+}
+void fragment() {
+	float shallow = shore_data > 0.5 ? vcol.r : 0.45;
+	vec3 deep = albedo.rgb * 0.86;
+	vec3 shoal_col = mix(albedo.rgb, vec3(0.20, 0.62, 0.66),
+		0.38);
+	vec3 col = mix(deep, shoal_col,
+		smoothstep(0.15, 0.88, shallow));
+	// sun glitter on crests + fresnel sky sheen
+	col += vec3(0.07, 0.09, 0.10) * smoothstep(0.35, 1.0, crest);
+	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
+	col = mix(col, vec3(0.55, 0.72, 0.88), fres * 0.25);
+	// moving foam bands where the water shallows and breaks
+	float n = sin(wp.x * 2.1 + sin(wp.z * 1.7) * 2.0)
+		* sin(wp.z * 2.3 + sin(wp.x * 1.3) * 2.0);
+	float band = sin(shallow * 14.0 - TIME * 1.9 + n * 2.4);
+	float foam = smoothstep(0.68, 0.90, shallow)
+		* smoothstep(0.45, 0.95, band) * 0.40 * shore_data;
+	foam += smoothstep(0.90, 0.985, shallow) * 0.45 * shore_data;
+	foam += smoothstep(0.82, 1.0, crest) * 0.12
+		* clamp(length(wind_vec.xz), 0.0, 1.5);
+	// rain stipple: expanding rings in hashed cells
+	if (rain_level > 0.02) {
+		vec2 cell = floor(wp.xz * 2.2);
+		float hh = hash12(cell);
+		vec2 cpos = (cell + 0.2 + 0.6 * vec2(hh,
+			hash12(cell + 7.0))) / 2.2;
+		float rr = length(wp.xz - cpos);
+		float phase = fract(TIME * 0.85 + hh * 7.0);
+		float ring = smoothstep(0.028, 0.0,
+			abs(rr - phase * 0.17)) * (1.0 - phase);
+		foam += ring * rain_level * 0.38;
+	}
+	// ripple ring around the wading player
+	float pd = length(wp.xz - player_pos.xz);
+	if (pd < 2.4 && abs(player_pos.y - wp.y) < 1.6) {
+		float ring = smoothstep(0.10, 0.0,
+			abs(pd - 0.45 - 0.35 * sin(TIME * 2.6)))
+			* (1.0 - pd / 2.4);
+		foam += ring * 0.5;
+	}
+	foam = clamp(foam, 0.0, 1.0);
+	col = mix(col, vec3(0.96, 0.99, 1.0), foam);
+	ALBEDO = col;
+	ALPHA = clamp(albedo.a
+		* (1.0 - smoothstep(0.94, 1.0, shallow) * shore_data)
+		+ foam * 0.35, 0.0, 1.0);
+	ROUGHNESS = mix(0.28, 0.55, foam);
+	SPECULAR = 0.40;
+}
+"""
+	var mat := ShaderMaterial.new()
+	mat.shader = _water_shader
+	mat.set_shader_parameter("albedo", albedo)
+	mat.set_shader_parameter("wave_amp", amp)
+	mat.set_shader_parameter("shore_data", shore)
+	mat.set_shader_parameter("flow_data", flow)
+	water_mats.append(mat)
+	return mat
+
+# GDScript mirror of the shader wave height, for the selftest:
+# amplitude grows with wind and flattens over the shallows.
+func _wave_height_at(pos: Vector2, t: float, shallow: float) -> float:
+	var shoal := 1.0 - 0.78 * smoothstep(0.60, 0.92, shallow)
+	var amp := 0.09 * (0.45 + 0.65 * wind_strength) * shoal
+	var side := Vector2(-wind_dir.y, wind_dir.x)
+	var p1 := pos.dot(wind_dir) * 0.52 - t * (1.05 + wind_strength * 0.85)
+	var p2 := pos.dot(side) * 0.86 + pos.dot(wind_dir) * 0.24 - t * 1.65
+	return (sin(p1) * 0.68 + sin(p2) * 0.32) * amp
+
+# GDScript mirror of the shore lap: 0 in deep water, pulsing
+# 0..0.6 m up the beach at the waterline.
+func _shore_lap_at(pos: Vector2, t: float, shallow: float) -> float:
+	var band := smoothstep(0.55, 0.90, shallow)
+	return band * (0.5 + 0.5 * sin(t * 0.85 + pos.x * 0.075
+		+ pos.y * 0.058)) * 0.60
+
+func _sea_vertex_color(x: float, z: float) -> Color:
+	# shallowness + uphill direction from the real terrain
+	var h := height_at(x, z)
+	var shallow := clampf((h - (SEA_Y - 1.1)) / 1.25, 0.0, 1.0)
+	if Vector2(x, z).length() > WORLD * 0.55:
+		shallow = 0.0  # open sea past the terrain edge
+	var grad := Vector2(height_at(x + 1.5, z) - height_at(x - 1.5, z),
+		height_at(x, z + 1.5) - height_at(x, z - 1.5))
+	var up := grad.normalized() if grad.length() > 0.001 else Vector2.ZERO
+	return Color(shallow, up.x * 0.5 + 0.5, up.y * 0.5 + 0.5, 1.0)
+
 func _build_sea() -> void:
 	# Sea surface exists ONLY where the seabed is really below sea
-	# level. There is no water plane under the island, so digging
-	# inland never makes water seep out.
+	# level (plus a narrow lap band just above the waterline so
+	# the edge can wash up the sand and retreat, v0.139). There
+	# is no water plane under the island, so digging inland
+	# never makes water seep out.
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var step := 4.0
+	var step := 2.0
 	var ext := WORLD * 0.75
+	sea_vertex_count = 0
+	sea_shore_vertex_count = 0
 	var x := -ext
 	while x < ext:
 		var z := -ext
 		while z < ext:
-			var cx := x + step * 0.5
-			var cz := z + step * 0.5
-			if height_at(cx, cz) < SEA_Y - 0.05 or Vector2(cx, cz).length() > WORLD * 0.52:
-				st.set_normal(Vector3.UP)
-				st.add_vertex(Vector3(x, SEA_Y, z))
-				st.add_vertex(Vector3(x + step, SEA_Y, z))
-				st.add_vertex(Vector3(x, SEA_Y, z + step))
-				st.add_vertex(Vector3(x + step, SEA_Y, z))
-				st.add_vertex(Vector3(x + step, SEA_Y, z + step))
-				st.add_vertex(Vector3(x, SEA_Y, z + step))
+			var corners := [Vector2(x, z), Vector2(x + step, z),
+				Vector2(x, z + step), Vector2(x + step, z + step)]
+			var lowest := 1e9
+			for c in corners:
+				lowest = minf(lowest, height_at(c.x, c.y))
+			if lowest < SEA_Y + 0.32 \
+					or Vector2(x, z).length() > WORLD * 0.52:
+				for idx in [0, 1, 2, 1, 3, 2]:
+					var c: Vector2 = corners[idx]
+					var col := _sea_vertex_color(c.x, c.y)
+					st.set_normal(Vector3.UP)
+					st.set_color(col)
+					st.add_vertex(Vector3(c.x, SEA_Y, c.y))
+					sea_vertex_count += 1
+					if col.r > 0.55 and col.r < 0.99:
+						sea_shore_vertex_count += 1
 			z += step
 		x += step
 	var sea := MeshInstance3D.new()
 	sea.mesh = st.commit()
+	sea.custom_aabb = AABB(Vector3(-ext, -2, -ext),
+		Vector3(ext * 2, 6, ext * 2))
 	sea.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var mat := _mat()
-	sea_mat = mat
-	mat.albedo_color = Color(0.08, 0.42, 0.82, 0.78)
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-	mat.roughness = 0.15
-	mat.metallic = 0.1
-	sea.material_override = mat
+	sea_mat = _water_material(Color(0.08, 0.42, 0.82, 0.78),
+		0.09, 1.0, 0.0)
+	sea.material_override = sea_mat
 	add_child(sea)
 
 # ---------- river & waterfall & dam (v3 fluid) ----------
@@ -1916,6 +2192,7 @@ func _river_ribbon(s0: float, s1: float) -> MeshInstance3D:
 	# one stretch of the water ribbon between two arc positions
 	var verts := PackedVector3Array()
 	var normals := PackedVector3Array()
+	var colors := PackedColorArray()
 	var indices := PackedInt32Array()
 	var steps := maxi(2, int((s1 - s0) / river_length() * 140.0))
 	for i in steps + 1:
@@ -1927,6 +2204,11 @@ func _river_ribbon(s0: float, s1: float) -> MeshInstance3D:
 		verts.append(pos + side * 1.85)
 		normals.append(Vector3.UP)
 		normals.append(Vector3.UP)
+		# v0.139: bake downstream dir so ripples run with the flow
+		var fcol := Color(0.45, dir.x * 0.5 + 0.5,
+			dir.y * 0.5 + 0.5, 1.0)
+		colors.append(fcol)
+		colors.append(fcol)
 		if i < steps:
 			var a := i * 2
 			indices.append_array(PackedInt32Array([a, a + 1, a + 2, a + 1, a + 3, a + 2]))
@@ -1950,11 +2232,8 @@ func _build_river() -> void:
 	# the steep drop below (-40,-42) is the waterfall reach. The reach
 	# behind the dam is its own ribbon (v0.050): that water is a bounded
 	# volume, so its surface drops as the bucket/pump take litres out.
-	river_mat = _mat()
-	river_mat.albedo_color = Color(0.12, 0.5, 0.85, 0.82)
-	river_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	river_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-	river_mat.roughness = 0.12
+	river_mat = _water_material(Color(0.12, 0.5, 0.85, 0.82),
+		0.022, 0.0, 1.0)
 	var total := river_length()
 	dam_lake_s1 = river_info(Vector2(-42, 13))["s"]
 	dam_lake_s0 = dam_lake_s1 - DAM_LAKE_LEN
@@ -3331,7 +3610,6 @@ func _build_rubble_shop() -> void:
 		Vector3(0.14, 1.6, 0.14), Color(0.35, 0.35, 0.38))
 	_static_box(Vector3(cx + 1.9, gy + 1.75, cz + 2.2),
 		Vector3(0.62, 0.5, 0.14), Color(0.92, 0.9, 0.82))
-	_sign("秤", Vector3(cx + 1.9, gy + 1.75, cz + 2.29), 0.0, 0.5)
 	# big name board above, live price board below it
 	for side in [-1.0, 1.0]:
 		_static_box(Vector3(cx + side * 2.0, gy + 1.9, cz + 0.95),
@@ -3646,8 +3924,10 @@ func _restore_streetlamp(li: int) -> void:
 	_show_notice("村人が街灯を建て直した。夜の村がまた明るい")
 
 
-func _add_market_stall(xz: Vector2, stall_name: String, price: int,
-		canopy_c: Color, goods_c: Color) -> void:
+func _add_market_stall(xz: Vector2, canopy_c: Color) -> void:
+	# v0.140: a plain pavilion - posts, a plain roof, lanterns and
+	# a real breakable counter. No name, no price, no goods: it is
+	# background, and nothing about it asks to be bought.
 	var gy := height_at(xz.x, xz.y)
 	var root := Node3D.new()
 	root.position = Vector3(xz.x, gy, xz.y)
@@ -3673,12 +3953,7 @@ func _add_market_stall(xz: Vector2, stall_name: String, price: int,
 	var canopy_mi := _part(root, canopy, Vector3(0, 2.55, 0), canopy_c)
 	canopy_mi.rotation_degrees.x = -14.0
 	canopy_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-	var stripe := BoxMesh.new()
-	stripe.size = Vector3(3.02, 0.13, 0.34)
-	for sz in [-0.55, 0.0, 0.55]:
-		var st := _part(root, stripe, Vector3(0, 2.56, sz), Color(0.97, 0.95, 0.9))
-		st.rotation_degrees.x = -14.0
-	# paper lanterns under the canopy edge, goods on the counter
+	# paper lanterns under the roof edge
 	var lantern := SphereMesh.new()
 	lantern.radius = 0.19
 	lantern.height = 0.42
@@ -3691,20 +3966,7 @@ func _add_market_stall(xz: Vector2, stall_name: String, price: int,
 		lm.position = Vector3(lx, 2.18, 0.72)
 		lm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		root.add_child(lm)
-	var tray := BoxMesh.new()
-	tray.size = Vector3(0.55, 0.1, 0.45)
-	for gx in [-0.8, 0.0, 0.8]:
-		_part(root, tray, Vector3(gx, 1.16, 0.1), Color(0.35, 0.35, 0.38))
-		var mound := SphereMesh.new()
-		mound.radius = 0.24
-		mound.height = 0.34
-		mound.radial_segments = 10
-		mound.rings = 6
-		_part(root, mound, Vector3(gx, 1.3, 0.1), goods_c)
-	_sign(stall_name, Vector3(xz.x, gy + 2.0, xz.y + 0.62), 0.0, 0.55)
-	market_stalls.append({"pos": Vector3(xz.x, gy, xz.y),
-		"name": stall_name, "price": price,
-		"food": stall_name.split(" ")[0]})
+	market_stalls.append({"pos": Vector3(xz.x, gy, xz.y)})
 
 
 # ---------- town districts, ruins & building plots (v0.105) ----------
@@ -3755,10 +4017,8 @@ func _build_town() -> void:
 		Color(0.42, 0.32, 0.2))
 	_static_box(Vector3(4.6, gy + 1.95, 22.0), Vector3(3.2, 1.15, 0.12),
 		Color(0.36, 0.26, 0.16))
-	_sign("広場\n西：夜市場・池・買取 東：交番・給油所\n北：家・廃墟・建築予定地",
+	_sign("広場\n西：池・買取 東：交番・給油所\n北：家・廃墟・建築予定地",
 		Vector3(4.6, gy + 1.95, 22.08), 0.0, 0.4)
-	_district_sign("夜市場\n夜に屋台が開く", Vector2(-12.5, 13.5),
-		Color(0.55, 0.2, 0.3))
 	# ruins north of the plaza: broken stone walls, fallen blocks.
 	# Real destructible blocks - smash them and sell the rubble.
 	var stone := Color(0.5, 0.48, 0.45)
@@ -4937,23 +5197,18 @@ func _update_monsters(delta: float) -> void:
 
 
 func _build_night_market() -> void:
-	# night market (v0.066): three festival stalls in the village
-	# centre. They only come alive when the waterwheel lamps are
-	# lit at night - villagers gather and dance, lanterns glow,
-	# and you can buy festival food. Starve the wheel or smash
-	# the lamps and the festival closes; villagers stay home.
+	# west pavilions (v0.140): three textless shelters. When the
+	# waterwheel lamps burn at night their lanterns glow and
+	# villagers gather under them; starve the wheel or smash the
+	# lamps and the village goes dark and stays home.
 	market_lantern_mat = _mat()
 	market_lantern_mat.albedo_color = Color(0.9, 0.55, 0.3)
 	market_lantern_mat.emission_enabled = true
 	market_lantern_mat.emission = Color(1.0, 0.55, 0.2)
 	market_lantern_mat.emission_energy_multiplier = 0.05
-	var names := ["焼きそば ¥300", "たこ焼き ¥250", "かき氷 ¥200"]
-	var prices := [300, 250, 200]
-	var canopies := [Color(0.85, 0.25, 0.2), Color(0.2, 0.45, 0.85), Color(0.25, 0.7, 0.4)]
-	var goods := [Color(0.95, 0.75, 0.35), Color(0.8, 0.45, 0.25), Color(0.6, 0.85, 0.95)]
+	var canopies := [Color(0.55, 0.35, 0.25), Color(0.4, 0.45, 0.5), Color(0.45, 0.5, 0.4)]
 	for i in MARKET_SPOTS.size():
-		_add_market_stall(MARKET_SPOTS[i], names[i], prices[i],
-			canopies[i], goods[i])
+		_add_market_stall(MARKET_SPOTS[i], canopies[i])
 	# firework mortars behind the stalls (v0.067): five tilted
 	# launch tubes on a sand mound, used while the festival runs.
 	# v0.069: the tubes are real breakable blocks (hardness 3, so
@@ -4988,7 +5243,7 @@ func _build_night_market() -> void:
 			Color(0.3, 0.3, 0.34))
 		firework_mortars.append({"pos": mpos,
 			"tilt": tube_body.rotation.z, "alive": true})
-	_sign("花火の打ち上げ場\n夜市場が開くと上がる\n筒を壊すと止まる",
+	_sign("花火\n夜に電灯がつけば上がる\n筒を壊すと止まる",
 		Vector3(-21.6, height_at(-21.6, 7.5) + 1.5, 7.5), 0.0, 0.55)
 	fund_sign_labels = _sign(_fund_sign_text(),
 		Vector3(-12.5, height_at(-12.5, 10.5) + 1.7, 10.5), 0.0, 0.45)
@@ -5000,16 +5255,16 @@ func _build_night_market() -> void:
 
 func _fund_sign_text() -> String:
 	if fund_lamps_built < FUND_LAMP_SPOTS.size():
-		return "発展基金 ¥%d/%d\nたまると街灯が増える" % [
+		return "発展基金 ¥%d/%d\n輸出1個で¥500・街灯が増える" % [
 			village_fund, FUND_LAMP_COST]
 	if fund_houses_built < FUND_HOUSE_PLOTS.size():
-		return "発展基金 ¥%d/%d\nたまると新しい家が建つ" % [
+		return "発展基金 ¥%d/%d\n輸出1個で¥500・新しい家が建つ" % [
 			village_fund, FUND_HOUSE_COST]
 	return "発展基金 ¥%d\n村は発展しきった！" % village_fund
 
 func _fund_add(amount: int) -> void:
-	# festival sales (v0.068): stall takings go into the village
-	# fund; every ¥3,000 the villagers put up another street lamp
+	# export takings (v0.140) go into the village fund; every
+	# ¥3,000 the villagers put up another street lamp
 	# (a real breakable, rebuildable lamp like the first six)
 	village_fund += amount
 	while village_fund >= FUND_LAMP_COST \
@@ -5017,7 +5272,7 @@ func _fund_add(amount: int) -> void:
 		village_fund -= FUND_LAMP_COST
 		_add_streetlamp(FUND_LAMP_SPOTS[fund_lamps_built])
 		fund_lamps_built += 1
-		_show_notice("屋台の売上で村に新しい街灯が立った！（%d本目）" \
+		_show_notice("発展基金で村に新しい街灯が立った！（%d本目）" \
 			% streetlamps.size())
 	# once every lamp spot is lit, a bigger fund builds a whole new
 	# house on an empty plot and a new villager moves in (v0.071);
@@ -5031,18 +5286,8 @@ func _fund_add(amount: int) -> void:
 			FUND_HOUSE_ROOFS[fund_houses_built])
 		_add_villager(plot + Vector2(0.0, 4.5),
 			FUND_VILLAGER_SHIRTS[fund_houses_built])
-		# a bigger village runs a bigger festival: each new house
-		# also opens one more stall at the night market (v0.072)
-		if fund_stalls_built < FUND_STALL_SPOTS.size():
-			_add_market_stall(FUND_STALL_SPOTS[fund_stalls_built],
-				FUND_STALL_NAMES[fund_stalls_built],
-				FUND_STALL_PRICES[fund_stalls_built],
-				FUND_STALL_CANOPIES[fund_stalls_built],
-				FUND_STALL_GOODS[fund_stalls_built])
-			fund_stalls_built += 1
 		fund_houses_built += 1
-		_show_notice("新しい家と屋台が増えた！住人%d人・屋台%d軒" % [
-			villagers.size(), market_stalls.size()])
+		_show_notice("発展基金で新しい家が建った！住人%d人" % villagers.size())
 	for label in fund_sign_labels:
 		(label as Label3D).text = _fund_sign_text()
 
@@ -5057,24 +5302,13 @@ func _update_night_market(delta: float) -> void:
 	var open_now := night > 0.5 and lamp_level > 0.45 and alive >= 3
 	if open_now and not market_active:
 		market_active = true
-		_show_notice("夜市場が開いた！屋台のそばでM／ボタンで祭り飯が買える")
+		_show_notice("夜の電灯がついて提灯が灯った。村人が集まってくる")
 	elif not open_now and market_active:
 		market_active = false
-		_show_notice("電灯が消えて夜市場が閉まった…村人は家にこもる")
+		_show_notice("電灯が消えて提灯も消えた…村人は家にこもる")
 	if market_lantern_mat:
 		market_lantern_mat.emission_energy_multiplier = \
 			0.05 + (2.3 * lamp_level if market_active else 0.0)
-	if market_active:
-		# villagers buy from the stalls; takings feed the fund
-		fund_shop_timer -= delta
-		if fund_shop_timer <= 0.0:
-			fund_shop_timer = rng.randf_range(4.0, 7.0) / (1.0 + 0.3 * fund_stalls_built)
-			var stall: Dictionary = market_stalls[
-				rng.randi() % market_stalls.size()]
-			_fund_add(int(stall["price"]))
-	if market_btn:
-		market_btn.visible = false  # v0.103: shop_btn is the buy button
-
 func _mortars_alive() -> int:
 	var n := 0
 	for m in firework_mortars:
@@ -5163,10 +5397,10 @@ func _burst_firework(pos: Vector3, col: Color, big: bool) -> void:
 		firework_flash_t = 0.45
 
 func _update_fireworks(delta: float) -> void:
-	# festival fireworks (v0.067): rockets rise from the mortars
-	# behind the stalls while the night market is open, burst into
+	# fireworks (v0.067): rockets rise from the mortars behind
+	# the pavilions while the lanterns are lit, burst into
 	# sparks that arc out, slow, and fall under gravity. Closing
-	# the festival stops new launches; airborne ones finish.
+	# the lights going out stops new launches; airborne ones finish.
 	if market_active:
 		firework_timer -= delta
 		if firework_timer <= 0.0:
@@ -5201,104 +5435,6 @@ func _update_fireworks(delta: float) -> void:
 	if firework_flash and firework_flash_t > 0.0:
 		firework_flash_t -= delta
 		firework_flash.light_energy = 2.2 * clampf(firework_flash_t / 0.45, 0.0, 1.0)
-
-func _next_food_kind() -> String:
-	# v0.101: the food on top of the hotbar stack; food granted
-	# without a kind (old saves / dev shots) reads as takoyaki,
-	# which is what the held tray has always shown
-	if festival_food_kinds.is_empty():
-		return "たこ焼き"
-	return String(festival_food_kinds[0])
-
-func _take_food_kind() -> String:
-	var kind := _next_food_kind()
-	if not festival_food_kinds.is_empty():
-		festival_food_kinds.pop_front()
-	return kind
-
-func _buy_festival_food() -> void:
-	if not market_active:
-		_show_notice("夜市場は閉まっている。夜に水車の電灯がつけば開く")
-		return
-	var best: Dictionary = {}
-	var best_d := 4.0
-	for stall in market_stalls:
-		var d := player.position.distance_to(stall["pos"])
-		if d < best_d:
-			best_d = d
-			best = stall
-	if best.is_empty():
-		_show_notice("屋台のそばでMを押すと祭り飯が買える")
-		return
-	var price := int(best["price"])
-	if money < price:
-		_show_notice("%s が買えない（¥%d必要）" % [best["name"], price])
-		return
-	money -= price
-	# v0.093: bought food goes into hotbar slot 5 to carry; select
-	# it and tap to eat whenever HP is low, not only at the stall
-	festival_food_carried += 1
-	festival_food_kinds.append(String(best.get("food", "たこ焼き")))
-	_fund_add(price)
-	_show_notice("%s を買った！ホットバー6番に入った（%d個）選んでタップで食べる" % [best["name"], festival_food_carried])
-	_update_hud()
-
-func _eat_festival_food() -> void:
-	if festival_food_carried <= 0:
-		_show_notice("祭り飯がない。夜市場の屋台で買うとホットバーに入る")
-		return
-	if hp >= 100.0:
-		# v0.094: full HP and a villager beside you -> share it.
-		# Favor grows, a heart pops over their head, every third
-		# share to the same villager earns a thank-you gift, and
-		# well-fed villagers rebuild faster (see _update_villagers).
-		var best: Dictionary = {}
-		var best_d := 3.4
-		for v in villagers:
-			var vn: Node3D = v["node"]
-			var d := Vector2(player.position.x - vn.position.x,
-				player.position.z - vn.position.z).length()
-			if d < best_d:
-				best_d = d
-				best = v
-		if best.is_empty():
-			_show_notice("体力は満タン。村人のそばでタップすると祭り飯を分けられる（%d個）" % festival_food_carried)
-			return
-		festival_food_carried -= 1
-		festival_food_shared += 1
-		var kind := _take_food_kind()
-		var fav := String(best.get("fav_food", ""))
-		var is_fav := kind == fav
-		var favor_before := int(best.get("favor", 0))
-		best["favor"] = favor_before + (2 if is_fav else 1)
-		best["heart_t"] = 3.2 if is_fav else 2.4
-		best["heart_big"] = is_fav
-		var heart: Node3D = best.get("heart")
-		if heart:
-			heart.visible = true
-		var favor := int(best["favor"])
-		var gift := favor / 3 > favor_before / 3
-		if gift:
-			money += 400
-		if is_fav:
-			favorite_shares += 1
-			best["fav_known"] = true
-			_show_notice("大好物の%sを分けた！村人が大喜び（好感度+2で%d・残り%d個）%s" % [kind, favor, festival_food_carried, "お礼¥400！" if gift else ""])
-		elif gift:
-			_show_notice("%sを分けた！村人が喜んでお礼¥400（好感度%d・残り%d個）" % [kind, favor, festival_food_carried])
-		elif not bool(best.get("fav_known", false)):
-			best["fav_known"] = true
-			_show_notice("%sを分けた！村人は%sが大好物らしい（好感度%d・残り%d個）" % [kind, fav, favor, festival_food_carried])
-		else:
-			_show_notice("%sを分けた！村人が喜んでいる（好感度%d・残り%d個）" % [kind, favor, festival_food_carried])
-		_update_hud()
-		return
-	festival_food_carried -= 1
-	var eaten_kind := _take_food_kind()
-	hp = minf(100.0, hp + 25.0)
-	festival_food_eaten += 1
-	_show_notice("%sを食べた！体力回復（HP %.0f・残り%d個）" % [eaten_kind, hp, festival_food_carried])
-	_update_hud()
 
 func _build_bag_view() -> void:
 	# v0.092: the bag is held by its knot in your hand (hotbar slot
@@ -6058,6 +6194,7 @@ func _update_burning_trees(delta: float) -> void:
 					Transform3D(xf.basis.scaled(Vector3(s, s, s)), xf.origin))
 		if k >= 1.0:
 			rec["state"] = 2
+			_set_trunk_body(rec, 0.22)
 			trees_burned += 1
 			destroyed += 1
 			burning_trees.remove_at(i)
@@ -6082,6 +6219,7 @@ func _update_regrowing(delta: float) -> void:
 				_show_notice("焼け跡の切り株から芽が出た。雨が降ると早く育つ")
 		var k := clampf((t - 20.0) / 40.0, 0.0, 1.0)
 		var e := k * k * (3.0 - 2.0 * k)  # smoothstep growth
+		_set_trunk_body(rec, lerpf(0.22, 1.0, e))
 		var base_y := (rec["pos"] as Vector3).y
 		for part in rec["parts"]:
 			var mm: MultiMesh = tree_mms[int(part["batch"])]
@@ -6104,6 +6242,8 @@ func _update_regrowing(delta: float) -> void:
 					Transform3D(xf.basis.scaled(Vector3(sc, sc, sc)), origin2))
 		if k >= 1.0:
 			rec["state"] = 0
+			rec["hp"] = rec["max_hp"]
+			_set_trunk_body(rec, 1.0)
 			trees_regrown += 1
 			regrowing_trees.remove_at(i)
 			_show_notice("森が戻った。焼けた木がまた育った")
@@ -6126,6 +6266,7 @@ func _update_fires(delta: float) -> void:
 	_update_burning(delta)
 	_update_burning_trees(delta)
 	_update_regrowing(delta)
+	_update_tree_motion(delta)
 	var tsec := Time.get_ticks_msec() / 1000.0
 	for i in range(fires.size() - 1, -1, -1):
 		var fire: Dictionary = fires[i]
@@ -6223,11 +6364,11 @@ func _set_rain(on: bool) -> void:
 	raining = on
 	if on:
 		lightning_timer = rng.randf_range(6.0, 12.0)
-		_show_notice("雷雨が来た。火は消え川は増水、稲妻が木や給油所に落ちる")
+		_show_notice("雷雨が来た。火は消え川は増水、地面が濡れて窪みに水たまり")
 	else:
 		if day_factor(day_hour) > 0.4:
 			rainbow_timer = 45.0  # rainbow after the storm (v0.043)
-			_show_notice("雨が上がって虹が出た")
+			_show_notice("雨が上がって虹が出た。地面はまだ濡れている")
 		else:
 			_show_notice("雨が上がった")
 	_update_hud()
@@ -6327,6 +6468,17 @@ func _update_weather(delta: float) -> void:
 		_set_rain(not raining)
 		weather_timer = rng.randf_range(40.0, 65.0) if raining else rng.randf_range(80.0, 140.0)
 	rain_level = move_toward(rain_level, 1.0 if raining else 0.0, delta * 0.25)
+	# v0.139: the ground soaks while it rains and dries slowly
+	# after (faster in daylight), so puddles outlast the shower
+	if rain_level > 0.02:
+		ground_wetness = move_toward(ground_wetness, 1.0,
+			delta * 0.05 * rain_level)
+	else:
+		ground_wetness = move_toward(ground_wetness, 0.0,
+			delta * (0.005 + 0.013 * day_factor(day_hour)))
+	if terrain_mat:
+		terrain_mat.set_shader_parameter("wetness", ground_wetness)
+		terrain_mat.set_shader_parameter("rain_level", rain_level)
 	if rain_level > 0.05:
 		# rain is real volume too: each bounded pool gains by its area
 		for pool in pools:
@@ -6366,7 +6518,8 @@ func _update_weather(delta: float) -> void:
 			for i in rain_drops.size():
 				var d: Vector3 = rain_drops[i]
 				d.y -= delta * 19.0
-				d.x += delta * 2.5  # slight slant
+				d.x += delta * (1.2 + wind_dir.x * wind_strength * 3.2)  # wind slant (v0.136)
+				d.z += delta * wind_dir.y * wind_strength * 3.2
 				if d.y < -1.0:
 					d.y = 21.0
 					d.x = rng.randf_range(-19, 19)
@@ -6452,9 +6605,6 @@ func _refresh_held_views() -> void:
 	if can_view:
 		can_view.visible = not riding and hotbar_slot == 4 \
 			and carrying_can
-	if food_view:
-		food_view.visible = not riding and hotbar_slot == 5 \
-			and festival_food_carried > 0
 
 func _set_hand_views_visible(v: bool) -> void:
 	# in a vehicle the held item would float over the chase view
@@ -6462,7 +6612,7 @@ func _set_hand_views_visible(v: bool) -> void:
 		_refresh_held_views()
 	else:
 		for view in [tool_view, bag_root, bucket_root, pump_view,
-				torch_view, can_view, food_view]:
+				torch_view, can_view]:
 			if view:
 				view.visible = false
 
@@ -7003,6 +7153,292 @@ func _update_dozer(delta: float, throttle: float, steer: float) -> void:
 		var m := node.material_override as StandardMaterial3D
 		m.albedo_color.a = 0.55 * (1.0 - float(e["t"]) / 1.4)
 
+# ---------- tree felling (v0.137, realism pillar) ----------
+# A tap on a trunk is a chop: a pale notch of fresh wood grows in
+# the bark, chips and shaken leaves fly as real rubble, and the
+# whole tree rocks on a spring around its base and settles. Chop
+# through the trunk and it topples away from the blow, scattering
+# leaves; trunk, branches and leaf piles land as wood rubble the
+# bag collects, and the stump sprouts back like a burned one.
+func _set_trunk_body(rec: Dictionary, sy: float) -> void:
+	var body: StaticBody3D = rec.get("body")
+	var col: CollisionShape3D = rec.get("col")
+	if body == null or col == null or not is_instance_valid(body):
+		return
+	col.scale.y = maxf(sy, 0.05)
+	body.position.y = (rec["pos"] as Vector3).y \
+		+ 1.2 * float(rec["trunk_h"]) * sy
+
+func _apply_tree_lean(rec: Dictionary, axis: Vector3, angle: float) -> void:
+	var rot := Basis(axis.normalized(), angle)
+	var base: Vector3 = rec["pos"]
+	for part in rec["parts"]:
+		var mm: MultiMesh = tree_mms[int(part["batch"])]
+		if mm == null:
+			continue
+		var xf: Transform3D = part["xf"]
+		mm.set_instance_transform(int(part["idx"]), Transform3D(
+			rot * xf.basis, base + rot * (xf.origin - base)))
+
+func _wood_chip(pos: Vector3, color: Color, impulse: Vector3,
+		kg: float, gravity := 1.0) -> void:
+	var piece := RigidBody3D.new()
+	piece.position = pos
+	piece.mass = maxf(0.05, kg * 0.4)
+	piece.gravity_scale = gravity
+	piece.continuous_cd = 1
+	piece.physics_material_override = PhysicsMaterial.new()
+	piece.physics_material_override.bounce = 0.2
+	piece.physics_material_override.friction = 0.95
+	var size := Vector3(rng.randf_range(0.10, 0.26),
+		rng.randf_range(0.05, 0.12), rng.randf_range(0.10, 0.26))
+	var col := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size = size
+	col.shape = shape
+	piece.add_child(col)
+	var mesh := MeshInstance3D.new()
+	var prism := PrismMesh.new()
+	prism.size = size
+	mesh.mesh = prism
+	var mat := _mat()
+	mat.albedo_color = color.darkened(rng.randf_range(0.0, 0.2))
+	mat.roughness = 1.0
+	mesh.material_override = mat
+	piece.add_child(mesh)
+	add_child(piece)
+	piece.apply_central_impulse(impulse * piece.mass)
+	piece.apply_torque_impulse(Vector3(rng.randf_range(-1, 1),
+		rng.randf_range(-1, 1), rng.randf_range(-1, 1)) * 0.06 * piece.mass)
+	piece.set_meta("rubble_kg", kg)
+	piece.set_meta("rubble_yen", maxi(1, int(round(kg * 3.0))))
+	piece.set_meta("rubble_material", "木")
+	piece.set_meta("rubble_born_frame", Engine.get_physics_frames())
+	fragments.append(piece)
+	if fragments.size() > 420:
+		fragments = fragments.slice(fragments.size() - 420)
+	get_tree().create_timer(rng.randf_range(24.0, 36.0)).timeout.connect(
+		func() -> void:
+			if is_instance_valid(piece):
+				piece.queue_free())
+
+func _tree_wound(rec: Dictionary, hit_pos: Vector3) -> void:
+	# the notch: pale fresh wood wedged into the bark on the side
+	# the blow came from, wider and deeper with every chop
+	var base: Vector3 = rec["pos"]
+	var to_player := player.position - base
+	to_player.y = 0.0
+	if to_player.length() < 0.01:
+		to_player = Vector3.FORWARD
+	to_player = to_player.normalized()
+	var k := 1.0 - float(rec["hp"]) / float(rec["max_hp"])
+	var wound: Node3D = rec.get("wound")
+	if wound == null or not is_instance_valid(wound):
+		wound = Node3D.new()
+		add_child(wound)
+		rec["wound"] = wound
+		# axe-cut V: two pale slats meeting at a dark slit, flush
+		# with the bark rather than a box stuck on the trunk
+		for spec in [[Color(0.86, 0.69, 0.45), 0.10, 0.55, 0.44, 0.10],
+				[Color(0.82, 0.64, 0.40), -0.10, -0.55, 0.44, 0.10],
+				[Color(0.40, 0.26, 0.15), 0.0, 0.08, 0.36, 0.055],
+				[Color(0.90, 0.74, 0.52), 0.0, 0.0, 0.30, 0.17]]:
+			var mi := MeshInstance3D.new()
+			var box := BoxMesh.new()
+			box.size = Vector3(float(spec[3]), float(spec[4]), 0.09)
+			mi.mesh = box
+			var mat := _mat()
+			mat.albedo_color = spec[0]
+			mat.roughness = 1.0
+			mi.material_override = mat
+			mi.position = Vector3(0, float(spec[1]),
+				0.03 if float(spec[4]) < 0.1 else 0.0)
+			mi.rotation.z = float(spec[2])
+			wound.add_child(mi)
+	var hy := clampf(hit_pos.y - base.y, 0.45, 1.7)
+	wound.position = base + to_player * 0.23 + Vector3(0, hy, 0)
+	wound.rotation.y = atan2(to_player.x, to_player.z)
+	wound.scale = Vector3(0.75 + 0.55 * k, 0.75 + 0.7 * k, 1.0)
+
+func _chop_tree(rec: Dictionary, hit_pos: Vector3, power: int,
+		hit_dir: Vector3) -> void:
+	if int(rec["state"]) != 0:
+		return
+	var base: Vector3 = rec["pos"]
+	var dir_h := Vector3(hit_dir.x, 0, hit_dir.z)
+	if dir_h.length() < 0.01:
+		dir_h = base - player.position
+		dir_h.y = 0.0
+	dir_h = dir_h.normalized()
+	rec["hp"] = int(rec["hp"]) - power
+	_tree_wound(rec, hit_pos)
+	_play_sfx("crack", clampf(1.1 - power * 0.05, 0.7, 1.1))
+	# bark chips fly off the notch; shaken leaves drift down
+	for i in 4 + power * 2:
+		_wood_chip(hit_pos + Vector3(rng.randf_range(-0.1, 0.1),
+			rng.randf_range(-0.08, 0.12), rng.randf_range(-0.1, 0.1)),
+			Color(0.72, 0.55, 0.36),
+			-dir_h * rng.randf_range(0.6, 1.8)
+			+ Vector3(rng.randf_range(-0.8, 0.8), rng.randf_range(1.2, 2.4),
+				rng.randf_range(-0.8, 0.8)), 0.35)
+	var canopy_y := base.y + 3.2 * float(rec["trunk_h"])
+	for i in 3 + power:
+		_wood_chip(Vector3(base.x + rng.randf_range(-1.2, 1.2), canopy_y,
+			base.z + rng.randf_range(-1.2, 1.2)),
+			Color(0.25, 0.55, 0.23),
+			Vector3(rng.randf_range(-0.7, 0.7), -0.2,
+				rng.randf_range(-0.7, 0.7)), 0.2, 0.35)
+	# the whole tree rocks away from the blow and settles
+	rec["lean_axis"] = Vector3.UP.cross(dir_h).normalized()
+	rec["lean_vel"] = float(rec["lean_vel"]) + 0.35 + power * 0.13
+	if not swaying_trees.has(rec):
+		swaying_trees.append(rec)
+	if int(rec["hp"]) <= 0:
+		rec["state"] = 3
+		rec["fall_dir"] = dir_h
+		rec["fall_t"] = 0.0
+		rec["leaf_t"] = 0.0
+		falling_trees.append(rec)
+		swaying_trees.erase(rec)
+		_show_notice("木が倒れる！離れろ")
+	elif int(rec["hp"]) == int(rec["max_hp"]) - power:
+		_show_notice("木に傷が入った。掘り続けると倒れる（あと%dくらい）"
+			% int(ceil(float(rec["hp"]) / float(maxi(power, 1)))))
+	elif int(rec["hp"]) <= power:
+		_show_notice("木がきしんでいる…あと一押し")
+	_update_hud()
+
+func _rubble_box(pos: Vector3, size: Vector3, yaw: float, color: Color,
+		yen_per_kg: float, kg_per_m3: float) -> void:
+	var body := RigidBody3D.new()
+	body.position = pos
+	body.rotation.y = yaw
+	var col := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size = size
+	col.shape = shape
+	body.add_child(col)
+	var mesh := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = size
+	mesh.mesh = box
+	var mat := _mat()
+	mat.albedo_color = color
+	mat.roughness = 1.0
+	mesh.material_override = mat
+	body.add_child(mesh)
+	add_child(body)
+	_fracture_block(body, pos + Vector3(0, -0.6, 0), yen_per_kg,
+		kg_per_m3, "木")
+	body.queue_free()
+
+func _finish_fall(rec: Dictionary) -> void:
+	var base: Vector3 = rec["pos"]
+	var dir_h: Vector3 = rec["fall_dir"]
+	var th := float(rec["trunk_h"])
+	rec["state"] = 2
+	rec["lean_angle"] = 0.0
+	rec["lean_vel"] = 0.0
+	trees_felled += 1
+	destroyed += 1
+	# canopy gone, trunk left as a stump (same shape as a burned one)
+	for part in rec["parts"]:
+		var mm: MultiMesh = tree_mms[int(part["batch"])]
+		if mm == null:
+			continue
+		var xf: Transform3D = part["xf"]
+		if part["trunk"]:
+			var origin: Vector3 = xf.origin
+			origin.y = base.y + 1.2 * th * 0.18
+			mm.set_instance_transform(int(part["idx"]), Transform3D(
+				xf.basis.scaled(Vector3(1, 0.18, 1)), origin))
+		else:
+			mm.set_instance_transform(int(part["idx"]), Transform3D(
+				xf.basis.scaled(Vector3.ONE * 0.001), xf.origin))
+	_set_trunk_body(rec, 0.18)
+	var wound: Node3D = rec.get("wound")
+	if wound != null and is_instance_valid(wound):
+		wound.queue_free()
+	rec["wound"] = null
+	# the fallen tree itself becomes the rubble: trunk in three
+	# lengths, two branches, leaf piles where the canopy landed
+	var yaw := atan2(dir_h.x, dir_h.z)
+	for seg in 3:
+		var d := 0.9 + seg * 1.15 * th
+		var p := base + dir_h * d
+		p.y = height_at(p.x, p.z) + 0.24
+		_rubble_box(p, Vector3(0.44, 0.44, 1.25 * th), yaw,
+			Color(0.45, 0.32, 0.2), 3.0, 14.0)
+	for side in [-1.0, 1.0]:
+		var p2: Vector3 = base + dir_h * (2.6 * th) \
+			+ Vector3(-dir_h.z, 0, dir_h.x) * side * 0.9
+		p2.y = height_at(p2.x, p2.z) + 0.18
+		_rubble_box(p2, Vector3(0.22, 0.22, 1.5), yaw + side * 0.7,
+			Color(0.4, 0.29, 0.18), 3.0, 12.0)
+	for i in 3:
+		var p3: Vector3 = base + dir_h * (3.3 * th) + Vector3(
+			rng.randf_range(-1.0, 1.0), 0, rng.randf_range(-1.0, 1.0))
+		p3.y = height_at(p3.x, p3.z) + 0.2
+		_rubble_box(p3, Vector3(1.5, 0.36, 1.5), rng.randf_range(0, TAU),
+			Color(0.24, 0.52, 0.22), 2.0, 4.0)
+	# landing thud: soil and leaf spray where the canopy hit
+	var land: Vector3 = base + dir_h * (3.3 * th)
+	for i in 10:
+		_wood_chip(land + Vector3(rng.randf_range(-1.4, 1.4), 0.4,
+			rng.randf_range(-1.4, 1.4)), Color(0.35, 0.5, 0.25),
+			Vector3(rng.randf_range(-2.2, 2.2), rng.randf_range(1.0, 3.0),
+				rng.randf_range(-2.2, 2.2)), 0.25, 0.6)
+	_play_sfx("boom", 1.4)
+	_show_notice("木が倒れた！幹も枝も葉も瓦礫（木）になる。袋で集めよう")
+	regrowing_trees.append({"rec": rec, "t": 0.0, "sprouted": false})
+	_update_hud()
+
+func _update_tree_motion(delta: float) -> void:
+	# rocking after a chop: spring around the base, damped
+	for i in range(swaying_trees.size() - 1, -1, -1):
+		var rec: Dictionary = swaying_trees[i]
+		if int(rec["state"]) != 0:
+			swaying_trees.remove_at(i)
+			continue
+		var angle := float(rec["lean_angle"])
+		var vel := float(rec["lean_vel"])
+		vel += (-16.0 * angle - 1.7 * vel) * delta
+		angle += vel * delta
+		rec["lean_angle"] = angle
+		rec["lean_vel"] = vel
+		_apply_tree_lean(rec, rec["lean_axis"], angle)
+		if absf(angle) < 0.0015 and absf(vel) < 0.01:
+			rec["lean_angle"] = 0.0
+			rec["lean_vel"] = 0.0
+			_apply_tree_lean(rec, rec["lean_axis"], 0.0)
+			swaying_trees.remove_at(i)
+	# toppling: creaks slowly, then accelerates to the ground
+	for i in range(falling_trees.size() - 1, -1, -1):
+		var rec2: Dictionary = falling_trees[i]
+		rec2["fall_t"] = float(rec2["fall_t"]) + delta
+		var k := clampf(float(rec2["fall_t"]) / 1.8, 0.0, 1.0)
+		var angle2 := 1.50 * k * k
+		var axis: Vector3 = Vector3.UP.cross(rec2["fall_dir"]).normalized()
+		_apply_tree_lean(rec2, axis, angle2)
+		rec2["leaf_t"] = float(rec2["leaf_t"]) - delta
+		if float(rec2["leaf_t"]) <= 0.0 and k < 0.95:
+			rec2["leaf_t"] = 0.22
+			var base: Vector3 = rec2["pos"]
+			var tip: Vector3 = base + (rec2["fall_dir"] as Vector3) \
+				* sin(angle2) * 3.2 * float(rec2["trunk_h"]) \
+				+ Vector3(0, cos(angle2) * 3.2 * float(rec2["trunk_h"]), 0)
+			for j in 3:
+				_wood_chip(tip + Vector3(rng.randf_range(-1.1, 1.1),
+					rng.randf_range(-0.6, 0.6),
+					rng.randf_range(-1.1, 1.1)),
+					Color(0.25, 0.55, 0.23),
+					Vector3(rng.randf_range(-0.8, 0.8), -0.3,
+						rng.randf_range(-0.8, 0.8)), 0.2, 0.35)
+		if k >= 1.0:
+			falling_trees.remove_at(i)
+			_finish_fall(rec2)
+
+
 func _build_trees() -> void:
 	# Trees as MultiMesh batches: trunks in one draw, canopies as clusters
 	# of overlapping puffs in three greens (fluffy, not a single lollipop
@@ -7071,8 +7507,13 @@ func _build_trees() -> void:
 				parts.append({"batch": 1 + gi, "idx": canopy_ts[gi].size(),
 					"xf": puff_xf, "trunk": false})
 				canopy_ts[gi].append(puff_xf)
+		var max_hp := int(round(5.0 + trunk_h * 3.0))
 		tree_records.append({"pos": Vector3(x, gy, z), "r": r,
-			"trunk_h": trunk_h, "parts": parts, "state": 0})
+			"trunk_h": trunk_h, "parts": parts, "state": 0,
+			"hp": max_hp, "max_hp": max_hp, "lean_axis": Vector3.RIGHT,
+			"lean_angle": 0.0, "lean_vel": 0.0, "fall_dir": Vector3.FORWARD,
+			"fall_t": 0.0, "leaf_t": 0.0, "wound": null, "body": null,
+			"col": null})
 	var trunk_mesh := CylinderMesh.new()
 	trunk_mesh.radial_segments = 8
 	trunk_mesh.top_radius = 0.18
@@ -7087,13 +7528,33 @@ func _build_trees() -> void:
 	var greens := [Color(0.18, 0.46, 0.2), Color(0.24, 0.55, 0.23),
 		Color(0.33, 0.6, 0.24)]
 	for gi in 3:
-		tree_mms.append(_multimesh(puff_mesh, greens[gi], canopy_ts[gi], true))
+		tree_mms.append(_multimesh(puff_mesh, greens[gi], canopy_ts[gi], true,
+			0.16, 1.0, 0.0))
 	var cone_mesh := CylinderMesh.new()
 	cone_mesh.radial_segments = 9
 	cone_mesh.top_radius = 0.04
 	cone_mesh.bottom_radius = 1.0
 	cone_mesh.height = 2.0
-	tree_mms.append(_multimesh(cone_mesh, Color(0.13, 0.38, 0.22), conifer_ts, true))
+	tree_mms.append(_multimesh(cone_mesh, Color(0.13, 0.38, 0.22), conifer_ts, true,
+		0.09, 1.0, 0.0))
+	# v0.137: every trunk is a real body - you bump into it, and a
+	# tap that lands on it chops the tree instead of digging behind it
+	for ti in tree_records.size():
+		var rec: Dictionary = tree_records[ti]
+		var tpos: Vector3 = rec["pos"]
+		var th := float(rec["trunk_h"])
+		var body := StaticBody3D.new()
+		body.position = tpos + Vector3(0, 1.2 * th, 0)
+		body.set_meta("tree_idx", ti)
+		var col := CollisionShape3D.new()
+		var shape := CylinderShape3D.new()
+		shape.radius = 0.30
+		shape.height = 2.4 * th
+		col.shape = shape
+		body.add_child(col)
+		add_child(body)
+		rec["body"] = body
+		rec["col"] = col
 
 # ---------- underground world (v2) ----------
 ## Buried cave: corridor -> cavern (ore veins, magma pool, underground lake)
@@ -7570,14 +8031,12 @@ func _build_underground() -> void:
 	_torch_at(Vector3(-14.5, UNDER_Y, 3.0))
 	_torch_at(Vector3(-7.5, UNDER_Y, 5.5))
 	_torch_at(Vector3(-7, UNDER_Y, 1.5))
-	_sign("地下水路\n水は水路の中だけ", Vector3(-11, UNDER_Y + 3.8, 1.2), 0.0, 0.42)
 	_wall_x(-16, 8, 16, -11.0)
 	_wall_x(-6, 8, 16, -11.0)
 	_ore(Vector3(-14.5, UNDER_Y + 0.9, 9.2), "gold")
 	_ore(Vector3(-11, UNDER_Y + 0.9, 9.0), "diamond")
 	_ore(Vector3(-7.5, UNDER_Y + 0.9, 9.2), "gold")
 	_torch_at(Vector3(-15, UNDER_Y, 10))
-	_sign("掘り当てた隠し洞窟", Vector3(-11, UNDER_Y + 3.6, 9.4), 0.0, 0.42)
 	# stalactites / stalagmites / crystals
 	for i in 26:
 		var x := rng.randf_range(-21, 5)
@@ -7722,10 +8181,8 @@ func _build_underground() -> void:
 	_torch_at(Vector3(-59, UNDER_Y, 29.8))
 	_torch_at(Vector3(-55.5, UNDER_Y, 22.5))
 	_torch_at(Vector3(-55.5, UNDER_Y, 29.5))
-	_sign("帝国の宝物庫", Vector3(-60.4, UNDER_Y + 3.6, 26), PI / 2.0, 0.32)
 	_wall_z(15, -52, -26, -4.0)
 	_wall_z(37, -52, -26, -4.0)
-	_sign("地下の大帝国", Vector3(-26.8, UNDER_Y + 5.2, 26), -PI / 2.0)
 	var marble := Color(0.88, 0.86, 0.82)
 	for px in [-47.0, -39.0, -31.0]:
 		for pz in [19.0, 33.0]:
@@ -7817,7 +8274,8 @@ func _toggle_headlamp() -> void:
 
 
 # ---------- vegetation & ground detail ----------
-func _multimesh(mesh: Mesh, color: Color, transforms: Array, shadow := false) -> MultiMesh:
+func _multimesh(mesh: Mesh, color: Color, transforms: Array, shadow := false,
+		wind_amp := 0.0, wind_half_h := 0.2, wind_contact := 0.0) -> MultiMesh:
 	if not USE_MULTIMESH or transforms.is_empty():
 		return null
 	var mm := MultiMesh.new()
@@ -7828,14 +8286,107 @@ func _multimesh(mesh: Mesh, color: Color, transforms: Array, shadow := false) ->
 		mm.set_instance_transform(i, transforms[i])
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = mm
-	var mat := _mat()
-	mat.albedo_color = color
-	mat.roughness = 1.0
-	mmi.material_override = mat
+	if wind_amp > 0.0:
+		mmi.material_override = _wind_material(color, wind_amp,
+			wind_half_h, wind_contact)
+	else:
+		var mat := _mat()
+		mat.albedo_color = color
+		mat.roughness = 1.0
+		mmi.material_override = mat
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadow \
 		else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mmi)
 	return mm
+
+# ---------- living wind (v0.136, realism pillar) ----------
+# One wind field for the whole island: direction veers over
+# minutes, strength gusts in travelling waves and rises with rain.
+# Plants bend root-fixed / tip-free in the shader; plants the
+# player brushes against are pushed aside and spring back.
+var _wind_shader: Shader
+
+func _wind_material(color: Color, amp: float, half_h: float,
+		contact: float) -> ShaderMaterial:
+	if not _wind_shader:
+		_wind_shader = Shader.new()
+		_wind_shader.code = """
+shader_type spatial;
+render_mode diffuse_lambert_wrap, specular_disabled;
+uniform vec4 albedo : source_color = vec4(1.0);
+uniform vec3 wind_vec = vec3(0.5, 0.0, 0.4);
+uniform vec2 wind_dir = vec2(0.8, 0.6);
+uniform vec3 player_pos = vec3(0.0, -100.0, 0.0);
+uniform float amp = 0.1;
+uniform float half_h = 0.2;
+uniform float contact = 0.0;
+void vertex() {
+	float flex = clamp(VERTEX.y / (2.0 * half_h) + 0.5, 0.0, 1.0);
+	flex = flex * flex * (3.0 - 2.0 * flex);
+	vec3 origin = MODEL_MATRIX[3].xyz;
+	// gust front travels along the wind direction
+	float wave = 0.55 + 0.45 * sin(TIME * 1.7
+		- dot(origin.xz, wind_dir) * 0.42);
+	float flutter = sin(TIME * 5.1 + origin.x * 7.3
+		+ origin.z * 6.1) * 0.16;
+	vec3 off = wind_vec * amp * (wave + flutter) * flex;
+	float ol = length(off.xz);
+	float cap = amp * 1.7;
+	if (ol > cap) {
+		off.xz *= cap / ol;
+	}
+	off.y -= length(off.xz) * 0.35 * flex;  // bent tips dip
+	if (contact > 0.0 && abs(origin.y - player_pos.y) < 2.2) {
+		vec2 d = origin.xz - player_pos.xz;
+		float dist = length(d);
+		if (dist < 0.9) {
+			float push = 1.0 - dist / 0.9;
+			vec2 away = dist > 0.01 ? d / dist : wind_dir;
+			off.xz += away * push * push * 0.42 * contact * flex;
+			off.y -= push * 0.30 * half_h * contact * flex;
+		}
+	}
+	// world offset -> this instance's local space (undo scale)
+	VERTEX += vec3(
+		dot(off, MODEL_MATRIX[0].xyz) / max(dot(MODEL_MATRIX[0].xyz, MODEL_MATRIX[0].xyz), 0.0001),
+		dot(off, MODEL_MATRIX[1].xyz) / max(dot(MODEL_MATRIX[1].xyz, MODEL_MATRIX[1].xyz), 0.0001),
+		dot(off, MODEL_MATRIX[2].xyz) / max(dot(MODEL_MATRIX[2].xyz, MODEL_MATRIX[2].xyz), 0.0001));
+}
+void fragment() {
+	ALBEDO = albedo.rgb;
+	ROUGHNESS = 1.0;
+}
+"""
+	var mat := ShaderMaterial.new()
+	mat.shader = _wind_shader
+	mat.set_shader_parameter("albedo", color)
+	mat.set_shader_parameter("amp", amp)
+	mat.set_shader_parameter("half_h", half_h)
+	mat.set_shader_parameter("contact", contact)
+	wind_mats.append(mat)
+	return mat
+
+func _update_wind(delta: float) -> void:
+	wind_time += delta
+	# direction veers slowly; strength gusts, rain makes it blow
+	var ang := 0.65 + 0.55 * sin(wind_time * 0.021) \
+		+ 0.25 * sin(wind_time * 0.0073 + 2.0)
+	wind_dir = Vector2(cos(ang), sin(ang))
+	wind_strength = clampf(0.62 + 0.38 * sin(wind_time * 0.13)
+		+ 0.22 * sin(wind_time * 0.041 + 1.3) + rain_level * 1.15,
+		0.22, 2.3)
+	var wv := Vector3(wind_dir.x, 0, wind_dir.y) * wind_strength
+	var pp := player.position if player else Vector3(0, -100, 0)
+	for mat in wind_mats:
+		(mat as ShaderMaterial).set_shader_parameter("wind_vec", wv)
+		(mat as ShaderMaterial).set_shader_parameter("wind_dir", wind_dir)
+		(mat as ShaderMaterial).set_shader_parameter("player_pos", pp)
+	for mat in water_mats:
+		(mat as ShaderMaterial).set_shader_parameter("wind_vec", wv)
+		(mat as ShaderMaterial).set_shader_parameter("wind_dir", wind_dir)
+		(mat as ShaderMaterial).set_shader_parameter("player_pos", pp)
+		(mat as ShaderMaterial).set_shader_parameter(
+			"rain_level", rain_level)
 
 func _scatter(count: int, min_h := SEA_Y + 0.7) -> Array:
 	var out: Array = []
@@ -7869,7 +8420,7 @@ func _build_vegetation() -> void:
 	var blade := CylinderMesh.new()
 	blade.radial_segments = 12  # low-poly: web FPS fix
 	blade.top_radius = 0.0
-	blade.bottom_radius = 0.032
+	blade.bottom_radius = 0.042
 	blade.height = 0.34
 	blade.radial_segments = 5
 	for shade in [Color(0.2, 0.55, 0.2), Color(0.32, 0.66, 0.24),
@@ -7878,7 +8429,7 @@ func _build_vegetation() -> void:
 		for pos in _scatter(700):
 			ts.append(_xform(pos + Vector3(0, 0.24, 0),
 				Vector3(1, rng.randf_range(0.7, 1.5), 1)))
-		_multimesh(blade, shade, ts)
+		_multimesh(blade, shade, ts, false, 0.14, 0.17, 1.0)
 	# 2) tall grass / reeds near water
 	var reed := CylinderMesh.new()
 	reed.radial_segments = 12  # low-poly: web FPS fix
@@ -7891,7 +8442,7 @@ func _build_vegetation() -> void:
 		if pos.y < SEA_Y + 2.2:
 			reed_ts.append(_xform(pos + Vector3(0, 0.6, 0),
 				Vector3(1, rng.randf_range(0.8, 1.4), 1)))
-	_multimesh(reed, Color(0.5, 0.62, 0.3), reed_ts)
+	_multimesh(reed, Color(0.5, 0.62, 0.3), reed_ts, false, 0.30, 0.65, 1.0)
 	# 3) clover / low leafy patches: flattened spheres
 	var clover := SphereMesh.new()
 	clover.radial_segments = 14  # low-poly: web FPS fix
@@ -7904,7 +8455,7 @@ func _build_vegetation() -> void:
 	for pos in _scatter(320):
 		clover_ts.append(_xform(pos + Vector3(0, 0.06, 0),
 			Vector3(rng.randf_range(0.45, 0.85), 0.32, rng.randf_range(0.45, 0.85))))
-	_multimesh(clover, Color(0.18, 0.5, 0.24), clover_ts)
+	_multimesh(clover, Color(0.18, 0.5, 0.24), clover_ts, false, 0.02, 0.25, 0.6)
 	# 4) flowers: colored heads on the grass
 	var head := SphereMesh.new()
 	head.radial_segments = 14  # low-poly: web FPS fix
@@ -7928,8 +8479,8 @@ func _build_vegetation() -> void:
 			ts.append(_xform(pos + Vector3(0, hh, 0), Vector3.ONE))
 			stem_ts.append(_xform(pos + Vector3(0, hh * 0.5, 0),
 				Vector3(1, hh / 0.34, 1)))
-		_multimesh(head, fc, ts)
-	_multimesh(stem, Color(0.22, 0.5, 0.22), stem_ts)
+		_multimesh(head, fc, ts, false, 0.22, 0.085, 1.0)
+	_multimesh(stem, Color(0.22, 0.5, 0.22), stem_ts, false, 0.11, 0.17, 1.0)
 	# 5) ferns in shady spots: wide flattened cones
 	var fern := CylinderMesh.new()
 	fern.radial_segments = 12  # low-poly: web FPS fix
@@ -7943,7 +8494,7 @@ func _build_vegetation() -> void:
 			continue
 		fern_ts.append(_xform(pos + Vector3(0, 0.22, 0),
 			Vector3(rng.randf_range(0.8, 1.5), 1, rng.randf_range(0.8, 1.5))))
-	_multimesh(fern, Color(0.14, 0.42, 0.26), fern_ts)
+	_multimesh(fern, Color(0.14, 0.42, 0.26), fern_ts, false, 0.06, 0.25, 1.0)
 	# 6) rocks and boulders
 	var rock := SphereMesh.new()
 	rock.radial_segments = 14  # low-poly: web FPS fix
@@ -8007,7 +8558,7 @@ func _build_vegetation() -> void:
 		Vector2(14, 6)]
 	var meadow: Array = []
 	var mtries := 0
-	while meadow.size() < 900 and mtries < 6000:
+	while meadow.size() < 1700 and mtries < 9000:
 		mtries += 1
 		var x := rng.randf_range(-24, 24)
 		var z := rng.randf_range(-20, 30)
@@ -8038,10 +8589,10 @@ func _build_vegetation() -> void:
 		else:
 			mgrass.append(_xform(pos + Vector3(0, 0.24, 0),
 				Vector3(1, rng.randf_range(0.7, 1.5), 1)))
-	_multimesh(blade, Color(0.26, 0.6, 0.22), mgrass)
-	_multimesh(clover, Color(0.2, 0.52, 0.26), mclover)
-	_multimesh(head, Color(0.98, 0.75, 0.35), mflower)
-	_multimesh(stem, Color(0.22, 0.5, 0.22), mstem)
+	_multimesh(blade, Color(0.26, 0.6, 0.22), mgrass, false, 0.14, 0.17, 1.0)
+	_multimesh(clover, Color(0.2, 0.52, 0.26), mclover, false, 0.02, 0.25, 0.6)
+	_multimesh(head, Color(0.98, 0.75, 0.35), mflower, false, 0.22, 0.085, 1.0)
+	_multimesh(stem, Color(0.22, 0.5, 0.22), mstem, false, 0.11, 0.17, 1.0)
 
 
 # ---------- sea life: fish and seaweed, only where the sea actually is ----------
@@ -8104,7 +8655,7 @@ func _build_sea_life() -> void:
 				var pos: Vector3 = spot + Vector3(rng.randf_range(-1.6, 1.6), 0.85,
 					rng.randf_range(-1.6, 1.6))
 				ts.append(_xform(pos, Vector3(1, rng.randf_range(0.6, 1.3), 1)))
-		_multimesh(weed, shade, ts)
+		_multimesh(weed, shade, ts, false, 0.20, 0.9, 0.0)
 	# coral clusters
 	var coral := SphereMesh.new()
 	coral.radial_segments = 14  # low-poly: web FPS fix
@@ -8169,7 +8720,6 @@ func _build_player() -> void:
 	_build_bag_view()
 	_build_torch_view()
 	_build_can_view()
-	_build_food_view()
 	_build_pump_view()
 	_refresh_held_views()
 	headlamp = SpotLight3D.new()  # bought mid-game with H (¥15,000)
@@ -8573,6 +9123,8 @@ func _build_mobs() -> void:
 	for i in 42:
 		var x := rng.randf_range(-30, 30)
 		var z := rng.randf_range(-30, 30)
+		if Vector2(x, z).distance_to(Vector2(0, 27)) < 5.0:
+			z -= 9.0  # never spawn a sheep in the player's face
 		var built := _sheep()
 		var mob: Node3D = built["node"]
 		mob.position = Vector3(x, height_at(x, z), z)
@@ -9414,7 +9966,6 @@ func _build_lighthouse() -> void:
 	var sy := height_at(cx - 6.5, cz)
 	_static_box(Vector3(cx - 6.5, sy + 0.75, cz), Vector3(0.18, 1.5, 0.18),
 		Color(0.4, 0.3, 0.2))
-	_sign("灯台\n夜は光が回る", Vector3(cx - 6.5, sy + 1.9, cz), -PI / 2.0, 1.15)
 
 func _topple_lighthouse() -> void:
 	# too much of the tower is gone: every remaining block unfreezes
@@ -10686,21 +11237,6 @@ func _villager(shirt: Color, hat: Color) -> Dictionary:
 	crown.bottom_radius = 0.3
 	crown.height = 0.26
 	_part(node, crown, Vector3(0, 2.27, 0), hat.darkened(0.08))
-	# heart that pops up when shared festival food (v0.094)
-	var heart := Node3D.new()
-	heart.position = Vector3(0, 2.75, 0)
-	var heart_col := Color(0.95, 0.3, 0.45)
-	for hx in [-0.13, 0.13]:
-		var lobe := SphereMesh.new()
-		lobe.radius = 0.16
-		lobe.height = 0.32
-		_part(heart, lobe, Vector3(hx, 0.1, 0), heart_col)
-	var tip := BoxMesh.new()
-	tip.size = Vector3(0.3, 0.3, 0.16)
-	var tip_mi := _part(heart, tip, Vector3(0, -0.12, 0), heart_col)
-	tip_mi.rotation_degrees.z = 45.0
-	heart.visible = false
-	node.add_child(heart)
 	# scaffold the builder stands on for high work (roof rows)
 	var scaffold := Node3D.new()
 	var deck := BoxMesh.new()
@@ -10716,7 +11252,7 @@ func _villager(shirt: Color, hat: Color) -> Dictionary:
 	scaffold.visible = false
 	add_child(scaffold)
 	return {"node": node, "legs": legs, "arms": arms, "plank": plank_mi,
-		"scaffold": scaffold, "heart": heart}
+		"scaffold": scaffold}
 
 func _add_villager(home: Vector2, shirt: Color) -> void:
 	var built := _villager(shirt, Color(0.92, 0.78, 0.42))
@@ -10725,9 +11261,6 @@ func _add_villager(home: Vector2, shirt: Color) -> void:
 	add_child(node)
 	villagers.append({"node": node, "legs": built["legs"], "arms": built["arms"],
 		"plank": built["plank"], "scaffold": built["scaffold"],
-		"heart": built["heart"], "favor": 0, "heart_t": 0.0,
-		"fav_food": FAV_FOODS[villagers.size() % FAV_FOODS.size()],
-		"fav_known": false, "heart_big": false,
 		"home": home, "target": {}, "work_t": 0.0, "phase": rng.randf_range(0, TAU),
 		"dir": rng.randf_range(0, TAU), "timer": rng.randf_range(1.0, 3.0),
 		"flee": 0.0, "flee_dir": 0.0, "stand": Vector3.ZERO,
@@ -10741,16 +11274,11 @@ func _build_villagers() -> void:
 		_add_villager(spots[i], shirts[i])
 
 func _assign_rebuild_job(v: Dictionary) -> bool:
-	# v0.100: a villager you have fed (favor 2+) claims broken parts
-	# first and starts sooner - the 14 s wait that keeps a fresh hole
-	# yours shrinks with favor (2: after 7 s, 3: after 3.5 s, 4+: at
-	# once). Everyone else still waits the full 14 s.
+	# a fresh break stays yours for its wait (14 s for house parts);
+	# once the wait runs out a villager claims the lowest ready part
 	if not (v["target"] as Dictionary).is_empty() or rebuild_queue.is_empty():
 		return false
-	var favor := int(v.get("favor", 0))
 	var max_wait := 0.0
-	if favor >= 2:
-		max_wait = minf(14.0, 3.5 * float(favor))
 	var best_i := -1
 	var best_y := 1e9
 	for qi in rebuild_queue.size():
@@ -10770,12 +11298,6 @@ func _assign_rebuild_job(v: Dictionary) -> bool:
 		out = Vector2(0, 1)
 	out = out.normalized() * 1.15
 	v["stand"] = Vector3(tp.x + out.x, 0, tp.z + out.y)
-	if favor >= 2:
-		priority_repairs += 1
-		v["heart_t"] = maxf(float(v.get("heart_t", 0.0)), 1.6)
-		if priority_notice_t <= 0.0:
-			priority_notice_t = 20.0
-			_show_notice("祭り飯を分けた村人が、壊れた物を優先して直しに来た！")
 	return true
 
 func _update_villagers(delta: float) -> void:
@@ -10785,12 +11307,7 @@ func _update_villagers(delta: float) -> void:
 	# back in its exact place - breakable and burnable again.
 	for entry in rebuild_queue:
 		entry["wait"] = maxf(0.0, float(entry["wait"]) - delta)
-	priority_notice_t = maxf(0.0, priority_notice_t - delta)
-	# v0.100: well-fed villagers pick their repair job before anyone
-	# else, even mid-festival or after dark - gratitude outranks idle
-	var by_favor := villagers.duplicate()
-	by_favor.sort_custom(func(a, b): return int(a.get("favor", 0)) > int(b.get("favor", 0)))
-	for v in by_favor:
+	for v in villagers:
 		if float(v["flee"]) <= 0.0:
 			_assign_rebuild_job(v)
 	for v in villagers:
@@ -10811,13 +11328,13 @@ func _update_villagers(delta: float) -> void:
 			scaffold.visible = false
 			(v["plank"] as MeshInstance3D).visible = false
 		else:
-			_assign_rebuild_job(v)  # normally done in the favor pre-pass
+			_assign_rebuild_job(v)
 			var target: Dictionary = v["target"]
 			if not target.is_empty():
 				var stand: Vector3 = v["stand"]
 				var to := Vector2(stand.x - node.position.x, stand.z - node.position.z)
 				if to.length() > 0.3:
-					var run_speed := 3.4 if int(v.get("favor", 0)) >= 2 else 2.3  # v0.100: hurries over
+					var run_speed := 2.3
 					var step := to.normalized() * minf(delta * run_speed, to.length())
 					node.position.x += step.x
 					node.position.z += step.y
@@ -10831,7 +11348,7 @@ func _update_villagers(delta: float) -> void:
 					node.rotation.y = atan2(tp2.x - node.position.x, tp2.z - node.position.z)
 					(v["plank"] as MeshInstance3D).visible = true
 					v["work_t"] = float(v["work_t"]) + delta
-					if float(v["work_t"]) >= maxf(1.2, 2.2 - 0.25 * float(v.get("favor", 0))):  # fed villagers work faster (v0.094)
+					if float(v["work_t"]) >= 2.2:
 						var size: Vector3 = target["size"]
 						var color: Color = target["color"]
 						var nb := _block(tp2, size, color, 1.0)
@@ -10901,7 +11418,7 @@ func _update_villagers(delta: float) -> void:
 				(v["plank"] as MeshInstance3D).visible = false
 				var night_now := 1.0 - day_factor(day_hour) > 0.5
 				if market_active:
-					# festival: gather in front of a stall and dance
+					# lanterns lit: gather under a pavilion and dance
 					var spot: Vector2 = v["market_spot"]
 					var to_spot := spot - Vector2(node.position.x, node.position.z)
 					if to_spot.length() > 0.35:
@@ -10985,18 +11502,6 @@ func _update_villagers(delta: float) -> void:
 			(legs[1] as Node3D).rotation.x = 0.0
 			(arms[0] as Node3D).rotation.x = sin(ph * 0.4) * 0.08
 			(arms[1] as Node3D).rotation.x = -sin(ph * 0.4) * 0.08
-		# shared-food heart floats and fades (v0.094)
-		var heart2: Node3D = v.get("heart")
-		if heart2:
-			if float(v.get("heart_t", 0.0)) > 0.0:
-				v["heart_t"] = float(v["heart_t"]) - delta
-				heart2.visible = true
-				heart2.position.y = 2.75 + sin(ph * 0.8) * 0.12
-				var hs := clampf(float(v["heart_t"]) / 0.5, 0.2, 1.0) \
-				* (1.6 if bool(v.get("heart_big", false)) else 1.0)
-				heart2.scale = Vector3.ONE * hs
-			else:
-				heart2.visible = false
 
 # ---------- HUD ----------
 func _build_hud() -> void:
@@ -11027,7 +11532,7 @@ func _build_hud() -> void:
 	help.offset_top = 172
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	help.text = "ボタン以外をタップ／クリック：その場所を掘る（長押しで掘り続ける）
-左ドラッグ移動・右ドラッグ視点／ホットバーで持ち物切替（1〜6）
+左ドラッグ移動・右ドラッグ視点／ホットバーで持ち物切替（1〜5）
 店に近づくと大きな売る／買うボタンが出る E装備強化 B水道具 R松明 F乗降"
 	help.add_theme_font_size_override("font_size", 17)
 	help.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
@@ -11058,7 +11563,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.135 起動中…"
+	debug_label.text = "DEBUG v0.140 起動中…"
 	layer.add_child(debug_label)
 	# crosshair is only an aid (v0.103): tap/click anywhere digs there
 	var cross := Label.new()
@@ -11166,15 +11671,6 @@ func _build_hud() -> void:
 	bag_btn.pressed.connect(func() -> void: _use_bag())
 	if jp_font: bag_btn.add_theme_font_override("font", jp_font)
 	layer.add_child(bag_btn)
-	market_btn = Button.new()
-	market_btn.text = "祭り飯"
-	market_btn.custom_minimum_size = Vector2(130, 64)
-	market_btn.set_anchors_preset(Control.PRESET_CENTER_LEFT)
-	market_btn.position = Vector2(12, 48)
-	market_btn.pressed.connect(func() -> void: _buy_festival_food())
-	if jp_font: market_btn.add_theme_font_override("font", jp_font)
-	market_btn.visible = false
-	layer.add_child(market_btn)
 	# v0.103 (user report: no sell/buy button at shops): one big
 	# button, centre-bottom above the hotbar, that appears the moment
 	# you walk up to any shop/sell spot and vanishes when you leave.
@@ -11327,7 +11823,6 @@ func _refresh_hotbar() -> void:
 		"ポンプ\n水道具" if pump_owned else "バケツ\n%dL" % int(bucket_litres),
 		"松明\n残り%d本!" % torches if torches > 0 and torches <= 3 else ("松明\n%d本" % torches if torches > 0 else "松明\n0本\n¥%d/%d本" % [TORCH_PACK_COST, TORCH_PACK_COUNT]),
 		can_text,
-		"%s\n%d個" % [_next_food_kind(), festival_food_carried] if festival_food_carried > 0 else "祭り飯\n0個",
 	]
 	for i in HOTBAR_SLOTS:
 		var btn: Button = hotbar_btns[i]
@@ -11383,8 +11878,6 @@ func _update_context_buttons() -> void:
 		water_btn.text = "ポンプ" if pump_owned else "バケツ"
 	if bag_btn:
 		bag_btn.visible = false  # v0.103: shop_btn is the sell button
-	if market_btn:
-		market_btn.visible = false
 	_update_shop_button(riding)
 	# jerrycan button also refreshes every frame now (it used to wait
 	# for the slower HUD update, so it lagged behind walking)
@@ -11406,7 +11899,7 @@ func _update_shop_button(riding: bool) -> void:
 	# pops in as you arrive and is gone the moment you step away -
 	# never waiting on a HUD refresh. Shops cluster in the village,
 	# so when two are in range the more urgent one wins: selling a
-	# full bag first, then a festival stall, a vehicle, the pump,
+	# full bag first, then a building plot, a vehicle, the pump,
 	# a jerrycan, and only then buying the next bag.
 	shop_action = ""
 	if shop_btn == null:
@@ -11431,12 +11924,6 @@ func _update_shop_button(riding: bool) -> void:
 			and money >= int(TOOLS[1]["cost"]):
 		cands.append([1, d, "tool", "買う %s ¥%d" % [
 			TOOLS[1]["name"], int(TOOLS[1]["cost"])]])
-	if market_active:
-		for stall in market_stalls:
-			d = player.position.distance_to(stall["pos"])
-			if d < 3.6:
-				cands.append([1, d, "market", "買う %s ¥%d" % [
-					stall["food"], int(stall["price"])]])
 	shop_plot = -1
 	for i in town_plots.size():
 		var plot: Dictionary = town_plots[i]
@@ -11481,7 +11968,6 @@ func _press_shop_btn() -> void:
 		"tool": _upgrade()
 		"pump": _use_pump()
 		"can": _use_jerrycan()
-		"market": _buy_festival_food()
 		"vehicle": _toggle_vehicle()
 	_update_context_buttons()
 
@@ -11714,9 +12200,6 @@ func smash(screen_pos := Vector2(-1, -1)) -> void:
 		4:
 			_use_jerrycan()
 			return
-		5:
-			_eat_festival_food()
-			return
 	swing_t = 0.0
 	var tool: Dictionary = TOOLS[tool_level]
 	var radius: float = tool["radius"]
@@ -11749,6 +12232,16 @@ func smash(screen_pos := Vector2(-1, -1)) -> void:
 			_show_notice("そこには届かない。近くの地面・壁・物をタップ")
 		return
 	var center: Vector3 = hit["position"]
+	# v0.137: a tap on a trunk chops that tree (wound, chips, sway)
+	var hit_body: Object = hit.get("collider")
+	if hit_body != null and hit_body.has_meta("tree_idx"):
+		if from.distance_to(center) > reach:
+			_show_notice("遠すぎる！%sは%.0fm先まで。近づいて掘ろう"
+				% [tool["name"], reach])
+			return
+		_chop_tree(tree_records[int(hit_body.get_meta("tree_idx"))],
+			center, int(tool["power"]), dir)
+		return
 	# v0.092: a hand tool only reaches so far. Digging ground 10 m
 	# ahead left the pieces far outside the bag's suction, which
 	# read as "the bag never fills" - now say so and dig nothing.
@@ -11851,10 +12344,24 @@ func _explode(center: Vector3, radius: float, power: int = 99,
 		soil.queue_free()
 	if not changed and power >= 6:
 		_play_sfx("boom")
-	_explode_blocks(center, radius, power)
+	_explode_blocks(center, radius, power, tool_idx)
 
-func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
+func _explode_blocks(center: Vector3, radius: float, power: int = 99,
+		tool_idx := -1) -> void:
 	_damage_monsters_at(center, radius, power)
+	# v0.137: dynamite and better blast trees over (a spoon tap on
+	# the trunk is the slow way; see _chop_tree)
+	if tool_idx >= 4:
+		for rec in tree_records:
+			if int(rec["state"]) == 0 and center.distance_to(
+					(rec["pos"] as Vector3) + Vector3(0, 1.2, 0)) \
+					< radius + 1.2:
+				var away: Vector3 = (rec["pos"] as Vector3) - center
+				away.y = 0.0
+				_chop_tree(rec, (rec["pos"] as Vector3)
+					+ Vector3(0, 1.0, 0), power * 2,
+					away.normalized() if away.length() > 0.01
+					else Vector3.FORWARD)
 	var destroyed_before := destroyed
 	# v0.087: the forklift is a real machine, not scenery - a hit
 	# that reaches it with iron-shovel power or better dents it
@@ -12156,7 +12663,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				mouse_dragged = true  # a drag looks around, not digs
 				_apply_look(event.relative)
 	if event is InputEventKey and event.pressed \
-			and event.keycode >= KEY_1 and event.keycode <= KEY_6:
+			and event.keycode >= KEY_1 and event.keycode <= KEY_5:
 		_select_hotbar(event.keycode - KEY_1)
 	if event is InputEventKey and event.pressed and event.keycode == KEY_E:
 		_upgrade()
@@ -12176,8 +12683,6 @@ func _unhandled_input(event: InputEvent) -> void:
 		_use_bag()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_Q:
 		_toggle_blade()
-	if event is InputEventKey and event.pressed and event.keycode == KEY_M:
-		_buy_festival_food()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_H:
 		_toggle_headlamp()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
@@ -12240,7 +12745,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func _update_held_taps(delta: float) -> void:
 	# v0.103: holding a finger/cursor still keeps digging that spot
 	# (smash cooldown paces it). Only the tool slot repeats, so a
-	# long press never eats a stack of festival food by accident.
+	# long press repeats only for the tool slot.
 	# v0.123: a planted move/look finger must not long-press dig
 	# while the other finger works; repeat only for a lone finger
 	var can_repeat := (hotbar_slot == 0 or riding_tank or riding_airship) \
@@ -12382,10 +12887,19 @@ func _physics_process(delta: float) -> void:
 		terrain_lod_timer = 0.12
 		_update_terrain_lod()
 	if cloud_root:
+		# clouds ride the same wind the grass bends in (v0.136)
+		var drift := wind_dir * (0.35 + wind_strength * 0.55)
 		for c in cloud_root.get_children():
-			c.position.x += delta * 0.7
+			c.position.x += delta * drift.x
+			c.position.z += delta * drift.y
 			if c.position.x > 125.0:
 				c.position.x = -125.0
+			if c.position.x < -125.0:
+				c.position.x = 125.0
+			if c.position.z > 125.0:
+				c.position.z = -125.0
+			if c.position.z < -125.0:
+				c.position.z = 125.0
 	smash_cooldown = maxf(0.0, smash_cooldown - delta)
 	if tool_view:
 		swing_t = minf(1.0, swing_t + delta * 3.2)
@@ -12417,6 +12931,7 @@ func _physics_process(delta: float) -> void:
 	input_dir += touch_move
 	input_dir = input_dir.limit_length(1.0)
 	_update_weather(delta)
+	_update_wind(delta)
 	_update_pump(delta)
 	_update_river_world(delta)
 	_update_waterwheel(delta)
@@ -12458,7 +12973,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.135 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.140 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -12650,6 +13165,129 @@ func _run_selftest() -> void:
 	check.call("wool trails walk then settles (%.3f -> %.3f)"
 		% [sway_trail.length(), sway_settled.length()],
 		sway_trail.z < -0.03 and sway_settled.length() < 0.01)
+	# v0.136 living wind: shared uniforms on every swaying batch,
+	# rain strengthens it, direction veers over time
+	check.call("wind batches registered (%d)" % wind_mats.size(),
+		wind_mats.size() >= 12)
+	var saved_rain := rain_level
+	rain_level = 0.0
+	wind_time = 10.0
+	_update_wind(0.0)
+	var calm_strength := wind_strength
+	var calm_dir := wind_dir
+	rain_level = 1.0
+	_update_wind(0.0)
+	check.call("rain strengthens wind (%.2f -> %.2f)"
+		% [calm_strength, wind_strength],
+		wind_strength > calm_strength + 0.8)
+	rain_level = 0.0
+	wind_time = 150.0
+	_update_wind(0.0)
+	check.call("wind direction veers (%.2f rad)"
+		% absf(calm_dir.angle_to(wind_dir)),
+		absf(calm_dir.angle_to(wind_dir)) > 0.15)
+	rain_level = saved_rain
+	_update_wind(0.0)
+	var wind_uniform_ok := true
+	for mat in wind_mats:
+		if (mat as ShaderMaterial).get_shader_parameter("wind_vec") == null:
+			wind_uniform_ok = false
+	check.call("wind uniforms fed to plants", wind_uniform_ok)
+	# v0.139 living water: shore data baked, wind+rain fed to the
+	# water shader, waves grow with wind and flatten at the beach,
+	# the waterline laps up the sand and never moves offshore
+	check.call("sea shore data baked (%d verts, %d shore)"
+		% [sea_vertex_count, sea_shore_vertex_count],
+		sea_vertex_count >= 8000 and sea_shore_vertex_count >= 200)
+	check.call("water materials registered (%d)" % water_mats.size(),
+		water_mats.size() >= 2 and sea_mat != null
+		and river_mat != null)
+	rain_level = 1.0
+	wind_time = 26.0
+	_update_wind(0.0)
+	var water_wind: Vector3 = sea_mat.get_shader_parameter("wind_vec")
+	check.call("wind+rain fed to water (wind %.2f rain %.1f)"
+		% [water_wind.length(),
+			float(sea_mat.get_shader_parameter("rain_level"))],
+		water_wind.length() > 0.5
+		and float(sea_mat.get_shader_parameter("rain_level")) > 0.9)
+	rain_level = saved_rain
+	_update_wind(0.0)
+	var wave_max_calm := 0.0
+	var wave_max_gale := 0.0
+	var wave_max_shore := 0.0
+	for i in 120:
+		var t := float(i) * 0.11
+		wind_strength = 0.3
+		wave_max_calm = maxf(wave_max_calm,
+			absf(_wave_height_at(Vector2(60, 40), t, 0.0)))
+		wind_strength = 2.0
+		wave_max_gale = maxf(wave_max_gale,
+			absf(_wave_height_at(Vector2(60, 40), t, 0.0)))
+		wave_max_shore = maxf(wave_max_shore,
+			absf(_wave_height_at(Vector2(60, 40), t, 0.95)))
+	_update_wind(0.0)
+	check.call("waves grow with wind, flatten at shore (%.3f/%.3f/%.3f)"
+		% [wave_max_calm, wave_max_gale, wave_max_shore],
+		wave_max_gale > wave_max_calm * 1.8
+		and wave_max_shore < wave_max_gale * 0.45)
+	var lap_max := 0.0
+	var lap_min := 1e9
+	for i in 120:
+		var lap := _shore_lap_at(Vector2(60, 40), float(i) * 0.13, 0.9)
+		lap_max = maxf(lap_max, lap)
+		lap_min = minf(lap_min, lap)
+	check.call("waterline laps and retreats (%.2f..%.2f m)"
+		% [lap_min, lap_max],
+		lap_max > 0.4 and lap_min < 0.08
+		and _shore_lap_at(Vector2(60, 40), 1.0, 0.0) == 0.0)
+	# v0.139 wet ground: puddle hollows baked from the real
+	# terrain, wetness soaks in rain, lingers after, then dries
+	var puddle_sites := 0
+	var best_puddle := 0.0
+	var best_puddle_at := Vector2.ZERO
+	for iz in range(0, GRID + 1, 8):
+		for ix in range(0, GRID + 1, 8):
+			var ph := heights[iz * (GRID + 1) + ix]
+			var pf := _puddle_factor_at(ix, iz)
+			if pf > 0.45:
+				puddle_sites += 1
+			var px := (float(ix) / GRID - 0.5) * WORLD
+			var pz := (float(iz) / GRID - 0.5) * WORLD
+			if Vector2(px, pz).distance_to(Vector2(0, 27)) < 34.0 \
+					and pf > best_puddle:
+				best_puddle = pf
+				best_puddle_at = Vector2(px, pz)
+	check.call("puddle hollows baked (%d sites, best %.2f at %.0f,%.0f)"
+		% [puddle_sites, best_puddle, best_puddle_at.x,
+		best_puddle_at.y],
+		puddle_sites >= 40 and best_puddle > 0.6)
+	var saved_wet := ground_wetness
+	var saved_timer := weather_timer
+	weather_timer = 999.0
+	lightning_timer = 999.0
+	raining = true
+	rain_level = 1.0
+	ground_wetness = 0.0
+	_update_weather(12.0)
+	var soaked := ground_wetness
+	raining = false
+	rain_level = 0.0
+	_update_weather(12.0)
+	var lingered := ground_wetness
+	_update_weather(400.0)
+	check.call("ground soaks, lingers, dries (%.2f -> %.2f -> %.2f)"
+		% [soaked, lingered, ground_wetness],
+		soaked > 0.45 and lingered > soaked - 0.25
+		and lingered > 0.2 and ground_wetness < 0.05)
+	ground_wetness = saved_wet
+	rain_level = saved_rain
+	weather_timer = saved_timer
+	_update_weather(0.0)
+	check.call("wetness fed to terrain shader (%.2f)"
+		% float(terrain_mat.get_shader_parameter("wetness")),
+		absf(float(terrain_mat.get_shader_parameter("wetness"))
+		- ground_wetness) < 0.01)
 	check.call("treasure chests placed (%d)" % chest_count, chest_count == 8)
 	check.call("trees planted (%d)" % tree_count, tree_count >= 40)
 	check.call("terrain fine grid 0.125m chunked (%d verts, %d chunks)"
@@ -13604,11 +14242,14 @@ func _run_selftest() -> void:
 	check.call("rebuilt street lamp relights",
 		bool(streetlamps[0]["alive"])
 		and (streetlamps[0]["light"] as OmniLight3D).light_energy > 1.0)
-	# night market (v0.066): lit lamps at night open the festival,
-	# villagers gather at the stalls, food sells; killing the
-	# power closes it and villagers head home
-	check.call("night market stalls placed (%d)" % market_stalls.size(),
-		market_stalls.size() == 3)
+	# west pavilions (v0.140): textless background buildings; lit
+	# lamps at night light their lanterns and villagers gather;
+	# killing the power sends everyone home. No stall names,
+	# prices or food anywhere - hotbar is five slots.
+	check.call("textless pavilions placed (%d)" % market_stalls.size(),
+		market_stalls.size() == 3
+		and market_stalls.all(func(st): return st.size() == 1)
+		and HOTBAR_SLOTS == 5 and hotbar_btns.size() == 5)
 	rebuild_queue.clear()
 	for v in villagers:
 		v["target"] = {}
@@ -13617,7 +14258,7 @@ func _run_selftest() -> void:
 	waterwheel_speed = 0.85
 	lamp_level = 1.0
 	_update_streetlamps(0.01)
-	check.call("festival opens when lamps burn at night", market_active)
+	check.call("lanterns light when lamps burn at night", market_active)
 	for i in 160:
 		_update_villagers(0.25)
 	var at_market := 0
@@ -13625,55 +14266,7 @@ func _run_selftest() -> void:
 		var vn: Node3D = v["node"]
 		if Vector2(vn.position.x, vn.position.z).distance_to(v["market_spot"]) < 0.6:
 			at_market += 1
-	check.call("villagers gather at the stalls (%d/3)" % at_market, at_market == 3)
-	money = 1000
-	hp = 50.0
-	player.position = market_stalls[0]["pos"] + Vector3(0, 0.5, 1.8)
-	_buy_festival_food()
-	check.call("festival food bought into hotbar (¥%d, carried %d)" % [money, festival_food_carried],
-		festival_food_carried == 1 and money == 700 and hp == 50.0
-		and _next_food_kind() == "焼きそば"
-		and String(hotbar_btns[5].text).contains("焼きそば"))
-	_select_hotbar(5)
-	check.call("food slot holds festival food in hand",
-		food_view.visible and not tool_view.visible)
-	smash_cooldown = 0.0
-	smash()
-	check.call("tapping food slot eats and heals (HP %.0f, carried %d)" % [hp, festival_food_carried],
-		festival_food_eaten == 1 and festival_food_carried == 0 and hp == 75.0)
-	# v0.094: full HP beside a villager shares the food instead.
-	# v0.101: three non-favorite foods, +1 favor each
-	hp = 100.0
-	festival_food_carried = 3
-	festival_food_kinds = ["かき氷", "かき氷", "かき氷"]
-	var share_v: Dictionary = villagers[0]
-	share_v["fav_known"] = false
-	var share_node: Node3D = share_v["node"]
-	player.position = share_node.position + Vector3(1.2, 0.5, 0)
-	var money_before_share := money
-	for i in 3:
-		_eat_festival_food()
-	check.call("sharing festival food raises favor and pays gift (favor %d, shared %d, ¥%d)" % [int(share_v["favor"]), festival_food_shared, money],
-		festival_food_shared == 3 and festival_food_carried == 0
-		and int(share_v["favor"]) == 3 and money == money_before_share + 400
-		and (share_v["heart"] as Node3D).visible
-		and bool(share_v.get("fav_known", false)))
-	# v0.101: the favorite food raises favor by 2 at once, with a
-	# big heart, and crossing a multiple of 3 still pays the gift
-	share_v["favor"] = 2
-	festival_food_carried = 1
-	festival_food_kinds = [String(share_v["fav_food"])]
-	var money_before_fav := money
-	_eat_festival_food()
-	check.call("favorite food share is +2 favor with gift (favor %d, ¥%d, %s)" % [int(share_v["favor"]), money, notice],
-		int(share_v["favor"]) == 4 and money == money_before_fav + 400
-		and favorite_shares >= 1 and bool(share_v.get("heart_big", false))
-		and notice.contains("大好物"))
-	var fav_set := {}
-	for v in villagers:
-		fav_set[String(v.get("fav_food", ""))] = true
-	check.call("villagers have their own favorite foods (%d kinds)" % fav_set.size(),
-		fav_set.size() >= 3)
+	check.call("villagers gather at the pavilions (%d/3)" % at_market, at_market == 3)
 	# v0.095: empty torch slot buys a pack from the hotbar
 	var money_before_torch := money
 	var torches_before_buy := torches
@@ -13763,9 +14356,14 @@ func _run_selftest() -> void:
 	carrying_can = false
 	player.position = Vector3(0, height_at(0, 27) + 0.4, 27)
 	_select_hotbar(0)
-	# village fund (v0.068): stall takings build new street lamps
-	check.call("festival takings feed the village fund (¥%d)" % village_fund,
-		village_fund >= 300)
+	# village fund (v0.140): exports feed it, pavilions never do;
+	# standing by one at night offers no buy button at all
+	player.position = market_stalls[0]["pos"] + Vector3(0, 0.5, 1.8)
+	money = 1000
+	_update_context_buttons()
+	check.call("no buy button at a pavilion (%s)" % shop_btn.text,
+		not shop_btn.visible and village_fund == 0
+		and _fund_sign_text().contains("輸出1個で¥500"))
 	var lamps0 := streetlamps.size()
 	village_fund = FUND_LAMP_COST - 100
 	_fund_add(250)
@@ -13773,16 +14371,16 @@ func _run_selftest() -> void:
 		lamps0, streetlamps.size(), village_fund],
 		streetlamps.size() == lamps0 + 1 and village_fund == 150
 		and fund_lamps_built == 1)
-	# fireworks (v0.067): while the festival runs, rockets launch
-	# from the mortars, rise, and burst into falling sparks;
-	# closing the festival stops new launches
+	# fireworks (v0.067): while the lanterns are lit, rockets
+	# launch from the mortars, rise, and burst into falling sparks;
+	# the lights going out stops new launches
 	firework_timer = 0.0
 	var launched0 := fireworks_launched
 	for i in 40:
 		_update_fireworks(0.1)
 		if fireworks_burst >= 1 and firework_sparks.size() > 10:
 			break
-	check.call("fireworks launch during festival (%d)" % fireworks_launched,
+	check.call("fireworks launch while lanterns lit (%d)" % fireworks_launched,
 		fireworks_launched > launched0 and fireworks_burst >= 1)
 	var sparks0 := firework_sparks.size()
 	var spark_y := 0.0
@@ -13793,7 +14391,7 @@ func _run_selftest() -> void:
 	check.call("burst sparks fall under gravity (%d sparks)" % sparks0,
 		sparks0 > 10)
 	# mortars (v0.069): tubes are breakable blocks; smash all
-	# five and no rocket launches even mid-festival, villagers
+	# five and no rocket launches even with lanterns lit, villagers
 	# queue the tubes for rebuild, one restored tube relaunches
 	check.call("five firework mortars standing (%d)" % _mortars_alive(),
 		firework_mortars.size() == 5 and _mortars_alive() == 5)
@@ -13818,14 +14416,16 @@ func _run_selftest() -> void:
 	waterwheel_speed = 0.0
 	lamp_level = 0.0
 	_update_streetlamps(0.01)
-	check.call("festival closes when the lamps die", not market_active)
+	check.call("lanterns die when the lamps die", not market_active)
 	var launched1 := fireworks_launched
 	firework_timer = 0.0
 	for i in 20:
 		_update_fireworks(0.1)
-	check.call("no new fireworks after festival closes",
+	check.call("no new fireworks after lanterns die",
 		fireworks_launched == launched1)
-	for i in 160:
+	# villagers first finish rebuilding the smashed mortars, then
+	# head home in the dark (no favor hurry any more, v0.140)
+	for i in 400:
 		_update_villagers(0.25)
 	var back_home := 0
 	for v in villagers:
@@ -13854,9 +14454,8 @@ func _run_selftest() -> void:
 				wall_hit = true
 				break
 	check.call("new house blocks stand on the plot", wall_hit)
-	check.call("new house opens a fourth stall (%d stalls)" % market_stalls.size(),
-		fund_stalls_built == 1 and market_stalls.size() == 4
-		and int(market_stalls[3]["price"]) == 250)
+	check.call("new house adds no stall (%d pavilions)" % market_stalls.size(),
+		market_stalls.size() == 3)
 	# police & wanted level (v0.073): breaking village blocks
 	# raises stars and calls reinforcements, officers chase and
 	# catch for a fine, lying low cools the heat off
@@ -14645,37 +15244,29 @@ func _run_selftest() -> void:
 	check.call("bag slot holds bag in hand",
 		bag_root.visible and not bucket_root.visible
 		and bag_fill_view.visible)
-	# v0.100: a well-fed villager claims a fresh break first and
-	# hurries to it; unfed villagers still respect the 14 s wait
+	# v0.140: no favor system - a fresh break is left alone for
+	# its wait, then a villager claims it and walks over
 	rebuild_queue.clear()
 	for v in villagers:
 		v["target"] = {}
 		v["flee"] = 0.0
-		v["favor"] = 0
 	var prio_v: Dictionary = villagers[1]
 	(prio_v["node"] as Node3D).position = Vector3(0.0, height_at(0.0, 18.0), 18.0)
-	var prio_before := priority_repairs
 	rebuild_queue.append({"pos": Vector3(0.0, height_at(0.0, 10.0) + 0.6, 10.0),
 		"size": Vector3(0.7, 0.75, 1.05), "color": Color(0.9, 0.85, 0.7),
 		"hardness": 2, "wood": false, "kind": "house", "wait": 10.0})
 	_update_villagers(0.1)
-	check.call("unfed villagers respect the rebuild wait",
+	check.call("villagers respect the rebuild wait",
 		villagers.all(func(v): return (v["target"] as Dictionary).is_empty())
 		and rebuild_queue.size() == 1)
-	prio_v["favor"] = 3
-	priority_notice_t = 0.0
+	for entry in rebuild_queue:
+		entry["wait"] = 0.0
 	_update_villagers(0.1)
-	check.call("well-fed villager claims the break first (priority %d)" % priority_repairs,
-		not (prio_v["target"] as Dictionary).is_empty()
-		and priority_repairs > prio_before
-		and float(prio_v.get("heart_t", 0.0)) > 0.0)
-	var prio_pos0: Vector3 = (prio_v["node"] as Node3D).position
-	_update_villagers(1.0)
-	check.call("well-fed villager hurries to the repair (%.1fm in 1s)"
-		% (prio_v["node"] as Node3D).position.distance_to(prio_pos0),
-		(prio_v["node"] as Node3D).position.distance_to(prio_pos0) > 3.0)
-	prio_v["target"] = {}
-	prio_v["favor"] = 0
+	check.call("villager claims the break once the wait ends",
+		villagers.any(func(v): return not (v["target"] as Dictionary).is_empty())
+		and rebuild_queue.is_empty())
+	for v in villagers:
+		v["target"] = {}
 	rebuild_queue.clear()
 	_select_hotbar(0)
 	check.call("tool slot holds spoon in hand",
@@ -14738,14 +15329,9 @@ func _run_selftest() -> void:
 	var stall0: Dictionary = market_stalls[0]
 	player.position = (stall0["pos"] as Vector3) + Vector3(0, 0.2, 2.5)
 	money = 1000
-	var food_before := festival_food_carried
 	_update_context_buttons()
-	check.call("stall buy button at night market (%s)" % shop_btn.text,
-		shop_btn.visible and shop_btn.text.begins_with("買う ")
-		and shop_btn.text.contains("¥"))
-	_press_shop_btn()
-	check.call("stall buy button buys food",
-		festival_food_carried == food_before + 1)
+	check.call("no buy button at a lit pavilion (%s)" % shop_btn.text,
+		not shop_btn.visible and money == 1000)
 	market_active = false
 	dozer_owned = false
 	player.position = dozer.position + Vector3(3.0, 0.5, 0)
@@ -15353,6 +15939,66 @@ func _run_selftest() -> void:
 	monsters.clear()
 	raid_active = false
 	day_hour = 9.0
+	# tree felling (v0.137): trunk bodies, wound + chips + sway on a
+	# chop, topple away from the blow, fallen tree becomes wood
+	# rubble and a stump that regrows
+	var bodies := 0
+	for rec in tree_records:
+		if rec.get("body") != null:
+			bodies += 1
+	check.call("every trunk is a body (%d/%d)" % [bodies, tree_count],
+		bodies == tree_count and tree_count >= 40)
+	var chop_rec: Dictionary = {}
+	for rec in tree_records:
+		if int(rec["state"]) == 0:
+			chop_rec = rec
+	if chop_rec.is_empty():
+		chop_rec = tree_records[tree_records.size() - 1]
+		chop_rec["state"] = 0
+		chop_rec["hp"] = chop_rec["max_hp"]
+	var chop_pos: Vector3 = chop_rec["pos"]
+	player.position = chop_pos + Vector3(0, 0.2, 2.2)
+	var frag_before := fragments.size()
+	var tree_hp_before := int(chop_rec["hp"])
+	_chop_tree(chop_rec, chop_pos + Vector3(0, 1.0, 0.3), 1,
+		Vector3(0, 0, -1))
+	check.call("chop wounds the trunk (hp %d->%d, wound %s)"
+		% [tree_hp_before, int(chop_rec["hp"]),
+			str(chop_rec.get("wound") != null)],
+		int(chop_rec["hp"]) == tree_hp_before - 1
+		and chop_rec.get("wound") != null
+		and fragments.size() > frag_before)
+	check.call("chopped tree rocks (vel %.2f)" % float(chop_rec["lean_vel"]),
+		float(chop_rec["lean_vel"]) > 0.2 and swaying_trees.has(chop_rec))
+	var max_lean := 0.0
+	for i in 90:
+		_update_tree_motion(1.0 / 60.0)
+		max_lean = maxf(max_lean, absf(float(chop_rec["lean_angle"])))
+	for i in 600:
+		_update_tree_motion(1.0 / 60.0)
+	check.call("sway rises then settles (max %.3f, end %.4f)"
+		% [max_lean, float(chop_rec["lean_angle"])],
+		max_lean > 0.03 and absf(float(chop_rec["lean_angle"])) < 0.002
+		and not swaying_trees.has(chop_rec))
+	var felled_before := trees_felled
+	while int(chop_rec["state"]) == 0:
+		_chop_tree(chop_rec, chop_pos + Vector3(0, 1.0, 0.3), 4,
+			Vector3(0, 0, -1))
+	check.call("chopped through, tree topples (state %d)"
+		% int(chop_rec["state"]),
+		int(chop_rec["state"]) == 3 and falling_trees.has(chop_rec))
+	for i in 240:
+		_update_tree_motion(1.0 / 60.0)
+	var wood_pieces := 0
+	for piece in fragments:
+		if is_instance_valid(piece) \
+				and str(piece.get_meta("rubble_material", "")) == "木":
+			wood_pieces += 1
+	check.call("fallen tree is wood rubble + stump (felled %d, wood %d)"
+		% [trees_felled, wood_pieces],
+		trees_felled == felled_before + 1
+		and int(chop_rec["state"]) == 2 and wood_pieces >= 12
+		and regrowing_trees.any(func(e): return e["rec"] == chop_rec))
 	print("SELFTEST DONE fails=%d" % fails.size())
 	get_tree().quit(1 if fails.size() > 0 else 0)
 
@@ -15421,6 +16067,149 @@ func _take_shot(place: String) -> void:
 				for i in 50:
 					_wool_sway(sm, 1.0 / 60.0, Vector3(0, 0.5, 2.6),
 						Vector3.ZERO, 0.05)
+		"wind", "windrain", "windfeet":
+			# v0.136: low over the meadow grass with the player
+			# standing in it - gust wave + contact bend at his feet
+			if place == "windrain":
+				_set_rain(true)
+				rain_level = 1.0
+			wind_time = 26.0  # a gusty moment
+			player.position = Vector3(8.0, height_at(8.0, 26.0) + 0.1, 26.0)
+			yaw = atan2(-(26.0 - player.position.x),
+				-(10.0 - player.position.z))
+			pitch = -1.12 if place == "windfeet" else -0.40
+			_update_wind(0.0)
+		"treechop", "treefall", "treefallen":
+			# v0.137: nearest standing tree to spawn, chopped close up
+			var trec: Dictionary = {}
+			var best_d := 1e9
+			for rec in tree_records:
+				if int(rec["state"]) != 0:
+					continue
+				# broadleaf only: a conifer cone hides the wound
+				var broad := true
+				for part in rec["parts"]:
+					if int(part["batch"]) == 4:
+						broad = false
+				if not broad or (rec["pos"] as Vector3).length() < 30.0:
+					continue
+				var d := (rec["pos"] as Vector3).distance_to(
+					Vector3(0, 0, 27))
+				if d < best_d:
+					best_d = d
+					trec = rec
+			var tpos: Vector3 = trec["pos"]
+			player.position = tpos + Vector3(1.6, 0.3, 2.6)
+			_chop_tree(trec, tpos + Vector3(0.1, 1.0, 0.28), 3,
+				Vector3(-0.4, 0, -1).normalized())
+			if place == "treechop":
+				for i in 14:
+					_update_tree_motion(1.0 / 60.0)
+				player.position = tpos + Vector3(1.35, 0.55, 2.3)
+				yaw = atan2(-(tpos.x - player.position.x),
+					-(tpos.z - player.position.z))
+				pitch = -0.02
+			else:
+				while int(trec["state"]) == 0:
+					_chop_tree(trec, tpos + Vector3(0.1, 1.0, 0.28), 4,
+						Vector3(-0.4, 0, -1).normalized())
+				# side view: fall runs away to the north-west, so
+				# stand east of the stump and watch it go over
+				if place == "treefall":
+					for i in 62:
+						_update_tree_motion(1.0 / 60.0)
+					player.position = tpos + Vector3(6.4, 1.8, -0.6)
+				else:
+					for i in 240:
+						_update_tree_motion(1.0 / 60.0)
+					player.position = tpos + Vector3(5.8, 2.0, 0.8)
+				var look := tpos + Vector3(-0.7, 1.1, -1.9)
+				yaw = atan2(-(look.x - player.position.x),
+					-(look.z - player.position.z))
+				pitch = -0.16
+		"shore", "seawaves", "shoregale":
+			# v0.139: find a real beach (sand just above the
+			# waterline, well out from the village) and look
+			# along the coast so waves, foam and the lapping
+			# edge are all in frame
+			var beach := Vector2(70, 40)
+			var best_score := 1e9
+			var bx := -88.0
+			while bx < 88.0:
+				var bz := -88.0
+				while bz < 88.0:
+					var bh := height_at(bx, bz)
+					var br := Vector2(bx, bz).length()
+					if br > 52.0 and bh > SEA_Y + 0.25 \
+							and bh < SEA_Y + 1.1:
+						var score := absf(bh - (SEA_Y + 0.55)) \
+							+ absf(br - 66.0) * 0.01
+						if score < best_score:
+							best_score = score
+							beach = Vector2(bx, bz)
+					bz += 2.0
+				bx += 2.0
+			if place == "shoregale":
+				_set_rain(true)
+				rain_level = 1.0
+				wind_time = 26.0
+			var lift := 2.6 if place == "seawaves" else 0.35
+			player.position = Vector3(beach.x,
+				height_at(beach.x, beach.y) + lift, beach.y)
+			# look along the coast (tangent), slightly seaward
+			var outward := beach.normalized()
+			var tangent := Vector2(-outward.y, outward.x)
+			var look2 := beach + tangent * 14.0 + outward * 5.0
+			yaw = atan2(-(look2.x - player.position.x),
+				-(look2.y - player.position.z))
+			pitch = -0.30 if place == "seawaves" else -0.22
+			_update_wind(0.0)
+		"riverwave":
+			# v0.139: low over the river, looking downstream
+			var rrp := river_point_at(river_length() * 0.62)
+			var rpos: Vector3 = rrp["pos"]
+			var rdir: Vector2 = rrp["dir"]
+			player.position = rpos + Vector3(-rdir.y, 0, rdir.x) * 3.4 \
+				+ Vector3(0, 1.1, 0)
+			var rlook := rpos + Vector3(rdir.x, -0.12, rdir.y) * 9.0
+			yaw = atan2(-(rlook.x - player.position.x),
+				-(rlook.z - player.position.z))
+			pitch = -0.24
+			_update_wind(0.0)
+		"wetground", "wetrain", "dryground":
+			# v0.139: strongest puddle hollow near spawn, low
+			# camera across it; dry shot is the same view dry
+			var bp := Vector2.ZERO
+			var bf := 0.0
+			for iz in range(0, GRID + 1, 4):
+				for ix in range(0, GRID + 1, 4):
+					var px2 := (float(ix) / GRID - 0.5) * WORLD
+					var pz2 := (float(iz) / GRID - 0.5) * WORLD
+					if px2 > 14.0 or Vector2(px2, pz2).distance_to(
+							Vector2(0, 27)) > 26.0 or pz2 > 42.0 \
+							or Vector2(px2, pz2).distance_to(
+							POND_POS) < 10.0 \
+							or Vector2(px2, pz2).distance_to(
+							RUBBLE_SHOP_POS) < 9.0:
+						continue
+					var pf2 := _puddle_factor_at(ix, iz)
+					if pf2 > bf:
+						bf = pf2
+						bp = Vector2(px2, pz2)
+			if place == "wetrain":
+				_set_rain(true)
+				rain_level = 1.0
+			ground_wetness = 0.0 if place == "dryground" else 1.0
+			weather_timer = 999.0
+			_update_weather(0.0)
+			player.position = Vector3(bp.x + 1.6,
+				height_at(bp.x + 1.6, bp.y + 6.4) + 1.15, bp.y + 6.4)
+			yaw = atan2(-(bp.x - player.position.x),
+				-(bp.y - player.position.z))
+			pitch = -0.42
+			if help_label:
+				help_label.visible = false
+			_update_wind(0.0)
 		"spawn":
 			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
 			yaw = 0.0
@@ -16382,32 +17171,6 @@ func _take_shot(place: String) -> void:
 			_select_hotbar(1)
 			if help_label:
 				help_label.visible = false
-		"foodheld":
-			# festival food tray held in hand (v0.093)
-			festival_food_carried = 2
-			_select_hotbar(5)
-			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
-			yaw = 0.0
-			pitch = -0.3
-		"foodshare":
-			# v0.094: villager with heart after shared festival food
-			day_hour = 21.5
-			lamp_level = 1.0
-			_update_streetlamps(0.01)
-			for i in 160:
-				_update_villagers(0.25)
-			hp = 100.0
-			festival_food_carried = 2
-			var sv: Dictionary = villagers[0]
-			festival_food_kinds = [String(sv["fav_food"]), "かき氷"]
-			var sn: Node3D = sv["node"]
-			player.position = sn.position + Vector3(1.4, 0.6, 1.4)
-			_select_hotbar(5)
-			_eat_festival_food()
-			player.position = sn.position + Vector3(3.4, 0.9, 3.4)
-			yaw = atan2(-(sn.position.x - player.position.x), -(sn.position.z - player.position.z))
-			pitch = -0.12
-			_update_villagers(0.1)
 		"torchbuy":
 			# v0.095: empty torch slot shows the pack price, hand empty
 			torches = 0
@@ -16460,11 +17223,10 @@ func _take_shot(place: String) -> void:
 			_select_hotbar(4 if carrying_can else 0)
 		"priorityrepair":
 			# v0.100: rubble where a wall part broke; the villager you
-			# fed runs over with a plank and a heart to fix it first
+			# a villager runs over with a plank to fix it
 			rebuild_queue.clear()
 			for v in villagers:
 				v["target"] = {}
-				v["favor"] = 0
 				(v["node"] as Node3D).position = Vector3(-14.0, height_at(-14.0, 30.0), 30.0)
 			var rubble_at := Vector3(0.0, height_at(0.0, 20.0), 20.0)
 			for ri in 3:
@@ -16473,14 +17235,11 @@ func _take_shot(place: String) -> void:
 				rb.rotation = Vector3(0.3 * ri, 0.7 * ri, 0.2)
 			rebuild_queue.append({"pos": rubble_at + Vector3(0, 0.6, 0),
 				"size": Vector3(0.7, 0.75, 1.05), "color": Color(0.9, 0.85, 0.7),
-				"hardness": 2, "wood": false, "kind": "house", "wait": 10.0})
+				"hardness": 2, "wood": false, "kind": "house", "wait": 0.0})
 			var pv: Dictionary = villagers[1]
-			pv["favor"] = 3
 			(pv["node"] as Node3D).position = Vector3(3.4, height_at(3.4, 24.5), 24.5)
-			priority_notice_t = 0.0
 			for i in 5:
 				_update_villagers(0.18)
-			pv["heart_t"] = 2.0
 			_update_villagers(0.05)
 			player.position = Vector3(6.8, height_at(6.8, 27.5) + 2.2, 27.5)
 			yaw = atan2(-(0.8 - player.position.x), -(21.5 - player.position.z))
@@ -16750,10 +17509,11 @@ func _take_shot(place: String) -> void:
 	_update_darkness(1.0)
 	_update_hud()
 	_update_guide(0.0)
+	_update_wind(0.0)
 	if place.begins_with("sheep"):
 		_set_hand_views_visible(false)
 	if debug_label:
-		debug_label.text = "DEBUG v0.135 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.140 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
