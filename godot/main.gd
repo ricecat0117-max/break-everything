@@ -8229,20 +8229,20 @@ func _wool_tuft() -> ArrayMesh:
 	var indices := PackedInt32Array()
 	var wrng := RandomNumberGenerator.new()
 	wrng.seed = 20261220
-	var root_c := Color(0.47, 0.43, 0.38)
-	var mid_c := Color(0.71, 0.67, 0.61)
-	var tip_c := Color(0.97, 0.945, 0.89)
-	for strand in 10:
-		var ang := TAU * float(strand) / 10.0 + wrng.randf_range(-0.3, 0.3)
+	var root_c := Color(0.70, 0.64, 0.55)
+	var mid_c := Color(0.88, 0.83, 0.75)
+	var tip_c := Color(0.99, 0.96, 0.90)
+	for strand in 8:
+		var ang := TAU * float(strand) / 8.0 + wrng.randf_range(-0.3, 0.3)
 		var out := Vector3(cos(ang), 0, sin(ang))
 		var side0 := Vector3(-sin(ang), 0, cos(ang))
 		var root := out * wrng.randf_range(0.0, 0.075)
-		var length := wrng.randf_range(0.20, 0.28)
+		var length := wrng.randf_range(0.18, 0.25)
 		var tilt := wrng.randf_range(0.05, 0.35)  # lean outward
 		var curl := wrng.randf_range(0.16, 0.26)  # tip curls over
 		var curl_dir := side0 * (1.0 if strand % 2 == 0 else -1.0)
-		var twist := wrng.randf_range(1.1, 2.0) * (1.0 if strand % 3 else -1.0)
-		var width0 := wrng.randf_range(0.050, 0.066)
+		var twist := wrng.randf_range(3.6, 5.6) * (1.0 if strand % 3 else -1.0)
+		var width0 := wrng.randf_range(0.068, 0.090)
 		var base := verts.size()
 		for ring in 7:
 			var t := float(ring) / 6.0
@@ -8252,7 +8252,7 @@ func _wool_tuft() -> ArrayMesh:
 				+ curl_dir * (curl * 1.15 * t * t)
 			# helical wiggle: the strand spirals as it curls
 			var helix := ang + twist * t
-			centre += Vector3(cos(helix), 0, sin(helix)) * 0.030 * t
+			centre += Vector3(cos(helix), 0, sin(helix)) * 0.052 * sin(t * PI * 0.85)
 			var ribbon := Vector3(cos(helix + PI / 2.0), 0.25 * sin(twist * t),
 				sin(helix + PI / 2.0)).normalized()
 			var w := width0 * (0.72 + 0.5 * sin(t * PI)) * (1.0 - 0.5 * t) * 0.5
@@ -8335,13 +8335,13 @@ func _wool_coat(mob: Node3D, centre: Vector3, radii: Vector3,
 	core.height = 1.0
 	# dark warm core: what shows between locks is shadowed roots,
 	# never a bright ball surface
-	_part(mob, core, centre, Color(0.60, 0.55, 0.49),
+	_part(mob, core, centre, Color(0.72, 0.68, 0.62),
 		radii * 2.0 * 0.92)
 	var wrng := RandomNumberGenerator.new()
 	wrng.seed = 7100 + int(phase * 100.0) % 997
 	var inner_ts: Array = []
 	var outer_ts: Array = []
-	var samples := 155
+	var samples := 135
 	for i in samples:
 		# fibonacci sphere + jitter: even coverage, no rows
 		var fy := 1.0 - 2.0 * (float(i) + 0.5) / float(samples)
@@ -8397,8 +8397,8 @@ func _wool_coat(mob: Node3D, centre: Vector3, radii: Vector3,
 			Basis(tx2, tdir, tz2).scaled(Vector3(sc2, sc2, sc2)), tpos))
 	var mats: Array = []
 	var layers := [
-		[inner_ts, Color(0.68, 0.65, 0.62)],
-		[outer_ts, Color(0.94, 0.92, 0.89)],
+		[inner_ts, Color(0.84, 0.82, 0.79)],
+		[outer_ts, Color(0.97, 0.95, 0.92)],
 	]
 	for layer in layers:
 		var ts: Array = layer[0]
@@ -11058,7 +11058,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.134 起動中…"
+	debug_label.text = "DEBUG v0.135 起動中…"
 	layer.add_child(debug_label)
 	# crosshair is only an aid (v0.103): tap/click anywhere digs there
 	var cross := Label.new()
@@ -12458,7 +12458,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.134 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.135 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -12637,7 +12637,7 @@ func _run_selftest() -> void:
 		if c is MultiMeshInstance3D:
 			coat_instances += (c as MultiMeshInstance3D).multimesh.instance_count
 	check.call("sheep coat layered tufts (%d)" % coat_instances,
-		coat_instances >= 240)
+		coat_instances >= 200)
 	# sway spring: walking makes the coat trail, then it settles
 	var sway_mob: Dictionary = first_sheep
 	for i in 40:
@@ -16753,7 +16753,7 @@ func _take_shot(place: String) -> void:
 	if place.begins_with("sheep"):
 		_set_hand_views_visible(false)
 	if debug_label:
-		debug_label.text = "DEBUG v0.134 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.135 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:
