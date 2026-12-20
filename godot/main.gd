@@ -668,6 +668,7 @@ func _ready() -> void:
 	_build_ship()
 	_build_port()
 	_build_hud()
+	_build_guide()
 	_build_engine_audio()
 	_build_sfx()
 	_build_siren_audio()
@@ -1018,6 +1019,18 @@ var tool_view: Node3D
 var swing_t := 1.0
 var look_touch_start := Vector2.ZERO
 var look_touch_moved := 0.0
+# v0.123 (user report: view flies while moving+looking): touch roles
+# are fixed at press (left=move, right=look), emulated mouse from
+# touch is off in project.godot and ignored here while any finger is
+# down, and one event can never turn the view more than the clamp.
+const LOOK_SENS := 0.0032
+const LOOK_MAX_REL := 40.0
+var guide_arrow: Node3D
+var guide_ring: Node3D
+var guide_ring_label: Label3D
+var guide_label: Label
+var guide_kind := ''
+
 
 func _hand_mat(color: Color) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
@@ -10741,7 +10754,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.122 起動中…"
+	debug_label.text = "DEBUG v0.123 起動中…"
 	layer.add_child(debug_label)
 	# crosshair is only an aid (v0.103): tap/click anywhere digs there
 	var cross := Label.new()
@@ -10898,6 +10911,31 @@ func _build_hud() -> void:
 	if jp_font: ride_prompt.font = jp_font
 	ride_prompt.visible = false
 	add_child(ride_prompt)
+	# v0.123 early-game guide: one line, only while a guide is active
+	guide_label = Label.new()
+	guide_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	guide_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	guide_label.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	guide_label.offset_top = 385
+	guide_label.offset_left = -260
+	guide_label.offset_right = 260
+	guide_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	guide_label.add_theme_font_size_override("font_size", 24)
+	guide_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.4))
+	guide_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	guide_label.add_theme_constant_override("shadow_offset_x", 2)
+	guide_label.add_theme_constant_override("shadow_offset_y", 2)
+	var guide_bg := StyleBoxFlat.new()
+	guide_bg.bg_color = Color(0, 0, 0, 0.5)
+	guide_bg.set_corner_radius_all(10)
+	guide_bg.content_margin_left = 12
+	guide_bg.content_margin_right = 12
+	guide_bg.content_margin_top = 5
+	guide_bg.content_margin_bottom = 5
+	guide_label.add_theme_stylebox_override("normal", guide_bg)
+	if jp_font: guide_label.add_theme_font_override("font", jp_font)
+	guide_label.visible = false
+	layer.add_child(guide_label)
 	# hotbar (v0.092): five square slots, bottom centre, tap or 1-5
 	var bar := HBoxContainer.new()
 	bar.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
@@ -11085,6 +11123,10 @@ func _update_shop_button(riding: bool) -> void:
 				int(BAGS[bag_level + 1]["cost"])]])
 		else:
 			cands.append([5, d, "bag", "袋は最高級（詰めて売ろう）"])
+	if d < 5.0 and tool_level == 0 and bag_level >= 1 \
+			and money >= int(TOOLS[1]["cost"]):
+		cands.append([1, d, "tool", "買う %s ¥%d" % [
+			TOOLS[1]["name"], int(TOOLS[1]["cost"])]])
 	if market_active:
 		for stall in market_stalls:
 			d = player.position.distance_to(stall["pos"])
@@ -11132,6 +11174,7 @@ func _press_shop_btn() -> void:
 		return
 	match shop_action:
 		"bag": _use_bag()
+		"tool": _upgrade()
 		"pump": _use_pump()
 		"can": _use_jerrycan()
 		"market": _buy_festival_food()
@@ -11634,11 +11677,152 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99) -> void:
 		_explode(bp, 5.0)
 		_ignite(bp, 7.0, true)  # burning fuel remains (v0.040)
 
+# ---------- early-game guide (v0.123, user proposal) ----------
+# One guide at a time, in order: bag full -> sell at the yard ->
+# eco bag when affordable -> kids' scoop when affordable. Done
+# items never repeat (bag/tool level prove them). Never guides to
+# something the player cannot afford yet.
+func _guide_target() -> Dictionary:
+	if player == null or player.position.y < -2.0:
+		return {}
+	var cap: float = BAGS[bag_level]["cap"]
+	if bag_kg >= cap - 0.01 and bag_kg > 0.05:
+		return {"kind": "sell", "pos": RUBBLE_SHOP_POS,
+			"label": "売る ¥%d" % _bag_payout(),
+			"hud": "袋が満杯！瓦礫買取所で売ろう"}
+	if bag_level == 0 and bag_kg <= 0.05 \
+			and money >= int(BAGS[1]["cost"]):
+		return {"kind": "bag", "pos": RUBBLE_SHOP_POS,
+			"label": "%s ¥%d" % [BAGS[1]["name"], int(BAGS[1]["cost"])],
+			"hud": "%sが買える！瓦礫買取所へ" % BAGS[1]["name"]}
+	if tool_level == 0 and bag_level >= 1 \
+			and money >= int(TOOLS[1]["cost"]):
+		return {"kind": "tool", "pos": RUBBLE_SHOP_POS,
+			"label": "%s ¥%d" % [TOOLS[1]["name"], int(TOOLS[1]["cost"])],
+			"hud": "%sが買える！瓦礫買取所へ" % TOOLS[1]["name"]}
+	return {}
+
+func _build_guide() -> void:
+	var yellow := Color(1.0, 0.85, 0.2)
+	var mat := _mat()
+	mat.albedo_color = yellow
+	mat.emission_enabled = true
+	mat.emission = yellow
+	mat.emission_energy_multiplier = 1.6
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	# flat arrow at the player's feet, pointing at the destination
+	guide_arrow = Node3D.new()
+	var shaft := MeshInstance3D.new()
+	var shaft_mesh := BoxMesh.new()
+	shaft_mesh.size = Vector3(0.26, 0.07, 0.85)
+	shaft.mesh = shaft_mesh
+	shaft.material_override = mat
+	shaft.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	shaft.position = Vector3(0, 0, 0.18)
+	guide_arrow.add_child(shaft)
+	# chevron head: two angled bars meeting at the tip (-z)
+	for side in [-1.0, 1.0]:
+		var bar := MeshInstance3D.new()
+		var bar_mesh := BoxMesh.new()
+		bar_mesh.size = Vector3(0.26, 0.07, 0.78)
+		bar.mesh = bar_mesh
+		bar.material_override = mat
+		bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		bar.position = Vector3(side * 0.27, 0, -0.48)
+		bar.rotation.y = side * 0.72
+		guide_arrow.add_child(bar)
+	guide_arrow.visible = false
+	guide_arrow.scale = Vector3.ONE * 0.8
+	add_child(guide_arrow)
+	# dotted ring on the destination + short label above it
+	guide_ring = Node3D.new()
+	for i in 18:
+		var dot := MeshInstance3D.new()
+		var dot_mesh := SphereMesh.new()
+		dot_mesh.radius = 0.17
+		dot_mesh.height = 0.34
+		dot_mesh.radial_segments = 8
+		dot_mesh.rings = 4
+		dot.mesh = dot_mesh
+		dot.material_override = mat
+		dot.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var a := TAU * float(i) / 18.0
+		dot.position = Vector3(cos(a) * 2.3, 0.15, sin(a) * 2.3)
+		guide_ring.add_child(dot)
+	guide_ring_label = Label3D.new()
+	guide_ring_label.font_size = 128
+	guide_ring_label.pixel_size = 0.0032
+	guide_ring_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	guide_ring_label.no_depth_test = true
+	guide_ring_label.modulate = Color(1.0, 0.9, 0.35)
+	guide_ring_label.outline_size = 18
+	guide_ring_label.outline_modulate = Color(0.1, 0.08, 0.02)
+	guide_ring_label.position = Vector3(0, 2.6, 0)
+	if jp_font: guide_ring_label.font = jp_font
+	guide_ring.add_child(guide_ring_label)
+	guide_ring.visible = false
+	add_child(guide_ring)
+
+func _update_guide(_delta: float) -> void:
+	if guide_arrow == null:
+		return
+	var g := _guide_target()
+	guide_kind = String(g.get("kind", ""))
+	if g.is_empty():
+		guide_arrow.visible = false
+		guide_ring.visible = false
+		if guide_label: guide_label.visible = false
+		return
+	var target: Vector2 = g["pos"]
+	var p2 := Vector2(player.position.x, player.position.z)
+	var dist := p2.distance_to(target)
+	var t := Time.get_ticks_msec() / 1000.0
+	guide_ring.visible = true
+	guide_ring.position = Vector3(target.x,
+		height_at(target.x, target.y) + 0.12 + sin(t * 3.0) * 0.08,
+		target.y)
+	guide_ring.rotation.y = t * 0.7
+	guide_ring_label.text = g["label"]
+	if dist > 5.0:
+		# arrow at the feet, ahead toward the destination
+		var dir := (target - p2).normalized()
+		guide_arrow.visible = true
+		guide_arrow.position = Vector3(
+			player.position.x + dir.x * 2.1,
+			height_at(player.position.x + dir.x * 2.1,
+				player.position.z + dir.y * 2.1) + 0.18
+				+ sin(t * 4.0) * 0.07,
+			player.position.z + dir.y * 2.1)
+		guide_arrow.rotation.y = atan2(-dir.x, -dir.y)
+	else:
+		guide_arrow.visible = false  # arrived: ring + big button
+	if guide_label:
+		guide_label.visible = true
+		guide_label.text = "▶ %s（あと%dm）" % [g["hud"], int(round(dist))] \
+			if dist > 5.0 else "▶ %s" % g["hud"]
+
+
 # ---------- input & movement ----------
+func _clamped_rel(rel: Vector2) -> Vector2:
+	# one event, however broken (finger swap, emulated mouse jump),
+	# turns the view by at most LOOK_MAX_REL px worth (v0.123)
+	return Vector2(clampf(rel.x, -LOOK_MAX_REL, LOOK_MAX_REL),
+		clampf(rel.y, -LOOK_MAX_REL, LOOK_MAX_REL))
+
+func _apply_look(rel: Vector2) -> void:
+	var r := _clamped_rel(rel)
+	yaw -= r.x * LOOK_SENS
+	pitch = clampf(pitch - r.y * LOOK_SENS, -1.35, 1.35)
+
 func _unhandled_input(event: InputEvent) -> void:
 	# Buttons and the hotbar consume their own taps before this runs,
 	# so anything reaching here is "not a button" and may dig (v0.103).
-	if event is InputEventMouseButton:
+	# v0.123: while any finger is down, mouse events are the touch
+	# emulation echo (project.godot disables it; this is the belt to
+	# that braces). The echo used to turn the view from the LEFT
+	# finger too, and jump between fingers with a huge relative.
+	var finger_down := not tap_touches.is_empty()
+	if event is InputEventMouseButton and not finger_down:
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 				if event.pressed:
@@ -11656,20 +11840,17 @@ func _unhandled_input(event: InputEvent) -> void:
 				mouse_held = false
 		elif event.button_index == MOUSE_BUTTON_RIGHT:
 			mouse_look_held = event.pressed
-	if event is InputEventMouseMotion:
+	if event is InputEventMouseMotion and not finger_down:
 		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-			yaw -= event.relative.x * 0.0026
-			pitch = clampf(pitch - event.relative.y * 0.0026, -1.35, 1.35)
+			_apply_look(event.relative * 0.8)
 		elif mouse_look_held:
-			yaw -= event.relative.x * 0.005
-			pitch = clampf(pitch - event.relative.y * 0.005, -1.35, 1.35)
+			_apply_look(event.relative)
 		elif mouse_held:
 			mouse_tap_moved += event.relative.length()
 			mouse_tap_pos = event.position
 			if mouse_tap_moved > 24.0:
 				mouse_dragged = true  # a drag looks around, not digs
-				yaw -= event.relative.x * 0.005
-				pitch = clampf(pitch - event.relative.y * 0.005, -1.35, 1.35)
+				_apply_look(event.relative)
 	if event is InputEventKey and event.pressed \
 			and event.keycode >= KEY_1 and event.keycode <= KEY_6:
 		_select_hotbar(event.keycode - KEY_1)
@@ -11700,10 +11881,15 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
 		var vp := get_viewport().get_visible_rect().size
 		if event.pressed:
+			# role is fixed here, by where the finger landed, and
+			# never changes even if it crosses the centre (v0.123).
+			# A second finger on the same side is tap-only: it must
+			# not steal the other side's job.
 			var role := "tap"
-			if event.position.x < vp.x * 0.45 and move_touch_id == -1:
-				move_touch_id = event.index
-				role = "move"
+			if event.position.x < vp.x * 0.45:
+				if move_touch_id == -1:
+					move_touch_id = event.index
+					role = "move"
 			elif look_touch_id == -1:
 				look_touch_id = event.index
 				last_look_pos = event.position
@@ -11711,7 +11897,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				look_touch_moved = 0.0
 				role = "look"
 			tap_touches[event.index] = {"pos": event.position,
+				"start": event.position,
 				"moved": 0.0, "t": 0.0, "role": role}
+			mouse_held = false  # kill any emulated-mouse leftovers
+			mouse_look_held = false
 		else:
 			var info: Dictionary = tap_touches.get(event.index, {})
 			tap_touches.erase(event.index)
@@ -11732,18 +11921,26 @@ func _unhandled_input(event: InputEvent) -> void:
 			info2["pos"] = event.position
 			tap_touches[event.index] = info2
 		if event.index == move_touch_id:
-			touch_move = (touch_move + event.relative * 0.02).limit_length(1.0)
+			# virtual stick from where the finger landed: holding
+			# still holds the direction, lifting stops (v0.123;
+			# the old accumulating stick drifted and never centred)
+			var start: Vector2 = tap_touches[event.index]["start"]
+			var off: Vector2 = event.position - start
+			touch_move = Vector2.ZERO if off.length() < 10.0 \
+				else (off / 70.0).limit_length(1.0)
 		elif event.index == look_touch_id:
 			look_touch_moved += event.relative.length()
 			if look_touch_moved > 12.0:
-				yaw -= event.relative.x * 0.005
-				pitch = clampf(pitch - event.relative.y * 0.005, -1.35, 1.35)
+				_apply_look(event.relative)
 
 func _update_held_taps(delta: float) -> void:
 	# v0.103: holding a finger/cursor still keeps digging that spot
 	# (smash cooldown paces it). Only the tool slot repeats, so a
 	# long press never eats a stack of festival food by accident.
-	var can_repeat := hotbar_slot == 0 or riding_tank or riding_airship
+	# v0.123: a planted move/look finger must not long-press dig
+	# while the other finger works; repeat only for a lone finger
+	var can_repeat := (hotbar_slot == 0 or riding_tank or riding_airship) \
+		and tap_touches.size() <= 1
 	for idx in tap_touches.keys():
 		var info: Dictionary = tap_touches[idx]
 		info["t"] = float(info["t"]) + delta
@@ -11957,7 +12154,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.122 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.123 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -12013,6 +12210,7 @@ func _physics_process(delta: float) -> void:
 		hp = minf(100.0, hp + 2.0 * delta)
 	_update_underwater(delta)
 	_update_context_buttons()  # every frame: shop buttons track walking
+	_update_guide(delta)
 	if Engine.get_physics_frames() % 30 == 0:
 		_update_hud()
 	_update_held_taps(delta)
@@ -14273,6 +14471,125 @@ func _run_selftest() -> void:
 		shop_btn.mouse_filter == Control.MOUSE_FILTER_STOP
 		and (hotbar_btns[0] as Button).mouse_filter
 		== Control.MOUSE_FILTER_STOP)
+	# v0.123 multi-touch: left finger moves, right finger looks,
+	# at the same time, and neither steals the other's job
+	yaw = 0.0
+	pitch = -0.3
+	var mt_down := InputEventScreenTouch.new()
+	mt_down.index = 11
+	mt_down.position = Vector2(vp_size.x * 0.2, vp_size.y * 0.7)
+	mt_down.pressed = true
+	_unhandled_input(mt_down)
+	var mt_drag := InputEventScreenDrag.new()
+	mt_drag.index = 11
+	mt_drag.position = mt_down.position + Vector2(0, -70)
+	mt_drag.relative = Vector2(0, -70)
+	_unhandled_input(mt_drag)
+	check.call("left finger is move stick (fwd), view still",
+		touch_move.y < -0.9 and yaw == 0.0)
+	var lt_down := InputEventScreenTouch.new()
+	lt_down.index = 12
+	lt_down.position = Vector2(vp_size.x * 0.8, vp_size.y * 0.5)
+	lt_down.pressed = true
+	_unhandled_input(lt_down)
+	var yaw_mt := yaw
+	for step in [Vector2(30, 0), Vector2(-60, 0),
+			Vector2(0, 30), Vector2(0, -60)]:
+		var lt_drag := InputEventScreenDrag.new()
+		lt_drag.index = 12
+		lt_drag.position = lt_down.position + step
+		lt_drag.relative = step
+		_unhandled_input(lt_drag)
+	check.call("right finger looks while left moves (yaw %.3f)" % yaw,
+		touch_move.y < -0.9 and absf(yaw - yaw_mt) < 0.35
+		and pitch > -0.75 and pitch < 0.15)
+	# the emulated-mouse echo of those fingers must not turn the view
+	var yaw_echo := yaw
+	var echo_btn := InputEventMouseButton.new()
+	echo_btn.button_index = MOUSE_BUTTON_LEFT
+	echo_btn.pressed = true
+	echo_btn.position = mt_down.position
+	_unhandled_input(echo_btn)
+	var echo_motion := InputEventMouseMotion.new()
+	echo_motion.position = lt_down.position
+	echo_motion.relative = Vector2(400, 300)
+	_unhandled_input(echo_motion)
+	check.call("emulated mouse echo ignored while fingers down",
+		yaw == yaw_echo and not mouse_held)
+	# a broken huge relative is clamped, never a view flip
+	var yaw_huge := yaw
+	var huge_drag := InputEventScreenDrag.new()
+	huge_drag.index = 12
+	huge_drag.position = lt_down.position + Vector2(900, 0)
+	huge_drag.relative = Vector2(900, 0)
+	_unhandled_input(huge_drag)
+	check.call("huge relative clamped (dyaw %.3f)" % absf(yaw - yaw_huge),
+		absf(yaw - yaw_huge) <= LOOK_MAX_REL * LOOK_SENS + 0.001)
+	# a second left-side finger is tap-only, never becomes look
+	var extra_down := InputEventScreenTouch.new()
+	extra_down.index = 13
+	extra_down.position = Vector2(vp_size.x * 0.25, vp_size.y * 0.4)
+	extra_down.pressed = true
+	_unhandled_input(extra_down)
+	var yaw_extra := yaw
+	var extra_drag := InputEventScreenDrag.new()
+	extra_drag.index = 13
+	extra_drag.position = extra_down.position + Vector2(80, 0)
+	extra_drag.relative = Vector2(80, 0)
+	_unhandled_input(extra_drag)
+	check.call("second left finger cannot look",
+		yaw == yaw_extra and move_touch_id == 11 and look_touch_id == 12)
+	for idx in [11, 12, 13]:
+		var up_ev := InputEventScreenTouch.new()
+		up_ev.index = idx
+		up_ev.position = Vector2(vp_size.x * 0.5, vp_size.y * 0.5)
+		up_ev.pressed = false
+		_unhandled_input(up_ev)
+	check.call("fingers up: roles cleared, stick centred",
+		move_touch_id == -1 and look_touch_id == -1
+		and touch_move == Vector2.ZERO)
+	# v0.123 guide order: full -> sell -> eco bag -> scoop, one at
+	# a time, never to what cannot be afforded, done items rest
+	var saved_money_g := money
+	var saved_bag_g := bag_level
+	var saved_tool_g := tool_level
+	player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+	bag_level = 0
+	tool_level = 0
+	money = 0
+	bag_kg = float(BAGS[0]["cap"])
+	bag_value = 120
+	_update_guide(0.0)
+	check.call("guide: full bag -> sell, arrow+ring shown",
+		guide_kind == "sell" and guide_arrow.visible
+		and guide_ring.visible and guide_label.visible)
+	bag_kg = 0.0
+	bag_value = 0
+	_update_guide(0.0)
+	check.call("guide: empty and broke -> no guide", guide_kind == "")
+	money = 250
+	_update_guide(0.0)
+	check.call("guide: afford eco bag -> bag next (not scoop)",
+		guide_kind == "bag")
+	bag_level = 1
+	_update_guide(0.0)
+	check.call("guide: eco bought, scoop unaffordable -> none",
+		guide_kind == "")
+	money = 300
+	_update_guide(0.0)
+	check.call("guide: afford scoop -> scoop next",
+		guide_kind == "tool"
+		and guide_ring_label.text.contains("子供用スコップ"))
+	tool_level = 1
+	_update_guide(0.0)
+	check.call("guide: scoop bought -> guide rests", guide_kind == "")
+	money = saved_money_g
+	bag_level = saved_bag_g
+	tool_level = saved_tool_g
+	bag_kg = 0.0
+	bag_value = 0
+	yaw = 0.0
+	pitch = -0.15
 	# v0.105 town: districts apart, plots build in stages by villager
 	check.call("districts apart (market/yard/koban/gas)",
 		MARKET_SPOTS[0].distance_to(RUBBLE_SHOP_POS) > 10.0
@@ -14604,6 +14921,18 @@ func _take_shot(place: String) -> void:
 			yaw = atan2(-(tank.position.x - player.position.x),
 				-(tank.position.z - player.position.z))
 			pitch = -0.14
+		"guide":
+			# full plastic bag at spawn: arrow at feet, ring + label
+			# at the yard, guide line on the HUD (v0.123)
+			bag_level = 0
+			tool_level = 0
+			bag_kg = float(BAGS[0]["cap"])
+			bag_value = 120
+			player.position = Vector3(-4.0, height_at(-4.0, 27) + 0.2, 27)
+			yaw = atan2(-(RUBBLE_SHOP_POS.x - player.position.x),
+				-(RUBBLE_SHOP_POS.y - player.position.z))
+			pitch = -0.32
+			_update_guide(0.0)
 		"spawn":
 			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
 			yaw = 0.0
@@ -15894,8 +16223,9 @@ func _take_shot(place: String) -> void:
 	_update_daynight(0.0)
 	_update_darkness(1.0)
 	_update_hud()
+	_update_guide(0.0)
 	if debug_label:
-		debug_label.text = "DEBUG v0.122 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.123 shot=%s 位置(%.0f, %.0f, %.0f) 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			mobs.size(), fish.size()]
 	for i in 20:

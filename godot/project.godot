@@ -12,6 +12,11 @@ window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 window/handheld/orientation="landscape"
 
+[input_devices]
+; v0.123: touch must not echo as mouse (view flew while moving+looking)
+pointing/emulate_mouse_from_touch=false
+pointing/emulate_touch_from_mouse=false
+
 [physics]
 3d/physics_engine="Jolt Physics"
 

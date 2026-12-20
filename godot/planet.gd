@@ -1,5 +1,5 @@
 extends Node3D
-## v0.122 planet magma fissure: opposite the underground lake in
+## v0.123 planet magma fissure: opposite the underground lake in
 ## the deep cave, a cracked basalt floor opens onto glowing magma
 ## (the entrance toward the magma layer). Real contact damage and
 ## heat warning, rising embers, obsidian shards worth ¥800. It is
@@ -82,6 +82,8 @@ var jp_font: Font
 var rng := RandomNumberGenerator.new()
 var cam_override := false
 var touch_move := Vector2.ZERO
+var move_touch_id := -1  # v0.123 fixed roles, same as main scene
+var look_touch_id := -1
 var touches := {}
 var mouse_down := {}
 var notice_t := 0.0
@@ -126,7 +128,7 @@ const PLUG_T := 0.55
 const UG_LAKE_R_M := 2.9
 var ug_lake_root: Node3D
 var ug_fish: Array = []  # {node,ang,speed,phase}
-# v0.122 magma fissure in the deep cave, opposite the underground lake
+# v0.123 magma fissure in the deep cave, opposite the underground lake
 const MAGMA_R_M := 2.3
 var magma_root: Node3D
 var embers: Array = []  # {node,x,z,phase}
@@ -1547,7 +1549,7 @@ func _update_hud() -> void:
 			shop_btn.text = "建築を頼む 家 ¥8,000"
 		else:
 			shop_btn.visible = false
-	debug_label.text = "DEBUG v0.122 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s" % [
+	debug_label.text = "DEBUG v0.123 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s" % [
 		int(radius), player_pos.length(), dir.x, dir.y, dir.z, LAYERS[lay]["name"]]
 	var open_n := 0
 	for cave in caves:
@@ -1828,7 +1830,10 @@ func _dig_from_screen(screen_pos: Vector2) -> void:
 	dig_at(hit.normalized())
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton:
+	# v0.123: same multi-touch fix as the island - roles fixed at
+	# press (left=move, right=look), emulated mouse ignored while a
+	# finger is down, one event turns at most 40px worth at 0.0032.
+	if event is InputEventMouseButton and touches.is_empty():
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			if mb.pressed:
@@ -1839,18 +1844,31 @@ func _unhandled_input(event: InputEvent) -> void:
 						and Time.get_ticks_msec() - int(mouse_down["t"]) < 400:
 					_dig_from_screen(mb.position)
 				mouse_down = {}
-	elif event is InputEventMouseMotion:
+	elif event is InputEventMouseMotion and touches.is_empty():
 		var mm := event as InputEventMouseMotion
 		if mm.button_mask & (MOUSE_BUTTON_MASK_LEFT | MOUSE_BUTTON_MASK_RIGHT):
 			if mouse_down.is_empty() or mm.position.distance_to(mouse_down.get("pos", mm.position)) > 14.0:
+				var rel := Vector2(clampf(mm.relative.x, -40.0, 40.0),
+					clampf(mm.relative.y, -40.0, 40.0))
 				var up := up_at(player_pos)
-				heading = heading.rotated(up, -mm.relative.x * 0.005)
-				pitch = clampf(pitch - mm.relative.y * 0.005, -1.35, 1.2)
+				heading = heading.rotated(up, -rel.x * 0.0032)
+				pitch = clampf(pitch - rel.y * 0.0032, -1.35, 1.2)
 	elif event is InputEventScreenTouch:
 		var st_ev := event as InputEventScreenTouch
+		var vp := get_viewport().get_visible_rect().size
 		if st_ev.pressed:
-			touches[st_ev.index] = {"pos": st_ev.position, "start": st_ev.position,
+			var role := "tap"
+			if st_ev.position.x < vp.x * 0.45:
+				if move_touch_id == -1:
+					move_touch_id = st_ev.index
+					role = "move"
+			elif look_touch_id == -1:
+				look_touch_id = st_ev.index
+				role = "look"
+			touches[st_ev.index] = {"pos": st_ev.position,
+				"start": st_ev.position, "role": role,
 				"t": Time.get_ticks_msec()}
+			mouse_down = {}
 		else:
 			var rec: Dictionary = touches.get(st_ev.index, {})
 			if not rec.is_empty() \
@@ -1858,22 +1876,26 @@ func _unhandled_input(event: InputEvent) -> void:
 					and Time.get_ticks_msec() - int(rec["t"]) < 400:
 				_dig_from_screen(st_ev.position)
 			touches.erase(st_ev.index)
-			if touches.is_empty():
+			if st_ev.index == move_touch_id:
+				move_touch_id = -1
 				touch_move = Vector2.ZERO
+			if st_ev.index == look_touch_id:
+				look_touch_id = -1
 	elif event is InputEventScreenDrag:
 		var dr := event as InputEventScreenDrag
 		var rec2: Dictionary = touches.get(dr.index, {})
 		if rec2.is_empty():
 			return
-		var vp := get_viewport().get_visible_rect().size
-		if (rec2["start"] as Vector2).x < vp.x * 0.5:
+		if dr.index == move_touch_id:
 			var off: Vector2 = dr.position - (rec2["start"] as Vector2)
-			touch_move = Vector2(clampf(off.x / 70.0, -1, 1),
-				clampf(-off.y / 70.0, -1, 1))
-		else:
+			touch_move = Vector2.ZERO if off.length() < 10.0 \
+				else (Vector2(off.x, -off.y) / 70.0).limit_length(1.0)
+		elif dr.index == look_touch_id:
+			var rel2 := Vector2(clampf(dr.relative.x, -40.0, 40.0),
+				clampf(dr.relative.y, -40.0, 40.0))
 			var up2 := up_at(player_pos)
-			heading = heading.rotated(up2, -dr.relative.x * 0.006)
-			pitch = clampf(pitch - dr.relative.y * 0.006, -1.35, 1.2)
+			heading = heading.rotated(up2, -rel2.x * 0.0032)
+			pitch = clampf(pitch - rel2.y * 0.0032, -1.35, 1.2)
 
 # ---------- dev checks ----------
 func _handle_dev_args() -> void:
@@ -2051,7 +2073,7 @@ func _run_selftest() -> void:
 		oxygen < 96.0 and eye_underwater)
 	var shallow_pos: Vector3 = (cave0["dir"] as Vector3) * (cave_floor_r(cave0) + 0.05)
 	check.call("shallow cave stays dry (no seepage)", not eye_under_at(shallow_pos))
-	# v0.122 magma fissure: glowing pool, embers, obsidian, damage
+	# v0.123 magma fissure: glowing pool, embers, obsidian, damage
 	check.call("magma fissure built with embers (%d) and obsidian (%d)" % [embers.size(), obsidian.size()],
 		magma_root != null and embers.size() >= 10 and obsidian.size() >= 3)
 	var magma_pos: Vector3 = magma_dir() * (magma_surface_r() - 0.05)
