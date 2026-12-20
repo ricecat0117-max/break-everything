@@ -1,4 +1,28 @@
 extends Node3D
+## v0.122 planet magma fissure: opposite the underground lake in
+## the deep cave, a cracked basalt floor opens onto glowing magma
+## (the entrance toward the magma layer). Real contact damage and
+## heat warning, rising embers, obsidian shards worth ¥800. It is
+## not water - no swimming/oxygen there, and it never seeps.
+## v0.121 planet underground lake: the deep cave holds a real
+## bounded lake (glowing fish, swim/oxygen/fog shared with the
+## surface lake). It is the only underground water - the tunnel,
+## shallow cave and dug holes stay dry.
+## v0.120 planet cave tunnel: the shallow cave connects underground
+## to the deep cave through a sloping rock tunnel. A hard rockfall
+## plug midway needs an iron shovel or better (tap it to break it);
+## reaching the far end discovers the deep cave from inside. The
+## tunnel stays dry - water only in the original sea/lake mask.
+## v0.119 planet caves: no pre-opened entrance, stairs or sign.
+## Digging the surface down to a cave ceiling breaks through into a
+## chamber (crystals, torch, rope ladder back up); the only surface
+## clue is cracked soft soil with ore pebbles. Cave / dug holes stay
+## dry - water exists only in the original sea/lake mask.
+## v0.113 planet water: sea + a lake near the village, only where the
+## original (pre-dig) terrain holds water - digging a hole inland or
+## toward the centre never makes water appear. Swimming with buoyancy
+## and drag, oxygen that drains underwater (teal fog thickens with
+## depth), fish and reeds in the lake.
 ## v0.109 planet mobs: sheep wander/graze/flee and villagers walk
 ## plaza<->shop<->plot routes, all standing on the local sphere "up"
 ## v0.108 planet village foundation (rubble shop + bag loop)
@@ -10,7 +34,7 @@ extends Node3D
 ## tools. This is a prototype scene beside the island game; the
 ## village / water / mobs migration order is in docs/PLANET.md.
 ## Simplified here: terrain is one displaced sphere mesh (no chunk
-## streaming yet), fragments are manual-physics shards, no water.
+## streaming yet), fragments are manual-physics shards.
 
 const RADII := [96.0, 128.0, 160.0, 320.0]
 const TOOLS := [
@@ -75,6 +99,39 @@ var plot_root: Node3D
 # dir + tangent heading; "up" is always dir, so sheep/villagers stand
 # correctly even on the far side of the planet.
 var mobs: Array = []  # {node,kind,dir,heading,speed,timer,state,legs,head,route,route_i}
+# v0.113 water: lake basin SE of spawn; sea in the original lowlands.
+const LAKE_EAST := 26.0
+const LAKE_NORTH := -20.0
+const LAKE_R_M := 9.0
+const LAKE_LEVEL_H := -0.35
+var water_mi: MeshInstance3D
+var world_env: Environment
+var oxygen := 100.0
+var hp := 100.0
+var eye_underwater := false
+var water_depth := 0.0
+var swimming := false
+var fish: Array = []  # {node,ang,rad_m,speed,phase}
+# v0.119 caves under the surface, discovered only by digging through
+var caves: Array = []  # {dir,ceiling,floor_depth,r_m,open,root,clue,crystals}
+var cave_root: Node3D
+var tunnel_root: Node3D
+var tunnel_built := false
+var plug_hp := 3
+var plug_node: Node3D
+const PLUG_T := 0.55
+# v0.121 underground lake in the deep cave: a real bounded water
+# body (not height-based seepage), so swimming/oxygen apply there
+# and nowhere else underground.
+const UG_LAKE_R_M := 2.9
+var ug_lake_root: Node3D
+var ug_fish: Array = []  # {node,ang,speed,phase}
+# v0.122 magma fissure in the deep cave, opposite the underground lake
+const MAGMA_R_M := 2.3
+var magma_root: Node3D
+var embers: Array = []  # {node,x,z,phase}
+var obsidian: Array = []  # {node,collected}
+var heat := 0.0
 
 func spawn_dir() -> Vector3:
 	return Vector3(0, 0, 1)
@@ -90,7 +147,166 @@ func terrain_h(dir: Vector3) -> float:
 	for c in [spawn_dir(), -spawn_dir()]:
 		var ang := dir.angle_to(c)
 		flat = minf(flat, smoothstep(0.02, 0.30, ang))
-	return h * flat
+	h *= flat
+	# lake basin: part of the original terrain, so the lake is a real
+	# water body; dents dug later never add water anywhere else
+	var lake_dist := dir.angle_to(lake_dir()) * radius
+	if lake_dist < 12.0:
+		var blend := 1.0 - smoothstep(4.0, 12.0, lake_dist)
+		h = lerpf(h, -2.3, blend * 0.92)
+	return h
+
+func lake_dir() -> Vector3:
+	return _dir_at(spawn_dir(), LAKE_EAST, LAKE_NORTH)
+
+func sea_level_h() -> float:
+	return -radius * 0.012
+
+func water_level_h(dir: Vector3) -> float:
+	# Water exists ONLY in the original sea lowlands and the lake
+	# basin. terrain_h is pre-dig, so a dug hole / cave / inland pit
+	# below sea level stays dry.
+	var h := terrain_h(dir)
+	if dir.angle_to(lake_dir()) * radius < LAKE_R_M + 3.0 and h < LAKE_LEVEL_H:
+		return LAKE_LEVEL_H
+	if h < sea_level_h():
+		return sea_level_h()
+	return -999.0
+
+func water_surface_r(dir: Vector3) -> float:
+	var lvl := water_level_h(dir)
+	return radius + lvl if lvl > -900.0 else -1.0
+
+func ug_lake_dir() -> Vector3:
+	return _dir_at(caves[1]["dir"], 3.0, 1.2)
+
+func ug_lake_surface_r() -> float:
+	return cave_floor_r(caves[1]) + 0.75
+
+func ug_lake_bottom_r() -> float:
+	return cave_floor_r(caves[1]) - 1.1
+
+func in_ug_lake(pos: Vector3) -> bool:
+	return caves.size() >= 2 \
+		and pos.normalized().angle_to(ug_lake_dir()) * radius < UG_LAKE_R_M \
+		and pos.length() < cave_ceiling_r(caves[1]) + 0.5
+
+func magma_dir() -> Vector3:
+	return _dir_at(caves[1]["dir"], -2.2, 3.8)
+
+func magma_surface_r() -> float:
+	return cave_floor_r(caves[1]) + 0.18
+
+func in_magma(pos: Vector3) -> bool:
+	return caves.size() >= 2 and magma_root != null \
+		and pos.normalized().angle_to(magma_dir()) * radius < MAGMA_R_M \
+		and pos.length() < magma_surface_r() + 0.35 \
+		and pos.length() > cave_floor_r(caves[1]) - 0.6
+
+func heat_at(pos: Vector3) -> float:
+	if caves.size() < 2 or magma_root == null:
+		return 0.0
+	var d := pos.normalized().angle_to(magma_dir()) * radius
+	if pos.length() > cave_ceiling_r(caves[1]) + 0.5:
+		return 0.0
+	return clampf(1.0 - maxf(0.0, d - MAGMA_R_M) / 3.0, 0.0, 1.0)
+
+func water_surface_r_at(pos: Vector3) -> float:
+	# position-based: the underground lake only counts below ground,
+	# surface sea/lake only by their original mask
+	if in_ug_lake(pos):
+		return ug_lake_surface_r()
+	return water_surface_r(pos.normalized())
+
+func eye_under_at(pos: Vector3) -> bool:
+	var surf := water_surface_r_at(pos)
+	return surf > 0.0 and pos.length() + 1.7 < surf
+
+func cave_surface_r(cave: Dictionary) -> float:
+	return radius + terrain_h(cave["dir"])
+
+func cave_ceiling_r(cave: Dictionary) -> float:
+	return cave_surface_r(cave) - float(cave["ceiling"])
+
+func cave_floor_r(cave: Dictionary) -> float:
+	return cave_surface_r(cave) - float(cave["floor_depth"])
+
+func floor_radius_for(pos: Vector3) -> float:
+	# Inside an opened cave (below its ceiling) the floor is the cave
+	# floor; everywhere else it is the (possibly dug) surface. This
+	# keeps a jump inside the cave from snapping up through the roof.
+	var dir := up_at(pos)
+	if in_ug_lake(pos) and pos.length() < ug_lake_surface_r() + 0.4:
+		return ug_lake_bottom_r()
+	for cave in caves:
+		if cave["open"] and dir.angle_to(cave["dir"]) * radius < float(cave["r_m"]) \
+				and pos.length() < cave_ceiling_r(cave):
+			return cave_floor_r(cave)
+	if tunnel_built and pos.length() < radius + terrain_h(dir) - 2.0:
+		var tt := tunnel_t_for(pos)
+		if tt >= 0.0:
+			return tunnel_floor_r(tt)
+	return ground_radius(dir)
+
+func darkness_at(pos: Vector3) -> float:
+	# graded darkness by depth below the original surface (0..1)
+	var dir := up_at(pos)
+	var below := (radius + terrain_h(dir)) - pos.length()
+	return clampf((below - 3.0) / 6.0, 0.0, 1.0)
+
+func near_rope(pos: Vector3) -> Dictionary:
+	for cave in caves:
+		if not cave["open"]:
+			continue
+		var rope_dir: Vector3 = cave["rope_dir"]
+		if pos.normalized().angle_to(rope_dir) * radius < 1.6 \
+				and pos.length() > cave_floor_r(cave) - 0.5 \
+				and pos.length() < cave_surface_r(cave) + 0.6:
+			return cave
+	return {}
+
+func tunnel_dir(t: float) -> Vector3:
+	return (caves[0]["dir"] as Vector3).slerp(caves[1]["dir"], t).normalized()
+
+func tunnel_floor_r(t: float) -> float:
+	return lerpf(cave_floor_r(caves[0]), cave_floor_r(caves[1]), t)
+
+func tunnel_point(t: float) -> Vector3:
+	return tunnel_dir(t) * tunnel_floor_r(t)
+
+func tunnel_t_for(pos: Vector3) -> float:
+	# nearest tunnel sample within corridor width, else -1
+	if caves.size() < 2:
+		return -1.0
+	var best := -1.0
+	var best_d := 2.1
+	for i in 41:
+		var t := float(i) / 40.0
+		var d := pos.distance_to(tunnel_point(t))
+		if d < best_d:
+			best_d = d
+			best = t
+	return best
+
+func dig_plug() -> bool:
+	if plug_hp <= 0 or not tunnel_built:
+		return false
+	swing_t = 0.35
+	if tool_level < 2:
+		_notice("硬い岩盤だ！ 鉄のシャベル以上で掘れる")
+		return false
+	plug_hp -= 1
+	destroyed += 1
+	if plug_node:
+		plug_node.scale = Vector3.ONE * (0.55 + 0.15 * float(plug_hp))
+	if plug_hp <= 0:
+		if plug_node:
+			plug_node.queue_free()
+			plug_node = null
+		_notice("岩盤を掘り抜けた！ 通路が深い洞窟へ続いている")
+	else:
+		_notice("岩盤にひびが入った（あと%d回）" % plug_hp)
+	return true
 
 func dent_depth(dir: Vector3) -> float:
 	var total := 0.0
@@ -137,6 +353,7 @@ func _ready() -> void:
 	env.ambient_light_color = Color(0.75, 0.82, 0.95)
 	env.ambient_light_energy = 0.55
 	we.environment = env
+	world_env = env
 	add_child(we)
 	camera = Camera3D.new()
 	camera.fov = 72.0
@@ -150,6 +367,8 @@ func _ready() -> void:
 	add_child(props_root)
 	terrain_mi = MeshInstance3D.new()
 	add_child(terrain_mi)
+	water_mi = MeshInstance3D.new()
+	add_child(water_mi)
 	_build_hud()
 	reset_player()
 	rebuild_planet()
@@ -172,7 +391,9 @@ func rebuild_planet() -> void:
 		(f["node"] as Node3D).queue_free()
 	fragments.clear()
 	_build_terrain_mesh()
+	_build_water_mesh()
 	_build_props()
+	_build_caves()
 	reset_player()
 	_update_hud()
 
@@ -207,6 +428,42 @@ func _build_terrain_mesh() -> void:
 	terrain_mi.mesh = st.commit()
 	terrain_mi.material_override = mat
 
+func _build_water_mesh() -> void:
+	# surface shell only over the original water mask (sea + lake);
+	# the mask ignores dents, so digging never extends the water
+	var sectors := 160
+	var rings := 110
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var dirs: Array = []
+	for ri in rings + 1:
+		var phi := PI * float(ri) / float(rings)
+		var row: Array = []
+		for si in sectors + 1:
+			var theta := TAU * float(si) / float(sectors)
+			row.append(Vector3(sin(phi) * cos(theta), cos(phi), sin(phi) * sin(theta)))
+		dirs.append(row)
+	for ri in rings:
+		for si in sectors:
+			var quad: Array = [dirs[ri][si], dirs[ri][si + 1],
+				dirs[ri + 1][si], dirs[ri + 1][si + 1]]
+			var lvl := -999.0
+			for d in quad:
+				lvl = maxf(lvl, water_level_h(d))
+			if lvl < -900.0:
+				continue
+			for idx in [0, 2, 1, 1, 2, 3]:
+				var d: Vector3 = quad[idx]
+				st.add_vertex(d * (radius + lvl))
+	st.generate_normals()
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.1, 0.42, 0.72, 0.78)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.roughness = 0.15
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	water_mi.mesh = st.commit()
+	water_mi.material_override = mat
+
 func _color_at(v: Vector3) -> Color:
 	var dir := v.normalized()
 	var h := terrain_h(dir)
@@ -218,8 +475,8 @@ func _color_at(v: Vector3) -> Color:
 			Color(0.85, 0.3, 0.1), Color(0.75, 0.62, 0.3),
 			Color(0.9, 0.85, 0.7), Color(1.0, 0.95, 0.8)]
 		return cols[mini(lay, cols.size() - 1)]
-	if h < -radius * 0.012:
-		return Color(0.12, 0.35, 0.75)  # sea lowlands
+	if water_level_h(dir) > -900.0:
+		return Color(0.55, 0.5, 0.36)  # lake/sea bed under the water
 	if h < -radius * 0.004:
 		return Color(0.85, 0.78, 0.55)  # sand
 	if h > radius * 0.02:
@@ -307,6 +564,8 @@ func _build_props() -> void:
 		var d := _dir_at(base, cos(ang) * dist, sin(ang) * dist)
 		if terrain_h(d) < -radius * 0.006:
 			continue
+		if d.angle_to(lake_dir()) * radius < 11.0:
+			continue  # keep the lake clear
 		if d.angle_to(shop_dir) * radius < 9.0 or d.angle_to(plot_dir) * radius < 9.0:
 			continue  # keep shop / plot districts clear
 		var tree := Node3D.new()
@@ -341,6 +600,36 @@ func _build_props() -> void:
 		_spawn_villager(_dir_at(base, -13.0, 13.0), Color(0.65, 0.35, 0.7),
 			[_dir_at(base, -13.0, 13.0), _dir_at(base, 0.0, 6.0), _dir_at(base, 13.0, 5.5),
 				_dir_at(base, 0.0, 6.0)])
+	# lake life: fish circling under the surface, reeds at the shore
+	fish.clear()
+	for i in 8:
+		var fnode := Node3D.new()
+		props_root.add_child(fnode)
+		var body := _sphere(fnode, 0.16, Vector3.ZERO, Color(0.95, 0.55, 0.2))
+		body.scale = Vector3(0.55, 0.8, 1.9)
+		_box(fnode, Vector3(0.03, 0.26, 0.2), Vector3(0, 0, 0.36), Color(0.9, 0.45, 0.15))
+		fish.append({"node": fnode, "ang": rng.randf_range(0, TAU),
+			"rad_m": rng.randf_range(1.5, 5.5), "speed": rng.randf_range(0.25, 0.5),
+			"phase": rng.randf_range(0, TAU)})
+	_update_fish(0.0)
+	for i in 14:
+		var a := rng.randf_range(0, TAU)
+		var rd := _dir_at(lake_dir(), cos(a) * rng.randf_range(6.5, 8.0),
+			sin(a) * rng.randf_range(6.5, 8.0))
+		if water_level_h(rd) < -900.0:
+			continue
+		var reed := Node3D.new()
+		props_root.add_child(reed)
+		_place(reed, rd, a, 0.0)
+		for j in 3:
+			_box(reed, Vector3(0.05, rng.randf_range(0.9, 1.5), 0.05),
+				Vector3(rng.randf_range(-0.15, 0.15), 0.6, rng.randf_range(-0.15, 0.15)),
+				Color(0.2, 0.55, 0.3))
+	var lake_sign := Node3D.new()
+	props_root.add_child(lake_sign)
+	_place(lake_sign, _dir_at(lake_dir(), -8.5, 3.0), -PI / 2.0, 0.0)
+	_box(lake_sign, Vector3(0.12, 1.3, 0.12), Vector3(0, 0.65, 0), Color(0.45, 0.32, 0.2))
+	_sign(lake_sign, "湖", Vector3(0, 1.55, 0), 1.1, 0.8)
 	# antipode: a flag so walking halfway round has a goal
 	var flag := Node3D.new()
 	props_root.add_child(flag)
@@ -511,6 +800,492 @@ func _sign(parent: Node3D, text: String, pos: Vector3, w: float, h: float) -> vo
 		lab.font = jp_font
 	parent.add_child(lab)
 
+func _update_fish(delta: float) -> void:
+	for f in fish:
+		f["ang"] = float(f["ang"]) + float(f["speed"]) * delta
+		f["phase"] = float(f["phase"]) + delta * 3.0
+		var a: float = f["ang"]
+		var rm: float = f["rad_m"]
+		var d := _dir_at(lake_dir(), cos(a) * rm, sin(a) * rm)
+		var node: Node3D = f["node"]
+		var depth := 0.65 + 0.25 * sin(float(f["phase"]))
+		node.transform = Transform3D(_basis_for(d, -a),
+			d * (radius + LAKE_LEVEL_H - depth))
+
+	for f in ug_fish:
+		f["ang"] = float(f["ang"]) + float(f["speed"]) * delta
+		f["phase"] = float(f["phase"]) + delta * 2.4
+		var a2: float = f["ang"]
+		var d2 := _dir_at(ug_lake_dir(), cos(a2) * 1.6, sin(a2) * 1.6)
+		var node2: Node3D = f["node"]
+		node2.transform = Transform3D(_basis_for(d2, -a2),
+			d2 * (ug_lake_surface_r() - 0.55 + 0.18 * sin(float(f["phase"]))))
+
+func _update_underwater(delta: float) -> void:
+	# eye below a real water surface: teal fog by depth, oxygen
+	# drains (~40 s), then drowning; surfacing refills it
+	var surf := water_surface_r_at(player_pos)
+	eye_underwater = surf > 0.0 and player_pos.length() + 1.7 < surf
+	water_depth = maxf(0.0, surf - (player_pos.length() + 1.7)) if eye_underwater else 0.0
+	if eye_underwater:
+		oxygen = maxf(0.0, oxygen - delta * 100.0 / 40.0)
+		if oxygen <= 0.0:
+			hp -= 8.0 * delta
+			if hp <= 0.0:
+				hp = 100.0
+				oxygen = 100.0
+				money = int(money * 0.75)
+				reset_player()
+				_notice("溺れて岸に打ち上げられた…")
+	else:
+		oxygen = minf(100.0, oxygen + delta * 45.0)
+	if world_env:
+		if eye_underwater:
+			var deep := clampf(water_depth / 5.0, 0.0, 1.0)
+			world_env.fog_enabled = true
+			world_env.fog_light_color = Color(0.1, 0.38, 0.45).lerp(Color(0.01, 0.08, 0.14), deep)
+			world_env.fog_density = 0.03 + water_depth * 0.012
+			world_env.background_color = world_env.fog_light_color
+			world_env.ambient_light_color = Color(0.35, 0.65, 0.7).lerp(Color(0.05, 0.2, 0.28), deep)
+			world_env.ambient_light_energy = lerpf(0.5, 0.16, deep)
+		else:
+			var dark := darkness_at(player_pos)
+			if dark > 0.02:
+				# underground: graded darkness, torchlight does the work
+				world_env.fog_enabled = true
+				world_env.fog_light_color = Color(0.05, 0.045, 0.04)
+				world_env.fog_density = 0.012 + dark * 0.03
+				world_env.background_color = Color(0.03, 0.03, 0.035)
+				world_env.ambient_light_color = Color(0.45, 0.42, 0.4)
+				world_env.ambient_light_energy = lerpf(0.55, 0.10, dark)
+			else:
+				world_env.fog_enabled = false
+				world_env.background_color = Color(0.35, 0.62, 0.88)
+				world_env.ambient_light_color = Color(0.75, 0.82, 0.95)
+				world_env.ambient_light_energy = 0.55
+
+func _build_caves() -> void:
+	if cave_root:
+		cave_root.queue_free()
+	cave_root = Node3D.new()
+	add_child(cave_root)
+	caves.clear()
+	tunnel_built = false
+	plug_hp = 3
+	plug_node = null
+	ug_lake_root = null
+	ug_fish.clear()
+	magma_root = null
+	embers.clear()
+	obsidian.clear()
+	heat = 0.0
+	# ceiling/floor depths in metres; deeper cave needs a stronger tool
+	for spec in [[-6.0, -14.0, 4.5, 8.5, 6.0], [24.0, 14.0, 13.0, 18.0, 7.0]]:
+		var dir := _dir_at(spawn_dir(), spec[0], spec[1])
+		var cave := {"dir": dir, "ceiling": spec[2], "floor_depth": spec[3],
+			"r_m": spec[4], "open": false, "root": null, "clue": null,
+			"crystals": [], "rope_dir": _dir_at(dir, 1.0, 0.0)}
+		caves.append(cave)
+		# surface clue only: cracked soft soil + exposed ore pebbles.
+		# No open entrance, no stairs, no sign, no water.
+		var clue := Node3D.new()
+		cave_root.add_child(clue)
+		_place(clue, dir, 0.7, 0.02)
+		var disc := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = 1.5
+		cm.bottom_radius = 1.5
+		cm.height = 0.06
+		disc.mesh = cm
+		var dm := StandardMaterial3D.new()
+		dm.albedo_color = Color(0.42, 0.33, 0.22)
+		disc.material_override = dm
+		disc.scale = Vector3(1.0, 1.0, 0.72)
+		clue.add_child(disc)
+		for i in 5:
+			var a := float(i) * 1.26
+			_box(clue, Vector3(0.9, 0.05, 0.09),
+				Vector3(cos(a) * 0.7, 0.05, sin(a) * 0.5), Color(0.16, 0.11, 0.07)).rotation.y = -a
+		for i in 4:
+			_sphere(clue, 0.09, Vector3(rng.randf_range(-1.0, 1.0), 0.1,
+				rng.randf_range(-0.7, 0.7)), Color(0.5, 0.68, 0.78))
+		cave["clue"] = clue
+
+func _open_cave(cave: Dictionary, via_tunnel := false) -> void:
+	cave["open"] = true
+	if cave["clue"]:
+		(cave["clue"] as Node3D).queue_free()
+		cave["clue"] = null
+	var dir: Vector3 = cave["dir"]
+	var root := Node3D.new()
+	cave_root.add_child(root)
+	cave["root"] = root
+	var mid_r := (cave_ceiling_r(cave) + cave_floor_r(cave)) * 0.5
+	root.transform = Transform3D(_basis_for(dir, 0.0), dir * mid_r)
+	# chamber shell seen from inside + a real floor disc
+	var shell := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = float(cave["r_m"])
+	sm.height = float(cave["r_m"]) * 2.0
+	sm.radial_segments = 28
+	sm.rings = 16
+	shell.mesh = sm
+	var shell_m := StandardMaterial3D.new()
+	shell_m.albedo_color = Color(0.30, 0.26, 0.24)
+	shell_m.roughness = 1.0
+	shell_m.cull_mode = BaseMaterial3D.CULL_FRONT
+	shell.material_override = shell_m
+	shell.scale = Vector3(1.0, 0.42, 1.0)
+	root.add_child(shell)
+	var half_h := (float(cave["floor_depth"]) - float(cave["ceiling"])) * 0.5
+	var floor_mi := MeshInstance3D.new()
+	var fm := CylinderMesh.new()
+	fm.top_radius = float(cave["r_m"]) * 0.96
+	fm.bottom_radius = float(cave["r_m"]) * 0.96
+	fm.height = 0.25
+	floor_mi.mesh = fm
+	var floor_mat := StandardMaterial3D.new()
+	floor_mat.albedo_color = Color(0.36, 0.30, 0.25)
+	floor_mi.material_override = floor_mat
+	floor_mi.position = Vector3(0, -half_h - 0.1, 0)
+	root.add_child(floor_mi)
+	# stalactites + glowing ore crystals (walk into one to collect it)
+	for i in 9:
+		var a := rng.randf_range(0, TAU)
+		var rr := rng.randf_range(1.5, float(cave["r_m"]) * 0.8)
+		var st := _sphere(root, rng.randf_range(0.25, 0.5),
+			Vector3(cos(a) * rr, half_h - rng.randf_range(0.4, 1.0), sin(a) * rr),
+			Color(0.42, 0.38, 0.34))
+		st.scale = Vector3(0.7, 2.4, 0.7)
+	var crystals: Array = []
+	for i in 6:
+		var a := float(i) * TAU / 6.0 + 0.4
+		var rr := float(cave["r_m"]) * 0.62
+		var cnode := Node3D.new()
+		root.add_child(cnode)
+		cnode.position = Vector3(cos(a) * rr, -half_h + 0.55, sin(a) * rr)
+		for j in 3:
+			var shard := MeshInstance3D.new()
+			var shm := SphereMesh.new()
+			shm.radius = 0.22 - j * 0.05
+			shm.height = 0.44 - j * 0.1
+			shard.mesh = shm
+			var shmat := StandardMaterial3D.new()
+			shmat.albedo_color = Color(0.4, 0.85, 1.0)
+			shmat.emission_enabled = true
+			shmat.emission = Color(0.25, 0.7, 0.95)
+			shmat.emission_energy_multiplier = 1.6
+			shard.material_override = shmat
+			shard.scale = Vector3(0.55, 2.6, 0.55)
+			shard.position = Vector3((j - 1) * 0.28, 0.1 * j, (j % 2) * 0.2 - 0.1)
+			shard.rotation.z = (j - 1) * 0.35
+			cnode.add_child(shard)
+		crystals.append({"node": cnode, "collected": false})
+	cave["crystals"] = crystals
+	# torch: a real point light so walls near it are lit, not pitch black
+	var torch := Node3D.new()
+	root.add_child(torch)
+	torch.position = Vector3(-float(cave["r_m"]) * 0.45, -half_h, 0)
+	_box(torch, Vector3(0.09, 1.5, 0.09), Vector3(0, 0.75, 0), Color(0.45, 0.32, 0.2))
+	var flame := _sphere(torch, 0.2, Vector3(0, 1.65, 0), Color(1.0, 0.62, 0.2))
+	var flame_m := StandardMaterial3D.new()
+	flame_m.albedo_color = Color(1.0, 0.62, 0.2)
+	flame_m.emission_enabled = true
+	flame_m.emission = Color(1.0, 0.55, 0.15)
+	flame_m.emission_energy_multiplier = 2.0
+	flame.material_override = flame_m
+	var omni := OmniLight3D.new()
+	omni.position = Vector3(0, 1.8, 0)
+	omni.light_color = Color(1.0, 0.72, 0.42)
+	omni.light_energy = 2.4
+	omni.omni_range = 14.0
+	omni.omni_attenuation = 1.05
+	torch.add_child(omni)
+	# rope ladder from the dug hole down to the cave floor: the way back
+	var rope := Node3D.new()
+	cave_root.add_child(rope)
+	var rope_dir: Vector3 = cave["rope_dir"]
+	rope.transform = Transform3D(_basis_for(rope_dir, 0.0),
+		rope_dir * cave_floor_r(cave))
+	var rope_len := float(cave["floor_depth"]) + 0.6
+	for sx in [-0.28, 0.28]:
+		_box(rope, Vector3(0.05, rope_len, 0.05),
+			Vector3(sx, rope_len * 0.5, 0), Color(0.62, 0.5, 0.34))
+	var rung_y := 0.4
+	while rung_y < rope_len - 0.2:
+		_box(rope, Vector3(0.62, 0.07, 0.07), Vector3(0, rung_y, 0),
+			Color(0.55, 0.4, 0.26))
+		rung_y += 0.45
+	_box(rope, Vector3(0.12, 0.9, 0.12), Vector3(-0.45, rope_len - 0.2, 0),
+		Color(0.45, 0.32, 0.2))
+	_box(rope, Vector3(0.12, 0.9, 0.12), Vector3(0.45, rope_len - 0.2, 0),
+		Color(0.45, 0.32, 0.2))
+	if cave == caves[1]:
+		_build_ug_lake()
+		_build_magma()
+	if via_tunnel:
+		_notice("通路の先で深い洞窟を発見した！奥に地下湖とマグマの裂け目がある")
+	else:
+		_notice("掘り抜けた！洞窟を発見した（ロープはしごで戻れる）")
+	if cave == caves[0]:
+		_build_tunnel()
+
+func _build_ug_lake() -> void:
+	if ug_lake_root:
+		return
+	ug_lake_root = Node3D.new()
+	cave_root.add_child(ug_lake_root)
+	var ldir := ug_lake_dir()
+	ug_lake_root.transform = Transform3D(_basis_for(ldir, 0.0),
+		ldir * ug_lake_bottom_r())
+	# bounded water body from the pool bottom to its surface
+	var body := MeshInstance3D.new()
+	var bm := CylinderMesh.new()
+	bm.top_radius = UG_LAKE_R_M
+	bm.bottom_radius = UG_LAKE_R_M * 0.82
+	bm.height = ug_lake_surface_r() - ug_lake_bottom_r()
+	body.mesh = bm
+	var bmat := StandardMaterial3D.new()
+	bmat.albedo_color = Color(0.05, 0.32, 0.42, 0.62)
+	bmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	bmat.emission_enabled = true
+	bmat.emission = Color(0.05, 0.35, 0.45)
+	bmat.emission_energy_multiplier = 0.35
+	body.material_override = bmat
+	body.position = Vector3(0, bm.height * 0.5, 0)
+	ug_lake_root.add_child(body)
+	# bright surface skin so the water reads from the shore
+	var skin := MeshInstance3D.new()
+	var sm2 := CylinderMesh.new()
+	sm2.top_radius = UG_LAKE_R_M
+	sm2.bottom_radius = UG_LAKE_R_M
+	sm2.height = 0.06
+	skin.mesh = sm2
+	var smat := StandardMaterial3D.new()
+	smat.albedo_color = Color(0.12, 0.52, 0.62, 0.78)
+	smat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	smat.emission_enabled = true
+	smat.emission = Color(0.15, 0.55, 0.65)
+	smat.emission_energy_multiplier = 0.55
+	skin.material_override = smat
+	skin.position = Vector3(0, bm.height + 0.02, 0)
+	ug_lake_root.add_child(skin)
+	# rim stones around the shore
+	for i in 14:
+		var a := TAU * float(i) / 14.0
+		_sphere(ug_lake_root, rng.randf_range(0.28, 0.5),
+			Vector3(cos(a) * (UG_LAKE_R_M + 0.25), bm.height - 0.12,
+				sin(a) * (UG_LAKE_R_M + 0.25)), Color(0.4, 0.38, 0.36))
+	# glowing cave fish circling under the surface
+	ug_fish.clear()
+	for i in 5:
+		var fnode := Node3D.new()
+		cave_root.add_child(fnode)
+		var fb := _sphere(fnode, 0.16, Vector3.ZERO, Color(0.45, 0.95, 1.0))
+		fb.scale = Vector3(0.7, 0.7, 2.0)
+		var fmat := StandardMaterial3D.new()
+		fmat.albedo_color = Color(0.45, 0.95, 1.0)
+		fmat.emission_enabled = true
+		fmat.emission = Color(0.3, 0.85, 0.95)
+		fmat.emission_energy_multiplier = 2.0
+		fb.material_override = fmat
+		_box(fnode, Vector3(0.05, 0.3, 0.3), Vector3(0, 0, 0.42),
+			Color(0.3, 0.8, 0.9))
+		ug_fish.append({"node": fnode, "ang": TAU * float(i) / 5.0,
+			"speed": 0.35 + 0.08 * float(i), "phase": float(i) * 1.3})
+
+func _build_magma() -> void:
+	if magma_root:
+		return
+	magma_root = Node3D.new()
+	cave_root.add_child(magma_root)
+	var mdir := magma_dir()
+	magma_root.transform = Transform3D(_basis_for(mdir, 0.0),
+		mdir * cave_floor_r(caves[1]))
+	# glowing magma pool in a cracked basalt fissure
+	var pool := MeshInstance3D.new()
+	var pm := CylinderMesh.new()
+	pm.top_radius = MAGMA_R_M
+	pm.bottom_radius = MAGMA_R_M * 0.8
+	pm.height = 0.3
+	pool.mesh = pm
+	var pmat := StandardMaterial3D.new()
+	pmat.albedo_color = Color(0.95, 0.32, 0.05)
+	pmat.emission_enabled = true
+	pmat.emission = Color(1.0, 0.30, 0.04)
+	pmat.emission_energy_multiplier = 1.35
+	pool.material_override = pmat
+	pool.position = Vector3(0, 0.03, 0)
+	magma_root.add_child(pool)
+	var core := MeshInstance3D.new()
+	var cm2 := CylinderMesh.new()
+	cm2.top_radius = MAGMA_R_M * 0.30
+	cm2.bottom_radius = MAGMA_R_M * 0.30
+	cm2.height = 0.06
+	core.mesh = cm2
+	var cmat := StandardMaterial3D.new()
+	cmat.albedo_color = Color(1.0, 0.72, 0.15)
+	cmat.emission_enabled = true
+	cmat.emission = Color(1.0, 0.62, 0.10)
+	cmat.emission_energy_multiplier = 2.0
+	core.material_override = cmat
+	core.position = Vector3(0.2, 0.20, -0.15)
+	magma_root.add_child(core)
+	# dark cooled crust plates floating on the surface
+	for i in 7:
+		var a := TAU * float(i) / 7.0 + 0.4
+		var crust := _sphere(magma_root, rng.randf_range(0.35, 0.6),
+			Vector3(cos(a) * MAGMA_R_M * 0.62, 0.16, sin(a) * MAGMA_R_M * 0.62),
+			Color(0.16, 0.13, 0.12))
+		crust.scale = Vector3(1.0, 0.22, 0.8)
+	# basalt rim + glowing cracks radiating from the fissure
+	for i in 16:
+		var a2 := TAU * float(i) / 16.0
+		_sphere(magma_root, rng.randf_range(0.3, 0.55),
+			Vector3(cos(a2) * (MAGMA_R_M + 0.3), 0.12,
+				sin(a2) * (MAGMA_R_M + 0.3)), Color(0.20, 0.18, 0.19))
+	for i in 8:
+		var a3 := TAU * float(i) / 8.0 + 0.25
+		var crack := _box(magma_root, Vector3(1.5, 0.05, 0.13),
+			Vector3(cos(a3) * (MAGMA_R_M + 1.0), 0.06,
+				sin(a3) * (MAGMA_R_M + 1.0)), Color(1.0, 0.4, 0.08))
+		var kmat := StandardMaterial3D.new()
+		kmat.albedo_color = Color(1.0, 0.4, 0.08)
+		kmat.emission_enabled = true
+		kmat.emission = Color(1.0, 0.35, 0.05)
+		kmat.emission_energy_multiplier = 2.2
+		crack.material_override = kmat
+		crack.rotation.y = -a3
+	var omni := OmniLight3D.new()
+	omni.position = Vector3(0, 1.4, 0)
+	omni.light_color = Color(1.0, 0.45, 0.15)
+	omni.light_energy = 3.0
+	omni.omni_range = 13.0
+	omni.omni_attenuation = 1.0
+	magma_root.add_child(omni)
+	# rising embers
+	embers.clear()
+	for i in 18:
+		var ex := rng.randf_range(-1.8, 1.8)
+		var ez := rng.randf_range(-1.8, 1.8)
+		var en := _sphere(magma_root, 0.032, Vector3(ex, 0.4, ez),
+			Color(1.0, 0.6, 0.15))
+		var emat := StandardMaterial3D.new()
+		emat.albedo_color = Color(1.0, 0.6, 0.15)
+		emat.emission_enabled = true
+		emat.emission = Color(1.0, 0.5, 0.1)
+		emat.emission_energy_multiplier = 3.0
+		en.material_override = emat
+		embers.append({"node": en, "x": ex, "z": ez,
+			"phase": rng.randf_range(0.0, 1.0)})
+	# obsidian shards at the rim: walk into one to collect (¥800)
+	obsidian.clear()
+	for i in 4:
+		var a4 := TAU * float(i) / 4.0 + 0.7
+		var onode := Node3D.new()
+		magma_root.add_child(onode)
+		onode.position = Vector3(cos(a4) * (MAGMA_R_M + 0.85), 0.35,
+			sin(a4) * (MAGMA_R_M + 0.85))
+		for j in 3:
+			var shard := MeshInstance3D.new()
+			var shm := SphereMesh.new()
+			shm.radius = 0.20 - j * 0.04
+			shm.height = 0.40 - j * 0.08
+			shard.mesh = shm
+			var shmat := StandardMaterial3D.new()
+			shmat.albedo_color = Color(0.10, 0.08, 0.16)
+			shmat.emission_enabled = true
+			shmat.emission = Color(0.35, 0.15, 0.55)
+			shmat.emission_energy_multiplier = 0.9
+			shard.material_override = shmat
+			shard.scale = Vector3(0.55, 2.4, 0.55)
+			shard.position = Vector3((j - 1) * 0.24, 0.08 * j, 0)
+			shard.rotation.z = (j - 1) * 0.3
+			onode.add_child(shard)
+		obsidian.append({"node": onode, "collected": false})
+
+func _update_magma(delta: float) -> void:
+	heat = heat_at(player_pos)
+	for e in embers:
+		e["phase"] = fmod(float(e["phase"]) + delta * 0.22, 1.0)
+		var ph: float = e["phase"]
+		(e["node"] as Node3D).position = Vector3(
+			float(e["x"]) + 0.25 * sin(ph * 9.0), 0.35 + ph * 2.6,
+			float(e["z"]) + 0.2 * cos(ph * 7.0))
+	if in_magma(player_pos):
+		hp -= 14.0 * delta
+		if notice_t <= 0.0:
+			_notice("熱い！マグマだ、離れろ！")
+		if hp <= 0.0:
+			hp = 100.0
+			money = int(money * 0.75)
+			reset_player()
+			_notice("熱さで倒れて村へ運ばれた…")
+
+
+func _build_tunnel() -> void:
+	if tunnel_built or caves.size() < 2:
+		return
+	tunnel_built = true
+	tunnel_root = Node3D.new()
+	cave_root.add_child(tunnel_root)
+	var rock := Color(0.48, 0.42, 0.36)
+	var dark_rock := Color(0.38, 0.34, 0.30)
+	for i in 22:
+		var t := float(i) / 21.0
+		var dir := tunnel_dir(t)
+		var ahead := tunnel_point(minf(t + 0.04, 1.0)) - tunnel_point(t)
+		var fwd := (ahead - dir * ahead.dot(dir))
+		if fwd.length() < 0.01:
+			fwd = Vector3.UP.cross(dir)
+		fwd = fwd.normalized()
+		var right := fwd.cross(dir).normalized()
+		var seg := Node3D.new()
+		tunnel_root.add_child(seg)
+		seg.transform = Transform3D(Basis(right, dir, -fwd), tunnel_point(t))
+		_box(seg, Vector3(3.6, 0.3, 2.4), Vector3(0, -0.15, 0), Color(0.55, 0.46, 0.35))
+		_box(seg, Vector3(0.5, 3.4, 2.4), Vector3(-1.9, 1.7, 0), rock)
+		_box(seg, Vector3(0.5, 3.4, 2.4), Vector3(1.9, 1.7, 0), dark_rock)
+		_box(seg, Vector3(4.3, 0.5, 2.4), Vector3(0, 3.6, 0), dark_rock)
+		if i % 5 == 2:
+			var torch := Node3D.new()
+			seg.add_child(torch)
+			torch.position = Vector3(-1.55, 0, 0)
+			_box(torch, Vector3(0.09, 1.4, 0.09), Vector3(0, 0.7, 0), Color(0.45, 0.32, 0.2))
+			var flame := _sphere(torch, 0.18, Vector3(0, 1.55, 0), Color(1.0, 0.62, 0.2))
+			var fm := StandardMaterial3D.new()
+			fm.albedo_color = Color(1.0, 0.62, 0.2)
+			fm.emission_enabled = true
+			fm.emission = Color(1.0, 0.55, 0.15)
+			fm.emission_energy_multiplier = 2.0
+			flame.material_override = fm
+			var omni := OmniLight3D.new()
+			omni.position = Vector3(0.3, 1.7, 0)
+			omni.light_color = Color(1.0, 0.72, 0.42)
+			omni.light_energy = 2.2
+			omni.omni_range = 11.0
+			omni.omni_attenuation = 1.05
+			torch.add_child(omni)
+	# hard rockfall plug midway: tap with iron shovel or better
+	plug_node = Node3D.new()
+	tunnel_root.add_child(plug_node)
+	var pdir := tunnel_dir(PLUG_T)
+	var pahead := tunnel_point(PLUG_T + 0.04) - tunnel_point(PLUG_T)
+	var pfwd := (pahead - pdir * pahead.dot(pdir)).normalized()
+	var pright := pfwd.cross(pdir).normalized()
+	plug_node.transform = Transform3D(Basis(pright, pdir, -pfwd), tunnel_point(PLUG_T))
+	for spec in [[0.0, 1.5, 1.5], [-1.1, 0.8, 1.0], [1.1, 0.9, 1.1], [-0.7, 2.4, 0.9], [0.8, 2.5, 1.0], [0.0, 3.1, 0.8]]:
+		_sphere(plug_node, float(spec[2]), Vector3(float(spec[0]), float(spec[1]), 0), Color(0.45, 0.43, 0.47))
+	for spec in [[-0.6, 1.8], [0.5, 1.2], [0.1, 2.6]]:
+		var ore := _sphere(plug_node, 0.16, Vector3(float(spec[0]), float(spec[1]), 1.25), Color(0.4, 0.85, 1.0))
+		var om := StandardMaterial3D.new()
+		om.albedo_color = Color(0.4, 0.85, 1.0)
+		om.emission_enabled = true
+		om.emission = Color(0.25, 0.7, 0.95)
+		om.emission_energy_multiplier = 1.8
+		ore.material_override = om
+	_notice("洞窟の奥に通路がある！")
+
 func _build_village() -> void:
 	# dirt path discs from spawn plaza east to the shop, west to plot
 	for spec in [[16.0, 4.0], [-16.0, 10.0]]:
@@ -667,13 +1442,13 @@ func _build_hud() -> void:
 	help.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	help.offset_left = 14
 	help.offset_right = -14
-	help.offset_top = 118
-	help.text = "ボタン以外をタップ／クリック：その場所を掘る\n左ドラッグ移動・右ドラッグ視点／WASD移動・Spaceジャンプ\n星を歩いて回れる。中心へ掘るほど硬くなり強い道具が要る"
+	help.offset_top = 152
+	help.text = "ボタン以外をタップ／クリック：その場所を掘る\n左ドラッグ移動・右ドラッグ視点／WASD移動・Spaceジャンプ・泳ぐ／C潜る\n星を歩いて回れる。中心へ掘るほど硬くなり強い道具が要る"
 	notice_label = _mk_label(layer, 24, Color(1, 0.95, 0.6))
 	notice_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	notice_label.offset_left = -340
 	notice_label.offset_right = 340
-	notice_label.offset_top = 210
+	notice_label.offset_top = 248
 	notice_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	debug_label = _mk_label(layer, 15, Color(1, 0.95, 0.6))
 	debug_label.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
@@ -749,6 +1524,16 @@ func _update_hud() -> void:
 	hud_label.text = "惑星試作 半径%dm（円周約%dm） 道具：%s\n掘った回数 %d　いまの層：%s（深さ%.1fm）\nお金 ¥%d　袋 %.1f/%.0fkg（¥%d）" % [
 		int(radius), int(TAU * radius), TOOLS[tool_level]["name"],
 		destroyed, LAYERS[lay]["name"], dep, money, bag_kg, BAG_CAP, bag_value]
+	if eye_underwater or oxygen < 99.5 or swimming:
+		var bubbles := ""
+		for i in 10:
+			bubbles += "○" if i < int(round(oxygen / 10.0)) else "・"
+		hud_label.text += "\n酸素 %s %d%%　HP %d%s" % [bubbles, int(oxygen), int(hp),
+			"　溺れてる！水面へ" if oxygen <= 0.0 else ""]
+	if heat > 0.25:
+		hud_label.text += "\n熱さ %s HP %d%s" % [
+			"■■■■■".substr(0, int(round(heat * 5.0))), int(hp),
+			"　マグマに触れてる！" if in_magma(player_pos) else ""]
 	tool_btn.text = "道具：%s ▸" % TOOLS[tool_level]["name"]
 	if shop_btn:
 		if near_shop() and bag_kg > 0.01:
@@ -762,8 +1547,14 @@ func _update_hud() -> void:
 			shop_btn.text = "建築を頼む 家 ¥8,000"
 		else:
 			shop_btn.visible = false
-	debug_label.text = "DEBUG v0.110 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s" % [
+	debug_label.text = "DEBUG v0.122 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s" % [
 		int(radius), player_pos.length(), dir.x, dir.y, dir.z, LAYERS[lay]["name"]]
+	var open_n := 0
+	for cave in caves:
+		if cave["open"]:
+			open_n += 1
+	debug_label.text += " 洞窟%d/%d発見 暗さ%.2f" % [open_n, caves.size(),
+		darkness_at(player_pos)]
 
 func dig_at(dir: Vector3) -> bool:
 	var tool: Dictionary = TOOLS[tool_level]
@@ -777,6 +1568,11 @@ func dig_at(dir: Vector3) -> bool:
 	dents.append({"dir": dir, "depth": float(tool["depth"]),
 		"ang": float(tool["radius"]) / radius})
 	destroyed += 1
+	for cave in caves:
+		if not cave["open"] \
+				and dir.angle_to(cave["dir"]) * radius < 3.2 \
+				and maxf(dent_depth(dir), dent_depth(cave["dir"])) >= float(cave["ceiling"]):
+			_open_cave(cave)
 	swing_t = 0.35
 	_build_terrain_mesh()
 	_spawn_crater(dir, float(tool["radius"]) * 0.85, float(tool["depth"]))
@@ -867,19 +1663,53 @@ func _physics_process(delta: float) -> void:
 	input += touch_move
 	if input.length() > 1.0:
 		input = input.normalized()
+	var surf_r := water_surface_r_at(player_pos)
+	swimming = surf_r > 0.0 and player_pos.length() < surf_r - 0.25
 	var speed := 14.0 if Input.is_key_pressed(KEY_SHIFT) else 6.0
+	if swimming:
+		speed = 3.4  # water drag: no walking-speed swimming
 	var wish := (heading * input.y + right * input.x) * speed
 	var radial := up * player_vel.dot(up)
 	var tangent := player_vel - radial
-	tangent = tangent.lerp(wish, clampf(delta * 8.0, 0.0, 1.0))
-	player_vel = tangent + radial - up * 18.0 * delta
-	if Input.is_key_pressed(KEY_SPACE) and on_ground:
-		player_vel += up * 7.0
-		on_ground = false
+	tangent = tangent.lerp(wish, clampf(delta * (3.0 if swimming else 8.0), 0.0, 1.0))
+	if swimming:
+		# buoyancy floats you toward the surface; Space swims up, C dives
+		var target_r := clampf((surf_r - 1.35 - player_pos.length()) * 1.5, -2.2, 2.2)
+		if Input.is_key_pressed(KEY_SPACE):
+			target_r = 2.8
+		elif Input.is_key_pressed(KEY_C):
+			target_r = -2.8
+		var rv := lerpf(player_vel.dot(up), target_r, clampf(delta * 3.0, 0.0, 1.0))
+		player_vel = tangent + up * rv
+	else:
+		player_vel = tangent + radial - up * 18.0 * delta
+		if Input.is_key_pressed(KEY_SPACE) and on_ground:
+			player_vel += up * 7.0
+			on_ground = false
+	# rope ladder in a discovered cave: Space climbs, C descends,
+	# holding neither grips in place - never trapped underground
+	var rope_cave := near_rope(player_pos)
+	var on_rope := not rope_cave.is_empty() and not swimming \
+		and (Input.is_key_pressed(KEY_SPACE) or Input.is_key_pressed(KEY_C) \
+			or player_pos.length() < cave_ceiling_r(rope_cave))
+	if on_rope:
+		var climb := 0.0
+		if Input.is_key_pressed(KEY_SPACE):
+			climb = 3.0
+		elif Input.is_key_pressed(KEY_C):
+			climb = -3.0
+		player_vel = tangent + up * climb
 	player_pos += player_vel * delta
 	var dir := up_at(player_pos)
-	var ground := ground_radius(dir)
-	if player_pos.length() <= ground:
+	var ground := floor_radius_for(player_pos)
+	if on_rope:
+		var top_r := cave_surface_r(rope_cave) + 0.05
+		if player_pos.length() > top_r:
+			player_pos = dir * top_r
+		if player_pos.length() < cave_floor_r(rope_cave):
+			player_pos = dir * cave_floor_r(rope_cave)
+		on_ground = player_pos.length() <= cave_floor_r(rope_cave) + 0.05
+	elif player_pos.length() <= ground:
 		player_pos = dir * ground
 		var inward := player_vel.dot(dir)
 		if inward < 0.0:
@@ -887,6 +1717,14 @@ func _physics_process(delta: float) -> void:
 		on_ground = true
 	else:
 		on_ground = player_pos.length() - ground < 0.05
+	# tunnel plug blocks the corridor until dug through; reaching the
+	# far end discovers the deep cave from inside
+	if tunnel_built and player_pos.length() < radius - 2.0:
+		var tt2 := tunnel_t_for(player_pos)
+		if plug_hp > 0 and tt2 > PLUG_T - 0.02:
+			player_pos = tunnel_point(PLUG_T - 0.035) + up_at(player_pos) * 0.05
+		elif plug_hp <= 0 and tt2 > 0.93 and not caves[1]["open"]:
+			_open_cave(caves[1], true)
 	# fragments: gravity toward centre, land on the sphere, fade out
 	for i in range(fragments.size() - 1, -1, -1):
 		var f: Dictionary = fragments[i]
@@ -919,7 +1757,33 @@ func _physics_process(delta: float) -> void:
 		notice_t -= delta
 		if notice_t <= 0.0:
 			notice_label.text = ""
+	# cave crystals: walk into one to collect it (deeper cave pays more)
+	for cave in caves:
+		if not cave["open"]:
+			continue
+		for cry in cave["crystals"]:
+			if cry["collected"]:
+				continue
+			var cnode: Node3D = cry["node"]
+			if cnode.global_position.distance_to(player_pos) < 1.5:
+				cry["collected"] = true
+				cnode.visible = false
+				var yen := 150 if float(cave["ceiling"]) < 10.0 else 600
+				money += yen
+				_notice("洞窟の結晶を拾った！ ¥%d" % yen)
+	for ob in obsidian:
+		if ob["collected"]:
+			continue
+		var onode2: Node3D = ob["node"]
+		if onode2.global_position.distance_to(player_pos) < 1.5:
+			ob["collected"] = true
+			onode2.visible = false
+			money += 800
+			_notice("黒曜石を拾った！ ¥800")
 	_update_mobs(delta)
+	_update_fish(delta)
+	_update_magma(delta)
+	_update_underwater(delta)
 	_update_camera()
 	_update_hud()
 
@@ -940,6 +1804,10 @@ func _update_camera() -> void:
 	hand.position = Vector3(0.21, -0.33 + swing * 0.08, -0.70 - swing * 0.12)
 
 func _dig_from_screen(screen_pos: Vector2) -> void:
+	if tunnel_built and plug_hp > 0 \
+			and player_pos.distance_to(tunnel_point(PLUG_T)) < 6.5:
+		dig_plug()
+		return
 	var origin := camera.project_ray_origin(screen_pos)
 	var dir_ray := camera.project_ray_normal(screen_pos)
 	# intersect ray with sphere of radius ~ ground near player
@@ -1103,6 +1971,112 @@ func _run_selftest() -> void:
 	check.call("villager legs swing while walking",
 		absf(((vill["legs"] as Array)[0] as Node3D).rotation.x) > 0.01
 		or absf(((vill["legs"] as Array)[1] as Node3D).rotation.x) > 0.01)
+	# v0.113 water only in the original sea/lake mask, never dug holes
+	check.call("lake holds water", absf(water_level_h(lake_dir()) - LAKE_LEVEL_H) < 0.001)
+	dents.append({"dir": spawn_dir(), "depth": 20.0, "ang": 0.05})
+	check.call("dug inland pit below sea level stays dry",
+		water_level_h(spawn_dir()) < -900.0)
+	dents.clear()
+	check.call("lake has fish (%d)" % fish.size(), fish.size() >= 6)
+	oxygen = 100.0
+	player_pos = lake_dir() * (radius + LAKE_LEVEL_H - 2.0)
+	check.call("eye underwater in the lake", eye_under_at(player_pos))
+	_update_underwater(2.0)
+	check.call("oxygen drains underwater (%.0f%%)" % oxygen, oxygen < 96.0 and eye_underwater)
+	player_pos = spawn_dir() * (ground_radius(spawn_dir()) + 0.05)
+	_update_underwater(2.0)
+	check.call("oxygen refills at the surface", oxygen >= 99.0 and not eye_underwater)
+	# v0.119 caves: closed at first, dry above, dig through to discover
+	check.call("caves exist and start closed (%d)" % caves.size(),
+		caves.size() == 2 and not caves[0]["open"] and not caves[1]["open"])
+	var cave0: Dictionary = caves[0]
+	check.call("no water above the cave (dry clue, no entrance pool)",
+		water_level_h(cave0["dir"]) < -900.0)
+	tool_level = 2  # iron shovel
+	var digs := 0
+	while not cave0["open"] and digs < 30:
+		dig_at(cave0["dir"])
+		digs += 1
+	check.call("digging through the ceiling discovers the cave (%d digs)" % digs,
+		cave0["open"])
+	check.call("cave interior has crystals (%d)" % (cave0["crystals"] as Array).size(),
+		(cave0["crystals"] as Array).size() >= 4)
+	var cave_mid: Vector3 = (cave0["dir"] as Vector3) * (cave_floor_r(cave0) + 0.05)
+	check.call("cave floor is the floor inside the cave",
+		absf(floor_radius_for(cave_mid) - cave_floor_r(cave0)) < 0.01)
+	check.call("cave is dark underground (%.2f)" % darkness_at(cave_mid),
+		darkness_at(cave_mid) > 0.5)
+	check.call("surface above cave is not dark",
+		darkness_at(spawn_dir() * ground_radius(spawn_dir())) < 0.02)
+	var rope_pos: Vector3 = (cave0["rope_dir"] as Vector3) * (cave_floor_r(cave0) + 1.0)
+	check.call("rope ladder reaches the cave floor", not near_rope(rope_pos).is_empty())
+	var money_before := money
+	var cry0: Dictionary = (cave0["crystals"] as Array)[0]
+	player_pos = (cry0["node"] as Node3D).global_position
+	for i in 3:
+		_physics_process(1.0 / 60.0)
+	check.call("walking into a crystal collects it (+¥%d)" % (money - money_before),
+		money > money_before and cry0["collected"])
+	# v0.120 tunnel: built with shallow cave, plug needs iron shovel,
+	# far end discovers the deep cave, tunnel floor is walkable & dry
+	check.call("tunnel built from shallow cave", tunnel_built)
+	var plug_pos := tunnel_point(PLUG_T - 0.06) + tunnel_dir(PLUG_T) * 0.05
+	check.call("tunnel floor is the floor in the corridor",
+		absf(floor_radius_for(plug_pos) - tunnel_floor_r(PLUG_T - 0.06)) < 0.6)
+	check.call("tunnel is dry (no water underground)",
+		water_level_h(tunnel_dir(0.5)) < -900.0 or tunnel_dir(0.5).angle_to(lake_dir()) * radius < LAKE_R_M)
+	tool_level = 0
+	check.call("spoon cannot break the rock plug", not dig_plug() and plug_hp == 3)
+	tool_level = 2
+	var plug_digs := 0
+	while plug_hp > 0 and plug_digs < 6:
+		dig_plug()
+		plug_digs += 1
+	check.call("iron shovel digs through plug (%d digs)" % plug_digs, plug_hp == 0)
+	player_pos = tunnel_point(0.97) + tunnel_dir(0.97) * 0.05
+	for i in 3:
+		_physics_process(1.0 / 60.0)
+	check.call("tunnel far end discovers deep cave", caves[1]["open"])
+	# v0.121 underground lake: real water in the deep cave only
+	check.call("underground lake built with glowing fish (%d)" % ug_fish.size(),
+		ug_lake_root != null and ug_fish.size() >= 3)
+	var pool_pos: Vector3 = ug_lake_dir() * (ug_lake_bottom_r() + 0.05)
+	check.call("pool floor is below the cave floor",
+		floor_radius_for(pool_pos) < cave_floor_r(caves[1]) - 0.5)
+	oxygen = 100.0
+	player_pos = ug_lake_dir() * (ug_lake_surface_r() - 2.0)
+	check.call("eye underwater in the underground lake", eye_under_at(player_pos))
+	_update_underwater(2.0)
+	check.call("oxygen drains in the underground lake (%.0f%%)" % oxygen,
+		oxygen < 96.0 and eye_underwater)
+	var shallow_pos: Vector3 = (cave0["dir"] as Vector3) * (cave_floor_r(cave0) + 0.05)
+	check.call("shallow cave stays dry (no seepage)", not eye_under_at(shallow_pos))
+	# v0.122 magma fissure: glowing pool, embers, obsidian, damage
+	check.call("magma fissure built with embers (%d) and obsidian (%d)" % [embers.size(), obsidian.size()],
+		magma_root != null and embers.size() >= 10 and obsidian.size() >= 3)
+	var magma_pos: Vector3 = magma_dir() * (magma_surface_r() - 0.05)
+	check.call("magma is not water (no swim/oxygen there)",
+		not eye_under_at(magma_pos) and not in_ug_lake(magma_pos))
+	check.call("heat is max at the pool, zero at spawn",
+		heat_at(magma_pos) > 0.95 and heat_at(spawn_dir() * ground_radius(spawn_dir())) == 0.0)
+	hp = 100.0
+	player_pos = magma_pos
+	_update_magma(1.0)
+	check.call("standing in magma burns (HP %.0f)" % hp, hp < 90.0)
+	hp = 100.0
+	var rim_dir := _dir_at(magma_dir(), MAGMA_R_M + 2.2, 0.0)
+	player_pos = rim_dir * (cave_floor_r(caves[1]) + 0.05)
+	_update_magma(1.0)
+	check.call("rim outside the pool does not burn", hp == 100.0)
+	var money_ob := money
+	var ob0: Dictionary = obsidian[0]
+	player_pos = (ob0["node"] as Node3D).global_position
+	for i in 3:
+		_physics_process(1.0 / 60.0)
+	check.call("walking into obsidian collects it (+¥%d)" % (money - money_ob),
+		money == money_ob + 800 and ob0["collected"])
+	oxygen = 100.0
+	player_pos = spawn_dir() * (ground_radius(spawn_dir()) + 0.05)
 	# radius comparison rebuilds keep the player on the surface
 	for r in RADII:
 		radius = r
@@ -1148,6 +2122,85 @@ func _take_shot(place: String) -> void:
 			for i in 90:
 				_update_mobs(1.0 / 30.0)
 			pitch = -0.18
+		"planetlake":
+			var shore := _dir_at(spawn_dir(), 12.0, -20.0)
+			player_pos = shore * (ground_radius(shore) + 0.05)
+			var up_l := shore
+			heading = (Vector3.RIGHT - up_l * Vector3.RIGHT.dot(up_l)).normalized()
+			pitch = -0.16
+		"planetswim":
+			player_pos = lake_dir() * (radius + LAKE_LEVEL_H - 2.1)
+			var up_s := lake_dir()
+			heading = (Vector3.UP - up_s * Vector3.UP.dot(up_s)).normalized()
+			pitch = 0.12
+			oxygen = 60.0
+			_update_underwater(0.01)
+		"planetcaveclue":
+			var cd: Vector3 = caves[0]["dir"]
+			var pd := _dir_at(cd, 0.0, -5.5)
+			player_pos = pd * (ground_radius(pd) + 0.05)
+			heading = (Vector3.UP - pd * Vector3.UP.dot(pd)).normalized()
+			pitch = -0.38
+		"planetcave":
+			tool_level = 2
+			var cd2: Vector3 = caves[0]["dir"]
+			var guard := 0
+			while not caves[0]["open"] and guard < 30:
+				dig_at(cd2)
+				guard += 1
+			var pd2 := _dir_at(cd2, -3.4, -3.4)
+			player_pos = pd2 * (cave_floor_r(caves[0]) + 0.05)
+			var toward: Vector3 = cd2 - pd2 * pd2.dot(cd2)
+			heading = toward.normalized()
+			pitch = -0.05
+			_update_underwater(0.01)
+		"planettunnel":
+			tool_level = 2
+			var cd3: Vector3 = caves[0]["dir"]
+			var guard3 := 0
+			while not caves[0]["open"] and guard3 < 30:
+				dig_at(cd3)
+				guard3 += 1
+			var tdir := tunnel_dir(0.30)
+			player_pos = tunnel_point(0.30) + tdir * 0.05
+			var ahead3 := tunnel_point(0.62) - player_pos
+			heading = (ahead3 - tdir * ahead3.dot(tdir)).normalized()
+			pitch = -0.04
+			_update_underwater(0.01)
+		"planetuglake", "planetugswim", "planetmagma":
+			tool_level = 2
+			var cd4: Vector3 = caves[0]["dir"]
+			var guard4 := 0
+			while not caves[0]["open"] and guard4 < 30:
+				dig_at(cd4)
+				guard4 += 1
+			while plug_hp > 0:
+				dig_plug()
+			player_pos = tunnel_point(0.97) + tunnel_dir(0.97) * 0.05
+			for i in 3:
+				_physics_process(1.0 / 60.0)
+			if place == "planetmagma":
+				var pd5 := _dir_at(magma_dir(), 1.6, -3.2)
+				player_pos = pd5 * (cave_floor_r(caves[1]) + 0.05)
+				var toward5: Vector3 = magma_dir() - pd5 * pd5.dot(magma_dir())
+				heading = toward5.normalized()
+				pitch = -0.42
+				for i in 30:
+					_update_magma(0.05)
+			elif place == "planetuglake":
+				var pd4 := _dir_at(ug_lake_dir(), -5.4, -3.0)
+				player_pos = pd4 * (cave_floor_r(caves[1]) + 0.05)
+				var toward4: Vector3 = ug_lake_dir() - pd4 * pd4.dot(ug_lake_dir())
+				heading = toward4.normalized()
+				pitch = -0.20
+			else:
+				player_pos = ug_lake_dir() * (ug_lake_surface_r() - 1.9)
+				var up4 := ug_lake_dir()
+				heading = (Vector3.UP - up4 * Vector3.UP.dot(up4)).normalized()
+				pitch = -0.06
+				oxygen = 62.0
+			_update_underwater(0.01)
+			_update_fish(0.01)
 		"planetdeep":
 			tool_level = 7
 			for i in 3:
