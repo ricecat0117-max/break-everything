@@ -1966,7 +1966,7 @@ func _leg(parent: Node3D, pos: Vector3, len_: float, col: Color) -> Node3D:
 	return pivot
 
 # ---------- sheep wool (v0.134, user report: balls stuck on) ----------
-# One tuft = nine tapered ribbon strands. Each strand rises from
+# One tuft = eight rounded curl locks (v0.193 tube locks). Each strand rises from
 # the root, curls over sideways and twists as it goes, so a tuft
 # reads as a lock of curled wool from every angle. Vertex colour
 # runs dark warm root -> cream tip; alpha is flexibility for the
@@ -1983,46 +1983,50 @@ func _wool_tuft() -> ArrayMesh:
 	var indices := PackedInt32Array()
 	var wrng := RandomNumberGenerator.new()
 	wrng.seed = 20261220
-	var root_c := Color(0.70, 0.64, 0.55)
+	var root_c := Color(0.78, 0.73, 0.65)
 	var mid_c := Color(0.88, 0.83, 0.75)
-	var tip_c := Color(0.99, 0.96, 0.90)
+	var tip_c := Color(0.96, 0.93, 0.86)
 	for strand in 8:
 		var ang := TAU * float(strand) / 8.0 + wrng.randf_range(-0.3, 0.3)
 		var out := Vector3(cos(ang), 0, sin(ang))
 		var side0 := Vector3(-sin(ang), 0, cos(ang))
 		var root := out * wrng.randf_range(0.0, 0.075)
-		var length := wrng.randf_range(0.18, 0.25)
+		var length := wrng.randf_range(0.12, 0.17)
 		var tilt := wrng.randf_range(0.05, 0.35)  # lean outward
-		var curl := wrng.randf_range(0.16, 0.26)  # tip curls over
+		var curl := wrng.randf_range(0.10, 0.16)  # tip curls over
 		var curl_dir := side0 * (1.0 if strand % 2 == 0 else -1.0)
 		var twist := wrng.randf_range(3.6, 5.6) * (1.0 if strand % 3 else -1.0)
-		var width0 := wrng.randf_range(0.068, 0.090)
+		var width0 := wrng.randf_range(0.115, 0.145)
 		var base := verts.size()
 		for ring in 7:
 			var t := float(ring) / 6.0
 			var centre := root \
-				+ Vector3.UP * (length * (1.15 * t - 0.75 * t * t * t)) \
+				+ Vector3.UP * (length * (1.25 * t - 1.05 * t * t * t)) \
 				+ out * (tilt * length * 0.55 * t) \
 				+ curl_dir * (curl * 1.15 * t * t)
 			# helical wiggle: the strand spirals as it curls
 			var helix := ang + twist * t
-			centre += Vector3(cos(helix), 0, sin(helix)) * 0.052 * sin(t * PI * 0.85)
-			var ribbon := Vector3(cos(helix + PI / 2.0), 0.25 * sin(twist * t),
-				sin(helix + PI / 2.0)).normalized()
-			var w := width0 * (0.72 + 0.5 * sin(t * PI)) * (1.0 - 0.5 * t) * 0.5
+			centre += Vector3(cos(helix), 0, sin(helix)) * 0.030 * sin(t * PI * 0.85)
+			# v0.193: a rounded 5-sided tube lock, not a flat ribbon
+			# (ribbons read as paper/straw up close). Radius bulges
+			# mid-lock and rounds off at the tip; normals are radial
+			# so light wraps softly around each curl.
+			var rad := width0 * 0.72 * (0.62 + 0.55 * sin(t * PI)) \
+				* (1.0 - 0.45 * t * t)
 			var col := root_c.lerp(mid_c, clampf(t * 0.95, 0.0, 1.0)) \
 				.lerp(tip_c, clampf((t - 0.72) * 3.2, 0.0, 1.0))
 			col.a = t * t  # flexibility: root pinned, tip free
-			var nrm := (Vector3.UP * 0.75 + Vector3(-ribbon.z, 0.2, ribbon.x) * 0.45).normalized()
-			verts.append(centre - ribbon * w)
-			verts.append(centre + ribbon * w)
-			normals.append(nrm)
-			normals.append(nrm)
-			colors.append(col)
-			colors.append(col)
+			for side in 5:
+				var sa := helix + TAU * float(side) / 5.0
+				var dir := Vector3(cos(sa), 0.35 * sin(twist * t + sa), sin(sa)).normalized()
+				verts.append(centre + dir * rad)
+				normals.append(dir)
+				colors.append(col)
 		for ring in 6:
-			var a := base + ring * 2
-			indices.append_array([a, a + 1, a + 2, a + 1, a + 3, a + 2])
+			for side in 5:
+				var a := base + ring * 5 + side
+				var b := base + ring * 5 + (side + 1) % 5
+				indices.append_array([a, b, a + 5, b, b + 5, a + 5])
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = verts
@@ -4442,7 +4446,7 @@ func _update_hud() -> void:
 			shop_btn.text = "建築を頼む 家 ¥8,000"
 		else:
 			shop_btn.visible = false
-	debug_label.text = "DEBUG v0.188 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s 足元:%s" % [
+	debug_label.text = "DEBUG v0.196 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s 足元:%s" % [
 		int(radius), player_pos.length(), dir.x, dir.y, dir.z, LAYERS[lay]["name"], foot_material]
 	var open_n := 0
 	for cave in caves:

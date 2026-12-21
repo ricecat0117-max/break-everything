@@ -1,4 +1,54 @@
 extends Node3D
+## v0.196 district relocation stage 2 (162nd): the rubble
+## buy-back yard (and the helper robot's display/dock beside
+## it) moves from the SW pond side to the east shopping
+## street (23.5, 19), with the koban, gas station, pump sale
+## and equip shop. Guide arrow/ring, yard auto-sell and the
+## robot's sell trips follow RUBBLE_SHOP_POS / ROBOT_HOME.
+## v0.195 district relocation stage 1 (161st): the portable-pump
+## sale moves from the west pond to the east shopping/machine
+## district, beside the gas station (22.8, 30) - the town plan
+## puts buy-back/tools/bags/equip/pump/fuel along the east road,
+## shops only clustering there. The pump button outranks the
+## jerrycan button at the station; the pond keeps bucket use.
+## v0.194 dug-up ground cover (160th, update-report round): grass,
+## clover, flowers, reeds, ferns, mushrooms and rocks no longer
+## float over a dug hole (v0.190 inspection note). Ground-cover
+## MultiMesh instances remember the ground height they grew on;
+## when a dig lowers the terrain under them they are dug up with
+## the soil and removed, instead of hovering over the hollow.
+## v0.193 sheep wool tube locks (159th): each wool strand is now a
+## rounded 5-sided tube lock with radial normals instead of a flat
+## ribbon, so the coat reads as soft curls up close, not paper/straw
+## (v0.190 inspection note). Same coat on planet sheep.
+## v0.192 irregular chunks (158th): fracture pieces are no longer
+## flat BoxMesh plates (v0.190 inspection note: spoon soil read as
+## flat plates). Each piece keeps its real cut volume/collision/
+## rubble weight, but its mesh is a jittered-corner chunk with a
+## lumpy top, so a spoonful lands as soil clods, not tiles.
+## v0.191 underwater visibility (157th): shallow water is now
+## clear teal instead of near-black - fog density and ambient
+## light grade with eye depth (thin/bright near the surface,
+## thick/dark deep down), and fish are a little bigger with a
+## faint self-glow in their own colour so a school reads at a
+## few metres. Oxygen/drowning unchanged. Fixes the v0.190
+## inspection note "underwater shot too dark, no fish visible".
+## v0.190 total-inspection round (156th, user 2026-12-21, every
+## 0.010 before the batched push): full island+planet scenario
+## suites and a 405x720 shot set across spawn/spoon/wall/block
+## top/down-dig/guide/autosell/sheep/underwater/cave/raid/plaza/
+## windmill, then batched push v0.188 -> v0.190 and published
+## DEBUG check. Findings recorded in docs/ROADMAP.md.
+## v0.189 scenery stage 13 (155th): village windmill plot
+## (\u00a522,000) on the NW rise (-20,-13) - tapered stone/cream
+## tower built in 3 stages. On completion four real sails turn
+## with the same wind_strength that sways the grass (faster in
+## a stronger wind); smash the hub block and the sails hide
+## until villagers rebuild it, like the clock hands (v0.187).
+## v0.188 user corrections: side buttons abolished (hotbar only,
+## tap again to use), every button hit-tested in _input before
+## GUI, digging aims at the centre crosshair, and walking into
+## the buy-back yard auto-sells the bag.
 ## v0.187 landmark integrity (154th): the clock hands and the
 ## fountain water no longer float on after their blocks are
 ## smashed. Clock/fountain plot blocks are tagged with their
@@ -483,7 +533,7 @@ var dig_counts := {}        # material -> dig sounds played, selftest
 var step_accum := 0.0       # metres walked since the last footstep
 var step_side := 1.0        # alternate feet: pitch wobbles L/R
 var foot_material := "grass"  # material under the player, for DEBUG
-const ROAD_SEGMENTS := [[Vector2(0, 27), Vector2(0, -4)], [Vector2(0, 20), Vector2(-17, 12)], [Vector2(-13, 15), Vector2(-16, 24)], [Vector2(0, 20), Vector2(18, 16)], [Vector2(12, 19), Vector2(17, 28)], [Vector2(0, 20), Vector2(0, 36)], [Vector2(-6, 8), Vector2(-19, -1)], [Vector2(10, 8), Vector2(25, 6)], [Vector2(0, -4), Vector2(2, -11)], [Vector2(-8, 36), Vector2(-16, 36)], [Vector2(-24, 36), Vector2(-27, 32)], [Vector2(8, 39.4), Vector2(14, 42)], [Vector2(18, 16), Vector2(36, 14)]]  # v0.141: dirt roads sound like dirt
+const ROAD_SEGMENTS := [[Vector2(0, 27), Vector2(0, -4)], [Vector2(0, 20), Vector2(-17, 12)], [Vector2(18, 16), Vector2(23, 19)], [Vector2(0, 20), Vector2(18, 16)], [Vector2(12, 19), Vector2(17, 28)], [Vector2(0, 20), Vector2(0, 36)], [Vector2(-6, 8), Vector2(-19, -1)], [Vector2(10, 8), Vector2(25, 6)], [Vector2(0, -4), Vector2(2, -11)], [Vector2(-8, 36), Vector2(-16, 36)], [Vector2(-24, 36), Vector2(-27, 32)], [Vector2(8, 39.4), Vector2(14, 42)], [Vector2(18, 16), Vector2(36, 14)]]  # v0.141: dirt roads sound like dirt
 # siren & sheep (v0.088): patrol siren is its own wailing loop, on
 # only while the car is dispatched, louder as it closes in; a sheep
 # near the player bleats now and then
@@ -563,6 +613,12 @@ var town_built := 0         # plots finished, selftest
 var clock_hour_hand: Node3D  # v0.184 plaza clock tower hands
 var clock_min_hand: Node3D
 var clock_hub: MeshInstance3D  # v0.187 hides with the hands
+var windmill_sails: Node3D  # v0.189 sails, turn with the wind
+var windmill_done := false  # v0.189 plot completed
+var windmill_angle := 0.0
+var windmill_turned := 0.0  # lifetime radians, selftest
+var ground_cover: Array = []  # v0.194 {mm, base, ground_y, hidden}
+var veg_dug_up := 0           # ground-cover instances dug up, selftest
 var plot_blocks: Array = []  # v0.187 tagged clock/fountain blocks
 var fountain_pool: Dictionary = {}  # v0.185 plaza fountain basin water
 var fountain_t := 0.0
@@ -867,7 +923,7 @@ const BAGS := [
 	{"name": "吸引トレーラー", "cap": 9000.0, "range": 9.5, "speed": 16.0, "cost": 45000, "load": 0.12},
 	{"name": "惑星回収バキューム", "cap": 30000.0, "range": 12.0, "speed": 24.0, "cost": 200000, "load": 0.06},
 ]
-const RUBBLE_SHOP_POS := Vector2(-16.0, 26.0)  # SW yard district (v0.105)
+const RUBBLE_SHOP_POS := Vector2(23.5, 19.0)  # east shopping street (v0.196)
 var bag_level := 0
 var bag_kg := 0.0              # rubble weight inside the bag right now
 var bag_value := 0             # base yen of contents, before market
@@ -891,7 +947,7 @@ const ROBOT_CAP := 600.0
 const ROBOT_CAP2 := 1200.0  # v0.168 large-hopper upgrade
 const ROBOT_UP_COST := 9000
 const ROBOT_DRONE_COST := 16000  # v0.173 drone conversion
-const ROBOT_HOME := Vector2(-12.2, 28.6)  # display + charging dock by the yard
+const ROBOT_HOME := Vector2(17.8, 23.8)  # display + charging dock SW of the yard (v0.196)
 var robot: Node3D
 var robot_body: Node3D
 var robot_owned := false
@@ -1009,6 +1065,7 @@ const CAN_LITRES := 20.0
 const FUEL_MAX := 100.0
 const FUEL_PRICE := 30             # yen per litre; full tank = ¥3,000
 const PUMP_POS := Vector2(17.0, 30.0)  # gas station, SE district (v0.105)
+const PUMP_SALE_POS := Vector2(22.8, 30.0)  # v0.195: pump sale by the station, east district
 var notice := ""                  # short HUD message (purchase hints etc.)
 var notice_timer := 0.0
 const DOZER_COST := 30000
@@ -2600,6 +2657,36 @@ func _rebuild_terrain_region(center: Vector3, radius: float) -> void:
 			var chunk: Dictionary = terrain_chunks[cz * CHUNKS + cx]
 			_build_chunk_mesh(chunk)
 			_build_chunk_collision(chunk)
+	_sink_ground_cover(center, radius)
+
+func _sink_ground_cover(center: Vector3, radius: float) -> void:
+	# v0.194: plants/rocks whose ground was dug away go with the
+	# soil. An instance whose terrain has dropped more than a few
+	# cm below the height it grew on is removed (scaled away
+	# under the ground), so nothing hovers over a dug hollow.
+	# Terrain never rises again, so removal is permanent - the
+	# same as the soil itself being in the bag.
+	if ground_cover.is_empty():
+		return
+	var reach := radius + 1.2
+	for entry in ground_cover:
+		var mm: MultiMesh = entry["mm"]
+		var base: Array = entry["base"]
+		var ground_y: PackedFloat32Array = entry["ground_y"]
+		var hidden: Dictionary = entry["hidden"]
+		for i in base.size():
+			if hidden.has(i):
+				continue
+			var pos: Vector3 = (base[i] as Transform3D).origin
+			if absf(pos.x - center.x) > reach \
+					or absf(pos.z - center.z) > reach:
+				continue
+			if height_at(pos.x, pos.z) < ground_y[i] - 0.035:
+				hidden[i] = true
+				veg_dug_up += 1
+				mm.set_instance_transform(i, Transform3D(
+					Basis().scaled(Vector3.ONE * 0.001),
+					pos + Vector3(0, -0.6, 0)))
 
 func _update_terrain_lod(force := false) -> void:
 	# Fine 0.125 m chunks within ~30 m of the player (where digging
@@ -4126,7 +4213,7 @@ func _use_water_tool() -> void:
 
 func _near_pump_sale() -> bool:
 	return player != null and Vector2(player.position.x,
-		player.position.z).distance_to(POND_POS + Vector2(2.6, -1.6)) < 4.0
+		player.position.z).distance_to(PUMP_SALE_POS) < 4.0
 
 func _use_bucket() -> void:
 	if riding_dozer or riding_tank:
@@ -4231,17 +4318,25 @@ func _use_bucket_at(target: Vector3) -> void:
 # sea/river ends are unbounded, and a dry outlet becomes a new pool
 # that fills up. P again stops it. Empty source stops it by itself.
 func _build_pump_sale() -> void:
-	var px := POND_POS.x + 2.6
-	var pz := POND_POS.y - 1.6
+	# v0.195: east district, on a small pad beside the gas station
+	var px := PUMP_SALE_POS.x
+	var pz := PUMP_SALE_POS.y
 	var gy := height_at(px, pz)
+	_static_box(Vector3(px, gy + 0.04, pz), Vector3(2.6, 0.08, 2.2),
+		Color(0.62, 0.62, 0.6))
 	_static_box(Vector3(px, gy + 0.32, pz), Vector3(0.95, 0.64, 0.7),
 		Color(0.85, 0.3, 0.12))
 	_static_box(Vector3(px, gy + 0.78, pz), Vector3(0.6, 0.3, 0.5),
 		Color(0.2, 0.2, 0.24))
 	_static_box(Vector3(px - 0.75, gy + 0.16, pz + 0.3), Vector3(0.9, 0.3, 0.3),
 		Color(0.12, 0.35, 0.75))
+	for side in [-1.0, 1.0]:
+		_static_box(Vector3(px + side * 1.15, gy + 0.85, pz + 0.9),
+			Vector3(0.12, 1.7, 0.12), Color(0.4, 0.3, 0.2))
+	_static_box(Vector3(px, gy + 1.7, pz + 0.9), Vector3(2.6, 0.9, 0.1),
+		Color(0.55, 0.18, 0.1))
 	_sign("ポンプ ¥8,000\nバケツのアップグレード（入れ替え）", Vector3(px,
-		gy + 1.55, pz - 0.6), 0.0, 0.42)
+		gy + 1.7, pz + 0.9), 0.0, 0.34, 0.07, 2.45)
 
 # ---------- rubble bag & buy-back yard (v0.057) ----------
 func _build_rubble_shop() -> void:
@@ -4687,7 +4782,7 @@ func _build_town() -> void:
 	# no plaza disc: a mesh sheet would hide spoon dents dug in it
 	_road(Vector2(0, 27), Vector2(0, -4))            # north: houses/plots
 	_road(Vector2(0, 20), Vector2(-17, 12))          # west: market/pond
-	_road(Vector2(-13, 15), Vector2(-16, 24))        # SW: rubble yard
+	_road(Vector2(18, 16), Vector2(23, 19))          # east: rubble yard (v0.196)
 	_road(Vector2(0, 20), Vector2(18, 16))           # east: koban/vehicles
 	_road(Vector2(12, 19), Vector2(17, 28))          # SE: gas station
 	_road(Vector2(0, 20), Vector2(0, 36))            # south gate plot
@@ -4706,7 +4801,7 @@ func _build_town() -> void:
 		Color(0.42, 0.32, 0.2))
 	_static_box(Vector3(7.6, gy + 1.95, 23.5), Vector3(3.2, 1.15, 0.12),
 		Color(0.36, 0.26, 0.16))
-	_sign("広場\n西：池・買取 東：交番・給油所\n北：家・廃墟・建築予定地",
+	_sign("広場\n西：池 東：買取・交番・給油所・ポンプ\n北：家・廃墟・建築予定地",
 		Vector3(7.6, gy + 1.95, 23.58), 0.0, 0.4, 0.04, 3.0)
 	# ruins north of the plaza: broken stone walls, fallen blocks.
 	# Real destructible blocks - smash them and sell the rubble.
@@ -4831,6 +4926,10 @@ func _build_town() -> void:
 	# v0.185 scenery stage 12: plaza fountain, SE corner (NW=house, SW=robot yard)
 	_add_plot(Vector2(6.8, 24.5), "fountain", "広場の噴水", 21000,
 		"水が湧いてバケツで汲める")
+	# v0.189 scenery stage 13: windmill on the NW rise, sails
+	# turn with the real wind once built
+	_add_plot(Vector2(-20.0, -13.0), "windmill", "村の風車", 22000,
+		"羽根が回る")
 
 func _plot_specs(kind: String, c: Vector2) -> Array:
 	# [pos, size, color, hardness, wood] in build order; revealed
@@ -5549,6 +5648,46 @@ func _plot_specs(kind: String, c: Vector2) -> Array:
 				c.y + sin(ang4) * 2.05), Vector3(1.28, 0.18, 0.58),
 				ftrim, 2, false, -ang4])
 		return specs
+	if kind == "windmill":
+		# v0.189: tapered tower of real blocks; the gold hub
+		# block on the south face carries the sails (added on
+		# completion, hidden again if the hub is smashed).
+		var wstone := Color(0.58, 0.55, 0.5)
+		var wcream := Color(0.88, 0.82, 0.7)
+		var wwood := Color(0.5, 0.35, 0.2)
+		specs.append([Vector3(c.x, gy + 0.2, c.y),
+			Vector3(3.8, 0.4, 3.8), wstone.darkened(0.12), 2, false])
+		for sx in [-1.55, 1.55]:
+			for sz in [-1.55, 1.55]:
+				specs.append([Vector3(c.x + sx, gy + 0.55, c.y + sz),
+					Vector3(0.7, 0.5, 0.7), Color(0.32, 0.23, 0.15),
+					1, false])
+				specs.append([Vector3(c.x + sx, gy + 0.9, c.y + sz),
+					Vector3(0.55, 0.25, 0.55), Color(0.85, 0.4, 0.35),
+					1, true])
+		var widths := [2.9, 2.7, 2.5, 2.3, 2.1]
+		for li in widths.size():
+			specs.append([Vector3(c.x, gy + 0.95 + float(li) * 1.12, c.y),
+				Vector3(widths[li], 1.14, widths[li]),
+				wcream if li % 2 == 0 else wstone, 2, false])
+		specs.append([Vector3(c.x, gy + 1.15, c.y + 1.42),
+			Vector3(0.85, 1.7, 0.18), wwood.darkened(0.25), 1, true])
+		specs.append([Vector3(c.x, gy + 3.6, c.y + 1.22),
+			Vector3(0.6, 0.75, 0.16), Color(0.35, 0.5, 0.65), 1, false])
+		specs.append([Vector3(c.x, gy + 5.85, c.y + 1.02),
+			Vector3(0.55, 0.7, 0.16), Color(0.35, 0.5, 0.65), 1, false])
+		specs.append([Vector3(c.x, gy + 6.75, c.y),
+			Vector3(2.7, 0.45, 2.7), wwood, 1, true])
+		specs.append([Vector3(c.x, gy + 7.25, c.y),
+			Vector3(1.9, 0.55, 1.9), Color(0.62, 0.28, 0.2), 1, true])
+		specs.append([Vector3(c.x, gy + 7.8, c.y),
+			Vector3(1.1, 0.55, 1.1), Color(0.62, 0.28, 0.2), 1, true])
+		specs.append([Vector3(c.x, gy + 8.35, c.y),
+			Vector3(0.3, 0.6, 0.3), Color(0.85, 0.68, 0.25), 2, false])
+		specs.append([Vector3(c.x, gy + 6.35, c.y + 1.28),
+			Vector3(0.52, 0.52, 0.52), Color(0.85, 0.68, 0.25),
+			2, false])
+		return specs
 	if kind == "pondside":
 		# v0.179: ring of thick slabs round the pond (r=2.6,
 		# inner edge clear of the rim stones), benches south and
@@ -6136,6 +6275,9 @@ func _add_plot(c: Vector2, kind: String, plot_name: String,
 	if kind == "fountain":
 		w = 5.6
 		d = 5.6
+	if kind == "windmill":
+		w = 5.6
+		d = 5.6
 	if kind not in ["moat", "plaza", "street", "westroad", "northroad", "gardens", "southroad", "eastgate", "northgate", "houselane", "pondside", "castleroad"]:  # no sheet over roads/digging
 		# no gravel pad over the moat: it would sheet over the trench
 		var pm := _part(self, pad, Vector3(c.x, gy + 0.04, c.y),
@@ -6172,9 +6314,10 @@ func _add_plot(c: Vector2, kind: String, plot_name: String,
 			else (Vector2(-25.8, 13.8) if kind == "pondside" \
 			else (Vector2(5.2, -5.0) if kind == "castleroad" \
 			else (Vector2(3.9, 14.0) if kind == "clocktower" \
-			else (Vector2(3.9, 21.0) if kind == "fountain" \
+			else (Vector2(10.9, 24.5) if kind == "fountain" \
+			else (Vector2(-20.0, -7.6) if kind == "windmill" \
 			else (Vector2(7.5, -9.0) if kind == "castle" \
-		else Vector2(c.x, c.y + d / 2 + 1.6))))))))))))))))
+		else Vector2(c.x, c.y + d / 2 + 1.6)))))))))))))))))
 	var sgy := height_at(sign_xz.x, sign_xz.y)
 	_static_box(Vector3(sign_xz.x, sgy + 0.8, sign_xz.y),
 		Vector3(0.16, 1.6, 0.16), Color(0.4, 0.3, 0.2))
@@ -6320,7 +6463,7 @@ func _reveal_plot_stage(i: int) -> void:
 				and String(spec[5]) == "plaza_tree":
 			b.set_meta("plaza_tree", true)
 			_attach_plaza_canopy(b)
-		if String(plot["kind"]) in ["clocktower", "fountain"]:
+		if String(plot["kind"]) in ["clocktower", "fountain", "windmill"]:
 			# v0.187: remember which landmark this block holds up
 			b.set_meta("plot_kind", String(plot["kind"]))
 			b.set_meta("plot_home", spec[0])
@@ -6362,6 +6505,49 @@ func _fountain_spout_alive() -> bool:
 	var gy := height_at(6.8, 24.5)
 	return _plot_part_alive("fountain",
 		Vector3(6.8, gy + 2.62, 24.5))
+
+func _windmill_hub_alive() -> bool:
+	var gy := height_at(-20.0, -13.0)
+	return _plot_part_alive("windmill",
+		Vector3(-20.0, gy + 6.35, -13.0 + 1.28))
+
+func _make_windmill_sails(c: Vector2) -> void:
+	# v0.189: four lattice sails on the south hub; _update_windmill
+	# turns them with wind_strength, the same wind that sways grass.
+	if windmill_sails:
+		return
+	var gy := height_at(c.x, c.y)
+	windmill_sails = Node3D.new()
+	windmill_sails.position = Vector3(c.x, gy + 6.35, c.y + 1.62)
+	add_child(windmill_sails)
+	var hb := BoxMesh.new()
+	hb.size = Vector3.ONE
+	var arm := Color(0.45, 0.32, 0.18)
+	var cloth := Color(0.93, 0.89, 0.8)
+	for k in 4:
+		var blade := Node3D.new()
+		blade.rotation.z = float(k) * PI / 2.0 + 0.4
+		windmill_sails.add_child(blade)
+		_part(blade, hb, Vector3(0, 1.45, 0), arm,
+			Vector3(0.13, 2.9, 0.09))
+		_part(blade, hb, Vector3(0.52, 1.75, 0.05), cloth,
+			Vector3(0.9, 2.0, 0.05))
+		_part(blade, hb, Vector3(0.52, 2.72, 0.02), arm,
+			Vector3(0.95, 0.1, 0.07))
+		_part(blade, hb, Vector3(0.52, 0.78, 0.02), arm,
+			Vector3(0.95, 0.1, 0.07))
+
+func _update_windmill(delta: float) -> void:
+	if not windmill_done or not windmill_sails:
+		return
+	var ok := _windmill_hub_alive()
+	windmill_sails.visible = ok
+	if not ok:
+		return
+	var step := delta * (0.2 + wind_strength * 0.95)
+	windmill_angle += step
+	windmill_turned += step
+	windmill_sails.rotation.z = windmill_angle
 
 func _make_clock_hands(c: Vector2) -> void:
 	# v0.184: real hour/minute hands on the south face, pivots
@@ -6546,6 +6732,10 @@ func _update_town(delta: float) -> void:
 			elif String(plot["kind"]) == "fountain":
 				_fill_fountain(plot["pos"])
 				_show_notice("広場の噴水が完成！水が湧いてしぶきが上がる。バケツで汲める")
+			elif String(plot["kind"]) == "windmill":
+				windmill_done = true
+				_make_windmill_sails(plot["pos"])
+				_show_notice("村の風車が完成！風が強いほど羽根が速く回る")
 			elif String(plot["kind"]) == "equipshop":
 				_show_notice("装備屋が完成！防衛ロボットの高圧ノズル・大型タンク＋装甲を買える")
 			elif String(plot["kind"]) == "northfence":
@@ -9406,7 +9596,7 @@ func _use_pump_at(target: Vector3) -> void:
 	if not pump_owned:
 		var near_sale := _near_pump_sale()
 		if not near_sale:
-			_show_notice("ポンプは村の池のそばで¥%d（バケツのアップグレード）" % PUMP_COST)
+			_show_notice("ポンプは東の給油所のそばで¥%d（バケツのアップグレード）" % PUMP_COST)
 		elif money < PUMP_COST:
 			_show_notice("ポンプは¥%d（あと¥%d）壊して稼ごう" % [PUMP_COST, PUMP_COST - money])
 		else:
@@ -11968,11 +12158,13 @@ func _update_darkness(delta: float) -> void:
 	if eye_underwater:
 		var deep := clampf(water_depth / 6.0, 0.0, 1.0)
 		world_env.fog_enabled = true
-		world_env.fog_light_color = Color(0.1, 0.38, 0.45).lerp(Color(0.01, 0.08, 0.14), deep)
-		world_env.fog_density = 0.028 + water_depth * 0.010
+		# v0.192: graded by eye depth - shallow stays clear teal
+		# with fish/seaweed readable metres away, deep goes dark
+		world_env.fog_light_color = Color(0.16, 0.48, 0.52).lerp(Color(0.01, 0.08, 0.14), deep)
+		world_env.fog_density = 0.014 + water_depth * 0.007
 		world_env.background_color = world_env.fog_light_color
-		world_env.ambient_light_color = Color(0.35, 0.65, 0.7).lerp(Color(0.05, 0.2, 0.28), deep)
-		world_env.ambient_light_energy = lerpf(0.5, 0.16, deep)
+		world_env.ambient_light_color = Color(0.45, 0.75, 0.78).lerp(Color(0.05, 0.2, 0.28), deep)
+		world_env.ambient_light_energy = lerpf(0.85, 0.18, deep)
 	else:
 		world_env.fog_enabled = false
 
@@ -11992,7 +12184,8 @@ func _toggle_headlamp() -> void:
 
 # ---------- vegetation & ground detail ----------
 func _multimesh(mesh: Mesh, color: Color, transforms: Array, shadow := false,
-		wind_amp := 0.0, wind_half_h := 0.2, wind_contact := 0.0) -> MultiMesh:
+		wind_amp := 0.0, wind_half_h := 0.2, wind_contact := 0.0,
+		cover := false) -> MultiMesh:
 	if not USE_MULTIMESH or transforms.is_empty():
 		return null
 	var mm := MultiMesh.new()
@@ -12014,6 +12207,16 @@ func _multimesh(mesh: Mesh, color: Color, transforms: Array, shadow := false,
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadow \
 		else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mmi)
+	if cover:
+		# v0.194: remember where each instance grew so a dig
+		# under it can take it away with the soil
+		var gy := PackedFloat32Array()
+		gy.resize(transforms.size())
+		for i in transforms.size():
+			var o: Vector3 = (transforms[i] as Transform3D).origin
+			gy[i] = height_at(o.x, o.z)
+		ground_cover.append({"mm": mm, "base": transforms.duplicate(),
+			"ground_y": gy, "hidden": {}})
 	return mm
 
 # ---------- living wind (v0.136, realism pillar) ----------
@@ -12160,7 +12363,7 @@ func _build_vegetation() -> void:
 		for pos in _scatter(700):
 			ts.append(_xform(pos + Vector3(0, 0.24, 0),
 				Vector3(1, rng.randf_range(0.7, 1.5), 1)))
-		_multimesh(blade, shade, ts, false, 0.14, 0.17, 1.0)
+		_multimesh(blade, shade, ts, false, 0.14, 0.17, 1.0, true)
 	# 2) tall grass / reeds near water
 	var reed := CylinderMesh.new()
 	reed.radial_segments = 12  # low-poly: web FPS fix
@@ -12173,7 +12376,7 @@ func _build_vegetation() -> void:
 		if pos.y < SEA_Y + 2.2:
 			reed_ts.append(_xform(pos + Vector3(0, 0.6, 0),
 				Vector3(1, rng.randf_range(0.8, 1.4), 1)))
-	_multimesh(reed, Color(0.5, 0.62, 0.3), reed_ts, false, 0.30, 0.65, 1.0)
+	_multimesh(reed, Color(0.5, 0.62, 0.3), reed_ts, false, 0.30, 0.65, 1.0, true)
 	# 3) clover / low leafy patches: flattened spheres
 	var clover := SphereMesh.new()
 	clover.radial_segments = 14  # low-poly: web FPS fix
@@ -12186,7 +12389,7 @@ func _build_vegetation() -> void:
 	for pos in _scatter(320):
 		clover_ts.append(_xform(pos + Vector3(0, 0.06, 0),
 			Vector3(rng.randf_range(0.45, 0.85), 0.32, rng.randf_range(0.45, 0.85))))
-	_multimesh(clover, Color(0.18, 0.5, 0.24), clover_ts, false, 0.02, 0.25, 0.6)
+	_multimesh(clover, Color(0.18, 0.5, 0.24), clover_ts, false, 0.02, 0.25, 0.6, true)
 	# 4) flowers: colored heads on the grass
 	var head := SphereMesh.new()
 	head.radial_segments = 14  # low-poly: web FPS fix
@@ -12210,8 +12413,8 @@ func _build_vegetation() -> void:
 			ts.append(_xform(pos + Vector3(0, hh, 0), Vector3.ONE))
 			stem_ts.append(_xform(pos + Vector3(0, hh * 0.5, 0),
 				Vector3(1, hh / 0.34, 1)))
-		_multimesh(head, fc, ts, false, 0.22, 0.085, 1.0)
-	_multimesh(stem, Color(0.22, 0.5, 0.22), stem_ts, false, 0.11, 0.17, 1.0)
+		_multimesh(head, fc, ts, false, 0.22, 0.085, 1.0, true)
+	_multimesh(stem, Color(0.22, 0.5, 0.22), stem_ts, false, 0.11, 0.17, 1.0, true)
 	# 5) ferns in shady spots: wide flattened cones
 	var fern := CylinderMesh.new()
 	fern.radial_segments = 12  # low-poly: web FPS fix
@@ -12225,7 +12428,7 @@ func _build_vegetation() -> void:
 			continue
 		fern_ts.append(_xform(pos + Vector3(0, 0.22, 0),
 			Vector3(rng.randf_range(0.8, 1.5), 1, rng.randf_range(0.8, 1.5))))
-	_multimesh(fern, Color(0.14, 0.42, 0.26), fern_ts, false, 0.06, 0.25, 1.0)
+	_multimesh(fern, Color(0.14, 0.42, 0.26), fern_ts, false, 0.06, 0.25, 1.0, true)
 	# 6) rocks and boulders
 	var rock := SphereMesh.new()
 	rock.radial_segments = 14  # low-poly: web FPS fix
@@ -12241,7 +12444,7 @@ func _build_vegetation() -> void:
 		var sc := rng.randf_range(0.35, 1.6)
 		rock_ts.append(_xform(pos + Vector3(0, sc * 0.18, 0),
 			Vector3(sc, sc * rng.randf_range(0.55, 0.85), sc)))
-	_multimesh(rock, Color(0.48, 0.47, 0.49), rock_ts)
+	_multimesh(rock, Color(0.48, 0.47, 0.49), rock_ts, false, 0.0, 0.2, 0.0, true)
 	# 7) puddles in low flat ground: reflective discs
 	var puddle := CylinderMesh.new()
 	puddle.radial_segments = 12  # low-poly: web FPS fix
@@ -12282,7 +12485,7 @@ func _build_vegetation() -> void:
 	var cap_ts: Array = []
 	for pos in _scatter(80):
 		cap_ts.append(_xform(pos + Vector3(0, 0.16, 0), Vector3(1, 0.65, 1)))
-	_multimesh(cap, Color(0.85, 0.3, 0.25), cap_ts)
+	_multimesh(cap, Color(0.85, 0.3, 0.25), cap_ts, false, 0.0, 0.2, 0.0, true)
 	# 9) village meadow: grass, clover and flowers near spawn and houses,
 	# kept out of house footprints so the foreground is not bare green
 	var houses := [Vector2(-10, -8), Vector2(9, -12), Vector2(-4, 10),
@@ -12334,10 +12537,10 @@ func _build_vegetation() -> void:
 		else:
 			mgrass.append(_xform(pos + Vector3(0, 0.24, 0),
 				Vector3(1, rng.randf_range(0.7, 1.5), 1)))
-	_multimesh(blade, Color(0.26, 0.6, 0.22), mgrass, false, 0.14, 0.17, 1.0)
-	_multimesh(clover, Color(0.2, 0.52, 0.26), mclover, false, 0.02, 0.25, 0.6)
-	_multimesh(head, Color(0.98, 0.75, 0.35), mflower, false, 0.22, 0.085, 1.0)
-	_multimesh(stem, Color(0.22, 0.5, 0.22), mstem, false, 0.11, 0.17, 1.0)
+	_multimesh(blade, Color(0.26, 0.6, 0.22), mgrass, false, 0.14, 0.17, 1.0, true)
+	_multimesh(clover, Color(0.2, 0.52, 0.26), mclover, false, 0.02, 0.25, 0.6, true)
+	_multimesh(head, Color(0.98, 0.75, 0.35), mflower, false, 0.22, 0.085, 1.0, true)
+	_multimesh(stem, Color(0.22, 0.5, 0.22), mstem, false, 0.11, 0.17, 1.0, true)
 
 
 # ---------- sea life: fish and seaweed, only where the sea actually is ----------
@@ -12372,6 +12575,19 @@ func _fish(color: Color) -> Node3D:
 		var fn := _part(f, fin, Vector3(side * 0.16, -0.06, 0.02), color,
 			Vector3(0.3, 0.7, 1.1))
 		fn.rotation.z = side * 0.7
+	# v0.192: slightly bigger, faint glow in its own colour so
+	# fish read through teal water (eyes stay dark)
+	f.scale = Vector3.ONE * 1.35
+	for ch in f.get_children():
+		if ch is MeshInstance3D:
+			var mi := ch as MeshInstance3D
+			var base := mi.material_override as StandardMaterial3D
+			if base and base.albedo_color.get_luminance() > 0.2:
+				var gm := base.duplicate() as StandardMaterial3D
+				gm.emission_enabled = true
+				gm.emission = base.albedo_color
+				gm.emission_energy_multiplier = 0.38
+				mi.material_override = gm
 	return f
 
 func _build_sea_life() -> void:
@@ -12515,7 +12731,7 @@ func _part(parent: Node3D, mesh: Mesh, pos: Vector3, color: Color,
 	return mi
 
 # ---------- sheep wool (v0.134, user report: balls stuck on) ----------
-# One tuft = nine tapered ribbon strands. Each strand rises from
+# One tuft = eight rounded curl locks (v0.193 tube locks). Each strand rises from
 # the root, curls over sideways and twists as it goes, so a tuft
 # reads as a lock of curled wool from every angle. Vertex colour
 # runs dark warm root -> cream tip; alpha is flexibility for the
@@ -12532,46 +12748,50 @@ func _wool_tuft() -> ArrayMesh:
 	var indices := PackedInt32Array()
 	var wrng := RandomNumberGenerator.new()
 	wrng.seed = 20261220
-	var root_c := Color(0.70, 0.64, 0.55)
+	var root_c := Color(0.78, 0.73, 0.65)
 	var mid_c := Color(0.88, 0.83, 0.75)
-	var tip_c := Color(0.99, 0.96, 0.90)
+	var tip_c := Color(0.96, 0.93, 0.86)
 	for strand in 8:
 		var ang := TAU * float(strand) / 8.0 + wrng.randf_range(-0.3, 0.3)
 		var out := Vector3(cos(ang), 0, sin(ang))
 		var side0 := Vector3(-sin(ang), 0, cos(ang))
 		var root := out * wrng.randf_range(0.0, 0.075)
-		var length := wrng.randf_range(0.18, 0.25)
+		var length := wrng.randf_range(0.12, 0.17)
 		var tilt := wrng.randf_range(0.05, 0.35)  # lean outward
-		var curl := wrng.randf_range(0.16, 0.26)  # tip curls over
+		var curl := wrng.randf_range(0.10, 0.16)  # tip curls over
 		var curl_dir := side0 * (1.0 if strand % 2 == 0 else -1.0)
 		var twist := wrng.randf_range(3.6, 5.6) * (1.0 if strand % 3 else -1.0)
-		var width0 := wrng.randf_range(0.068, 0.090)
+		var width0 := wrng.randf_range(0.115, 0.145)
 		var base := verts.size()
 		for ring in 7:
 			var t := float(ring) / 6.0
 			var centre := root \
-				+ Vector3.UP * (length * (1.15 * t - 0.75 * t * t * t)) \
+				+ Vector3.UP * (length * (1.25 * t - 1.05 * t * t * t)) \
 				+ out * (tilt * length * 0.55 * t) \
 				+ curl_dir * (curl * 1.15 * t * t)
 			# helical wiggle: the strand spirals as it curls
 			var helix := ang + twist * t
-			centre += Vector3(cos(helix), 0, sin(helix)) * 0.052 * sin(t * PI * 0.85)
-			var ribbon := Vector3(cos(helix + PI / 2.0), 0.25 * sin(twist * t),
-				sin(helix + PI / 2.0)).normalized()
-			var w := width0 * (0.72 + 0.5 * sin(t * PI)) * (1.0 - 0.5 * t) * 0.5
+			centre += Vector3(cos(helix), 0, sin(helix)) * 0.030 * sin(t * PI * 0.85)
+			# v0.193: a rounded 5-sided tube lock, not a flat ribbon
+			# (ribbons read as paper/straw up close). Radius bulges
+			# mid-lock and rounds off at the tip; normals are radial
+			# so light wraps softly around each curl.
+			var rad := width0 * 0.72 * (0.62 + 0.55 * sin(t * PI)) \
+				* (1.0 - 0.45 * t * t)
 			var col := root_c.lerp(mid_c, clampf(t * 0.95, 0.0, 1.0)) \
 				.lerp(tip_c, clampf((t - 0.72) * 3.2, 0.0, 1.0))
 			col.a = t * t  # flexibility: root pinned, tip free
-			var nrm := (Vector3.UP * 0.75 + Vector3(-ribbon.z, 0.2, ribbon.x) * 0.45).normalized()
-			verts.append(centre - ribbon * w)
-			verts.append(centre + ribbon * w)
-			normals.append(nrm)
-			normals.append(nrm)
-			colors.append(col)
-			colors.append(col)
+			for side in 5:
+				var sa := helix + TAU * float(side) / 5.0
+				var dir := Vector3(cos(sa), 0.35 * sin(twist * t + sa), sin(sa)).normalized()
+				verts.append(centre + dir * rad)
+				normals.append(dir)
+				colors.append(col)
 		for ring in 6:
-			var a := base + ring * 2
-			indices.append_array([a, a + 1, a + 2, a + 1, a + 3, a + 2])
+			for side in 5:
+				var a := base + ring * 5 + side
+				var b := base + ring * 5 + (side + 1) % 5
+				indices.append_array([a, b, a + 5, b, b + 5, a + 5])
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = verts
@@ -15669,7 +15889,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.188 起動中…"
+	debug_label.text = "DEBUG v0.194 起動中…"
 	layer.add_child(debug_label)
 	# v0.188: the centre + IS the aim (user correction) - tap/hold
 	# starts digging, the crosshair point is what gets dug. Its
@@ -16128,6 +16348,8 @@ func _update_shop_button(riding: bool) -> void:
 				d = minf(d, p2.distance_to(Vector2(3.9, 14.0)))
 			elif String(plot["kind"]) == "fountain":
 				d = minf(d, p2.distance_to(Vector2(3.9, 21.0)))
+			elif String(plot["kind"]) == "windmill":
+				d = minf(d, p2.distance_to(Vector2(-20.0, -7.6)))
 			elif String(plot["kind"]) == "castle":
 				d = minf(d, p2.distance_to(Vector2(7.5, -9.0)))
 			if d < 7.0:
@@ -16138,8 +16360,8 @@ func _update_shop_button(riding: bool) -> void:
 		cands.append([2, float(near_v["dist"]), "vehicle",
 			"%sを買って乗る ¥%d" % [near_v["name"], int(near_v["cost"])]])
 	if not pump_owned:
-		d = p2.distance_to(POND_POS + Vector2(2.6, -1.6))
-		if d < 4.0:
+		d = p2.distance_to(PUMP_SALE_POS)
+		if d < 3.2:
 			cands.append([3, d, "pump", "ポンプを買う ¥%d" % PUMP_COST])
 	if not carrying_can:
 		d = p2.distance_to(PUMP_POS)
@@ -16442,6 +16664,52 @@ func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3,
 			b.queue_free())
 	return body
 
+# v0.192: irregular chunk mesh for a fracture piece. Corners are
+# jittered and the top face bulges, so thin soil slices read as
+# lumpy clods instead of flat plates. Collision/weight unchanged.
+func _chunk_mesh(size: Vector3) -> ArrayMesh:
+	var h := size * 0.5
+	var bulge := minf(size.x, size.z) * 0.55
+	var c: Array[Vector3] = []
+	for sx in [-1.0, 1.0]:
+		for sy in [-1.0, 1.0]:
+			for sz in [-1.0, 1.0]:
+				var v := Vector3(sx * h.x, sy * h.y, sz * h.z)
+				v.x += rng.randf_range(-0.22, 0.22) * size.x
+				v.z += rng.randf_range(-0.22, 0.22) * size.z
+				v.y += rng.randf_range(-0.15, 0.15) * size.y
+				if sy > 0.0:
+					v.y += rng.randf_range(0.55, 1.0) * bulge
+					v.x *= rng.randf_range(0.55, 0.9)
+					v.z *= rng.randf_range(0.55, 0.9)
+				c.append(v)
+	# index: sx outer, sy, sz inner -> c[(sx+1)/2*4+(sy+1)/2*2+(sz+1)/2]
+	var quads := [
+		[0, 1, 3, 2], [4, 6, 7, 5],  # bottom, top
+		[0, 4, 5, 1], [2, 3, 7, 6],  # z-, z+
+		[0, 2, 6, 4], [1, 5, 7, 3],  # x-, x+
+	]
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	for q in quads:
+		var a: Vector3 = c[q[0]]
+		var b: Vector3 = c[q[1]]
+		var d: Vector3 = c[q[2]]
+		var e: Vector3 = c[q[3]]
+		for tri in [[a, b, d], [a, d, e]]:
+			var n: Vector3 = (tri[1] as Vector3 - tri[0] as Vector3).cross(tri[2] as Vector3 - tri[0] as Vector3)
+			n = n.normalized() if n.length() > 0.0001 else Vector3.UP
+			for v in tri:
+				verts.append(v)
+				normals.append(n)
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
 func _fracture_block(body: RigidBody3D, center: Vector3,
 		yen_per_kg := 4.0, kg_per_m3 := 10.0, material := "") -> void:
 	if material == "":
@@ -16500,9 +16768,7 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 				pcol.shape = pshape
 				piece.add_child(pcol)
 				var pmesh := MeshInstance3D.new()
-				var pbox := BoxMesh.new()
-				pbox.size = psize
-				pmesh.mesh = pbox
+				pmesh.mesh = _chunk_mesh(psize)  # v0.192 clod, not plate
 				var pmat := _mat()
 				pmat.albedo_color = color.darkened(rng.randf_range(0.0, 0.18))
 				pmat.roughness = 0.95
@@ -16885,11 +17151,11 @@ func _show_block_damage(body: RigidBody3D, center: Vector3,
 	body.add_child(root)
 	body.set_meta("crack_root", root)
 	var dark := _mat()
-	dark.albedo_color = Color(0.42, 0.33, 0.24)
+	dark.albedo_color = Color(0.30, 0.29, 0.28)  # v0.190 gray crack, not brown splat
 	dark.roughness = 1.0
 	var dent := MeshInstance3D.new()
 	var ds := SphereMesh.new()
-	ds.radius = 0.045 + 0.045 * frac
+	ds.radius = 0.028 + 0.030 * frac
 	ds.height = ds.radius * 2.0
 	dent.mesh = ds
 	dent.scale = Vector3(1.0, 0.8, 0.16)
@@ -16897,16 +17163,26 @@ func _show_block_damage(body: RigidBody3D, center: Vector3,
 	root.add_child(dent)
 	var crack_len := 0.08 + 0.20 * frac
 	for i in 7:
+		# v0.190: each crack is two thin segments with a bend, so
+		# it reads as a jagged crack, not straight spider legs
 		var ang := float(i) / 7.0 * TAU + 0.4 * sin(float(i) * 2.7)
-		var seg := MeshInstance3D.new()
-		var bm := BoxMesh.new()
 		var l := crack_len * (0.55 + 0.45 * absf(sin(float(i) * 1.9)))
-		bm.size = Vector3(l, 0.006 + 0.005 * frac, 0.010)
-		seg.mesh = bm
-		seg.material_override = dark
-		seg.position = Vector3(cos(ang), sin(ang), 0.004) * (l * 0.5)
-		seg.rotation.z = ang
-		root.add_child(seg)
+		var bend := 0.45 * sin(float(i) * 3.1)
+		var p0 := Vector2.ZERO
+		var p1 := Vector2(cos(ang), sin(ang)) * (l * 0.55)
+		var p2 := p1 + Vector2(cos(ang + bend), sin(ang + bend)) * (l * 0.45)
+		for pair in [[p0, p1], [p1, p2]]:
+			var a: Vector2 = pair[0]
+			var b: Vector2 = pair[1]
+			var seg := MeshInstance3D.new()
+			var bm := BoxMesh.new()
+			bm.size = Vector3(a.distance_to(b), 0.0035 + 0.003 * frac, 0.008)
+			seg.mesh = bm
+			seg.material_override = dark
+			var mid := (a + b) * 0.5
+			seg.position = Vector3(mid.x, mid.y, 0.004)
+			seg.rotation.z = (b - a).angle()
+			root.add_child(seg)
 	# face darkens with damage (base colour remembered once)
 	for ch in body.get_children():
 		if ch is MeshInstance3D and (ch as MeshInstance3D).material_override is StandardMaterial3D:
@@ -17666,6 +17942,7 @@ func _physics_process(delta: float) -> void:
 	_update_villagers(delta)
 	_update_town(delta)
 	_update_fountain(delta)
+	_update_windmill(delta)
 	_update_gates(delta)
 	_update_guard(delta)
 	_update_monsters(delta)
@@ -17699,7 +17976,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.188 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.194 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -17826,7 +18103,7 @@ func _run_selftest() -> void:
 	var root_dark := false
 	var tip_bright := false
 	for c in tcols:
-		if c.a < 0.05 and c.r < 0.75:
+		if c.a < 0.05 and c.r < 0.82:
 			root_dark = true
 		if c.a > 0.9 and c.r > 0.88:
 			tip_bright = true
@@ -17842,6 +18119,9 @@ func _run_selftest() -> void:
 		coat_instances += (c as MultiMeshInstance3D).multimesh.instance_count
 	check.call("sheep coat layered tufts (%d)" % coat_instances,
 		coat_instances >= 200)
+	var tuft_verts: PackedVector3Array = _wool_tuft().surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
+	check.call("wool locks are rounded tubes (%d verts)" % tuft_verts.size(),
+		tuft_verts.size() == 8 * 7 * 5)
 	# sway spring: walking makes the coat trail, then it settles
 	var sway_mob: Dictionary = first_sheep
 	for i in 40:
@@ -18051,7 +18331,7 @@ func _run_selftest() -> void:
 	check.call("eye underwater in the sea, oxygen drains (%.0f)" % oxygen,
 		eye_underwater and oxygen < 96.0)
 	_update_darkness(1.0)
-	check.call("underwater fog on, teal", world_env.fog_enabled and world_env.fog_density > 0.03)
+	check.call("underwater fog on, teal", world_env.fog_enabled and world_env.fog_density > 0.01)
 	player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
 	_update_underwater(2.0)
 	_update_darkness(1.0)
@@ -18416,14 +18696,16 @@ func _run_selftest() -> void:
 		bucket_litres == BUCKET_MAX
 		and absf(float(pond["volume"]) - (pond_vol0 - BUCKET_MAX)) < 0.01)
 	bucket_litres = 0.0
-	# portable pump (v0.047): buy at the pond, drain it into a new pool
-	player.position = Vector3(POND_POS.x + 2.6, height_at(POND_POS.x + 2.6, POND_POS.y - 1.6) + 1.0, POND_POS.y - 1.6)
+	# portable pump (v0.047, sale moved east v0.195): buy beside
+	# the gas station, then drain the pond into a new pool
+	player.position = Vector3(PUMP_SALE_POS.x, height_at(PUMP_SALE_POS.x, PUMP_SALE_POS.y) + 1.0, PUMP_SALE_POS.y)
 	money = PUMP_COST - 1
 	_use_pump_at(Vector3(POND_POS.x, _pool_surface_y(pond), POND_POS.y))
 	check.call("pump not bought when short of money", not pump_owned)
 	money = PUMP_COST + 2000
 	_use_pump_at(Vector3(POND_POS.x, _pool_surface_y(pond), POND_POS.y))
-	check.call("pump bought beside the pond", pump_owned and money == 2000)
+	check.call("pump bought beside the gas station", pump_owned and money == 2000)
+	player.position = Vector3(POND_POS.x + 2.6, height_at(POND_POS.x + 2.6, POND_POS.y - 1.6) + 1.0, POND_POS.y - 1.6)
 	var pond_before_pump := float(pond["volume"])
 	_use_pump_at(Vector3(POND_POS.x, _pool_surface_y(pond), POND_POS.y))
 	check.call("pump intake set on the pond", pump_state == 1)
@@ -20070,9 +20352,9 @@ func _run_selftest() -> void:
 	_update_context_buttons()
 	check.call("shop button gone after leaving", not shop_btn.visible)
 	# pump sale, jerrycan, night-market stall, vehicle sale
-	player.position = Vector3(POND_POS.x + 2.6,
-		height_at(POND_POS.x + 2.6, POND_POS.y - 1.6) + 0.2,
-		POND_POS.y - 1.6)
+	player.position = Vector3(PUMP_SALE_POS.x,
+		height_at(PUMP_SALE_POS.x, PUMP_SALE_POS.y) + 0.2,
+		PUMP_SALE_POS.y)
 	_update_context_buttons()
 	check.call("pump buy button at pump sale (%s)" % shop_btn.text,
 		shop_btn.visible and shop_btn.text.begins_with("ポンプを買う ¥"))
@@ -20311,7 +20593,7 @@ func _run_selftest() -> void:
 		and RUBBLE_SHOP_POS.distance_to(Vector2(0, 27)) > 10.0
 		and MARKET_SPOTS[0].distance_to(Vector2(0, 20)) > 10.0)
 	check.call("building plots marked (%d)" % town_plots.size(),
-		town_plots.size() == 26)  # v0.185 fountain plot added
+		town_plots.size() == 27)  # v0.189 windmill plot added
 	money = 20000
 	player.position = Vector3(-9, height_at(-9, 2.5) + 0.2, 2.5)
 	_update_context_buttons()
@@ -22145,7 +22427,7 @@ func _run_selftest() -> void:
 		player.velocity = Vector3.ZERO
 		yaw = 0.0
 		var gard_top_y := player.position.y
-		for i in 360:
+		for i in 720:
 			_walk(1.0 / 60.0, Vector2(0, -1))
 			await get_tree().physics_frame
 			gard_top_y = maxf(gard_top_y, player.position.y)
@@ -23066,8 +23348,8 @@ func _run_selftest() -> void:
 	else:
 		check.call("scenario fountain plot exists", false)
 	# ---- v0.186 scenario part 25: yard button priority as played.
-	# South side of the yard is also inside the stone-wall plot's
-	# 7 m button range. Selling there must hand straight over to
+	# South side of the (east, v0.196) yard, near the equip shop.
+	# Selling there must hand straight over to
 	# the eco-bag guide purchase (real touch tap, and NO manual
 	# _update_guide call in between -- that call is what masked
 	# the one-frame stale guide kind), then to the scoop guide.
@@ -23079,7 +23361,9 @@ func _run_selftest() -> void:
 	bag_value = 600
 	bag_contents.clear()
 	smithy_timer = 9999.0
-	player.position = Vector3(-14.0, height_at(-14.0, 30.0) + 0.2, 30.0)
+	player.position = Vector3(RUBBLE_SHOP_POS.x - 1.0,
+		height_at(RUBBLE_SHOP_POS.x - 1.0, RUBBLE_SHOP_POS.y + 3.4) + 0.2,
+		RUBBLE_SHOP_POS.y + 3.4)
 	player.velocity = Vector3.ZERO
 	guide_kind = "sell"  # stale on purpose, as on the press frame
 	_update_context_buttons()
@@ -23088,8 +23372,7 @@ func _run_selftest() -> void:
 	await _test_tap_button(shop_btn, true)
 	_update_context_buttons()  # no _update_guide: the real sequence
 	var yp_bag_btn: bool = shop_btn.visible \
-		and shop_btn.text.contains("エコバッグ") \
-		and not shop_btn.text.contains("石壁")
+		and shop_btn.text.contains("エコバッグ")
 	await _test_tap_button(shop_btn, true)
 	_update_context_buttons()
 	var yp_tool_btn: bool = bag_level == 1 and shop_btn.visible \
@@ -23100,7 +23383,7 @@ func _run_selftest() -> void:
 	bag_value = 0
 	_update_context_buttons()
 	var yp_plot_btn: bool = shop_btn.visible \
-		and shop_btn.text.contains("石壁")
+		and shop_btn.text.contains("リュック")
 	bag_kg = 10.0
 	bag_value = 150
 	_update_context_buttons()
@@ -23253,7 +23536,9 @@ func _run_selftest() -> void:
 	bag_kg = 10.0
 	bag_value = 150
 	bag_contents = {"土": {"kg": 10.0, "yen": 150}}
-	player.position = Vector3(-14.0, height_at(-14.0, 30.0) + 0.2, 30.0)
+	player.position = Vector3(RUBBLE_SHOP_POS.x - 1.0,
+		height_at(RUBBLE_SHOP_POS.x - 1.0, RUBBLE_SHOP_POS.y + 3.4) + 0.2,
+		RUBBLE_SHOP_POS.y + 3.4)
 	yard_sell_t = 0.0
 	_update_yard_autosell(0.2)
 	var no_early_sell: bool = bag_kg == 10.0 and money == 0
@@ -23269,6 +23554,252 @@ func _run_selftest() -> void:
 		not dup_found and slot2_selected and slot3_selected
 		and torch_placed and cross_green and centre_dug
 		and no_early_sell and auto_sold and no_refire)
+	# ---- v0.189 scenario part 27: windmill as played.
+	# Sign approach -> too poor -> pay -> 3 stages -> sails turn
+	# faster in stronger wind -> smash hub -> sails hide.
+	var wm_i := -1
+	for i in town_plots.size():
+		if String(town_plots[i]["kind"]) == "windmill":
+			wm_i = i
+	if wm_i >= 0:
+		var wm_specs := (town_plots[wm_i]["specs"] as Array).size()
+		money = 3000
+		bag_kg = 0.0
+		smithy_timer = 9999.0
+		player.position = Vector3(-20.0,
+			height_at(-20.0, -8.8) + 0.2, -8.8)
+		player.velocity = Vector3.ZERO
+		_update_context_buttons()
+		var wm_btn: bool = shop_btn.visible \
+			and shop_btn.text.contains("村の風車")
+		_press_shop_btn()
+		var wm_poor: bool = wm_btn and money == 3000 \
+			and int(town_plots[wm_i]["state"]) == 0
+		money = 23000
+		_update_context_buttons()
+		_press_shop_btn()
+		var wm_started: bool = money == 1000 \
+			and int(town_plots[wm_i]["state"]) == 1
+		if not villagers.is_empty():
+			villagers[0]["build"] = wm_i
+			(villagers[0]["node"] as Node3D).position = Vector3(-20.0,
+				height_at(-20.0, -13.0) + 0.2, -13.0)
+		var wm_shown: Array = []
+		for stage_i in 3:
+			_update_town(6.1)
+			wm_shown.append(int(town_plots[wm_i]["shown"]))
+		var wm_sign_text := ""
+		for label in town_plots[wm_i]["sign"]:
+			wm_sign_text = (label as Label3D).text
+		wind_strength = 1.2
+		var wm_turn0 := windmill_turned
+		_update_windmill(1.0)
+		var wm_fast := windmill_turned - wm_turn0
+		wind_strength = 0.1
+		wm_turn0 = windmill_turned
+		_update_windmill(1.0)
+		var wm_slow := windmill_turned - wm_turn0
+		var wm_sails_ok: bool = windmill_done and windmill_sails \
+			and windmill_sails.visible and wm_fast > 1.2 \
+			and wm_slow < 0.4 and wm_fast > wm_slow * 3.0
+		_explode_blocks(Vector3(-20.0,
+			height_at(-20.0, -13.0) + 6.35, -13.0 + 1.28), 0.4, 99, -1)
+		_update_windmill(0.1)
+		var wm_hidden: bool = windmill_sails \
+			and not windmill_sails.visible
+		player.position = Vector3(-20.0,
+			height_at(-20.0, -9.2) + 0.2, -9.2)
+		player.velocity = Vector3.ZERO
+		for i in 40:
+			_physics_process(1.0 / 60.0)
+		var wm_ground_y := player.position.y
+		player.velocity.y = 5.5
+		var wm_jump_y := wm_ground_y
+		for i in 30:
+			_physics_process(1.0 / 60.0)
+			wm_jump_y = maxf(wm_jump_y, player.position.y)
+		_update_context_buttons()
+		check.call("scenario windmill stages %s specs=%d fast=%.2f slow=%.2f hidden=%s jump=%.2f" \
+			% [str(wm_shown), wm_specs, wm_fast, wm_slow,
+			str(wm_hidden), wm_jump_y - wm_ground_y],
+			wm_poor and wm_started and wm_sails_ok and wm_hidden \
+			and int(town_plots[wm_i]["state"]) == 2 \
+			and int(town_plots[wm_i]["shown"]) == wm_specs \
+			and wm_shown[0] > 0 \
+			and wm_shown[0] < wm_shown[1] \
+			and wm_shown[1] < wm_shown[2] \
+			and wm_sign_text.contains("完成") \
+			and wm_jump_y > wm_ground_y + 0.5 \
+			and not (shop_btn.visible \
+				and shop_btn.text.contains("風車")))
+	else:
+		check.call("scenario windmill plot exists", false)
+	# ---- v0.190 scenario part 28 (total inspection): the
+	# fountain sign stands east of its plot, clear of the spawn
+	# view (it used to fill the right of the spawn frame), and a
+	# wall crack decal is thin gray segments, not a brown splat.
+	var ft_sign_x := -999.0
+	for i in town_plots.size():
+		if String(town_plots[i]["kind"]) == "fountain":
+			for label in town_plots[i]["sign"]:
+				ft_sign_x = (label as Label3D).global_position.x
+	var crack_ok := false
+	var probe := _block(Vector3(0, height_at(0, 27) + 3.0, 27),
+		Vector3(0.5, 0.5, 0.5), Color(0.9, 0.9, 0.88), 1.0)
+	_show_block_damage(probe, probe.position + Vector3(0, 0, 0.26),
+		Vector3(0, 0, 1), 0.5)
+	if probe.has_meta("crack_root"):
+		var croot: Node = probe.get_meta("crack_root")
+		var thin := 0
+		for ch in croot.get_children():
+			if ch is MeshInstance3D and (ch as MeshInstance3D).mesh is BoxMesh:
+				var bsz: Vector3 = ((ch as MeshInstance3D).mesh as BoxMesh).size
+				if bsz.y < 0.008:
+					thin += 1
+		crack_ok = thin >= 10
+	probe.queue_free()
+	check.call("scenario inspection fountain_sign_x=%.1f crack_thin=%s" \
+		% [ft_sign_x, str(crack_ok)],
+		ft_sign_x > 10.0 and crack_ok)
+	# ---- v0.192 scenario part 29: underwater visibility grades
+	# with eye depth (shallow clear/bright, deep thick/dark),
+	# and fish carry their faint glow material.
+	player.position = Vector3(72.0, -1.1, 34.0)  # eye ~0.9m under
+	oxygen = 100.0
+	_update_underwater(0.1)
+	_update_darkness(1.0)
+	var uw_shallow_fog := world_env.fog_density
+	var uw_shallow_amb := world_env.ambient_light_energy
+	var uw_shallow_depth := water_depth
+	player.position = Vector3(72.0, -6.5, 34.0)  # eye ~6.3m under
+	_update_underwater(0.1)
+	_update_darkness(1.0)
+	var uw_deep_fog := world_env.fog_density
+	var uw_deep_amb := world_env.ambient_light_energy
+	var fish_glow := false
+	if not fish.is_empty():
+		var fnode: Node3D = fish[0]["node"]
+		for ch in fnode.get_children():
+			if ch is MeshInstance3D:
+				var fm := (ch as MeshInstance3D).material_override as StandardMaterial3D
+				if fm and fm.emission_enabled and fm.emission_energy_multiplier > 0.2:
+					fish_glow = true
+	check.call("scenario underwater shallow fog=%.3f amb=%.2f deep fog=%.3f amb=%.2f glow=%s" \
+		% [uw_shallow_fog, uw_shallow_amb, uw_deep_fog, uw_deep_amb, str(fish_glow)],
+		uw_shallow_depth > 0.3 and uw_shallow_fog < 0.025 and uw_shallow_amb > 0.6 \
+		and uw_deep_fog > uw_shallow_fog + 0.02 and uw_deep_amb < 0.35 and fish_glow)
+	# ---- v0.192 scenario part 30: spoon soil lands as lumpy
+	# clods, not flat plates (v0.190 inspection note). Dig once
+	# with the spoon and measure the new pieces' mesh extents.
+	player.position = Vector3(-3.15, height_at(-3.15, 25.95) + 0.2, 25.95)
+	var frag_ids30 := {}
+	for f30 in fragments:
+		if is_instance_valid(f30):
+			frag_ids30[f30.get_instance_id()] = true
+	var dig30 := Vector3(-6.2, height_at(-6.2, 23.8), 23.8)
+	player.position = Vector3(-5.9, height_at(-5.9, 25.2) + 0.2, 25.2)
+	_explode(dig30, float(TOOLS[0]["radius"]), int(TOOLS[0]["power"]), 0, 0.0)
+	var clods := 0
+	var plates := 0
+	for piece30 in fragments:
+		if is_instance_valid(piece30) and frag_ids30.has(piece30.get_instance_id()):
+			continue
+		if not is_instance_valid(piece30):
+			continue
+		for ch30 in piece30.get_children():
+			if ch30 is MeshInstance3D and (ch30 as MeshInstance3D).mesh is ArrayMesh:
+				var aabb30: AABB = (ch30 as MeshInstance3D).mesh.get_aabb()
+				var ratio30 := aabb30.size.y / maxf(0.01, minf(aabb30.size.x, aabb30.size.z))
+				if ratio30 > 0.45:
+					clods += 1
+				else:
+					plates += 1
+	check.call("scenario spoon clods not plates (clods=%d plates=%d)" \
+		% [clods, plates], clods >= 3 and plates == 0)
+	# ---- v0.194 scenario part 31: ground cover dug up with the
+	# soil, nothing floats over the hollow (v0.190 note). Dig a
+	# wide scoop in the meadow and check every still-visible
+	# cover instance near it still sits on its own ground.
+	var veg_before := veg_dug_up
+	var veg_at := Vector3(-12.0, height_at(-12.0, 24.0), 24.0)
+	_explode(veg_at, 2.4, 4, 3, 0.0)
+	var floaters := 0
+	var near_cover := 0
+	for entry31 in ground_cover:
+		var base31: Array = entry31["base"]
+		var gy31: PackedFloat32Array = entry31["ground_y"]
+		var hid31: Dictionary = entry31["hidden"]
+		for i31 in base31.size():
+			var p31: Vector3 = (base31[i31] as Transform3D).origin
+			if Vector2(p31.x - veg_at.x, p31.z - veg_at.z).length() > 3.0:
+				continue
+			near_cover += 1
+			if not hid31.has(i31) \
+					and height_at(p31.x, p31.z) < gy31[i31] - 0.035:
+				floaters += 1
+	check.call("scenario dug cover removed (dug_up=%d near=%d floaters=%d)" \
+		% [veg_dug_up - veg_before, near_cover, floaters],
+		veg_dug_up > veg_before and floaters == 0)
+	# ---- v0.195 scenario part 32: pump sale relocated east.
+	# At the old pond spot no pump button; at the gas-station
+	# pad the pump button wins over the jerrycan button and
+	# buying replaces the bucket in the water slot.
+	pump_owned = false
+	carrying_can = false
+	money = PUMP_COST
+	player.position = Vector3(POND_POS.x + 2.6,
+		height_at(POND_POS.x + 2.6, POND_POS.y - 1.6) + 0.2,
+		POND_POS.y - 1.6)
+	_update_context_buttons()
+	var pond_btn32: String = shop_btn.text if shop_btn.visible else ""
+	player.position = Vector3(PUMP_SALE_POS.x - 1.3,
+		height_at(PUMP_SALE_POS.x - 1.3, PUMP_SALE_POS.y) + 0.2,
+		PUMP_SALE_POS.y)
+	_update_context_buttons()
+	var east_btn32: String = shop_btn.text if shop_btn.visible else ""
+	_press_shop_btn()
+	check.call("scenario pump sale east (pond=%s east=%s owned=%s)" \
+		% [pond_btn32, east_btn32, pump_owned],
+		not pond_btn32.begins_with("ポンプを買う")
+		and east_btn32.begins_with("ポンプを買う ¥")
+		and pump_owned and money == 0
+		and PUMP_SALE_POS.x > 20.0
+		and PUMP_SALE_POS.distance_to(Vector2(0, 27)) > 20.0)
+	# ---- v0.196 scenario part 33: buy-back yard relocated east.
+	# At the old SW spot no sell/bag button and no auto-sell;
+	# at the east yard a full bag auto-sells on entry, the
+	# guide then offers the eco-bag, and the robot dock sits
+	# beside the yard in the east district.
+	bag_level = 0
+	tool_level = 0
+	money = 0
+	bag_kg = 40.0
+	bag_value = 600
+	bag_contents = {"土": {"kg": 40.0, "yen": 600}}
+	player.position = Vector3(-16.0, height_at(-16.0, 26.0) + 0.2, 26.0)
+	yard_sell_t = 0.0
+	_update_yard_autosell(0.6)
+	_update_context_buttons()
+	var old_btn33: String = shop_btn.text if shop_btn.visible else ""
+	var old_kept33: bool = bag_kg > 39.0 and money == 0
+	player.position = Vector3(RUBBLE_SHOP_POS.x - 1.0,
+		height_at(RUBBLE_SHOP_POS.x - 1.0, RUBBLE_SHOP_POS.y + 3.4) + 0.2,
+		RUBBLE_SHOP_POS.y + 3.4)
+	yard_sell_t = 0.0
+	_update_yard_autosell(0.6)
+	_update_guide(0.0)
+	_update_context_buttons()
+	var east_btn33: String = shop_btn.text if shop_btn.visible else ""
+	check.call("scenario yard east (old=%s kept=%s money=%d bag=%.1f btn=%s guide=%s)" \
+		% [old_btn33, old_kept33, money, bag_kg, east_btn33, guide_kind],
+		old_kept33
+		and not old_btn33.begins_with("自動売却")
+		and not old_btn33.begins_with("買う エコバッグ")
+		and money > 0 and bag_kg < 0.05
+		and east_btn33.begins_with("買う エコバッグ")
+		and RUBBLE_SHOP_POS.x > 20.0
+		and ROBOT_HOME.distance_to(RUBBLE_SHOP_POS) < 8.0
+		and ROBOT_HOME.x > 15.0)
 	bag_kg = 0.0
 	bag_value = 0
 	bag_contents.clear()
@@ -23656,11 +24187,11 @@ func _take_shot(place: String) -> void:
 			# one real dig at close range: the hollow itself is the
 			# subject, spoon in hand at the edge of the frame
 			tool_level = 0 if place == "spoon" else 1
-			var dig_at := Vector3(2.4, height_at(2.4, 23.5), 23.5)  # grass, not the road (v0.105)
+			var dig_at := Vector3(-3.4, height_at(-3.4, 24.6), 24.6)  # v0.190 clear west grass (fountain pad covered old spot)
 			_explode(dig_at, float(TOOLS[tool_level]["radius"]),
 				int(TOOLS[tool_level]["power"]), tool_level, 0.0)
-			player.position = Vector3(2.65,
-				height_at(2.65, 24.85) + 0.2, 24.85)
+			player.position = Vector3(-3.15,
+				height_at(-3.15, 25.95) + 0.2, 25.95)
 			yaw = 0.15
 			pitch = -0.92
 			if help_label:
@@ -23752,9 +24283,22 @@ func _take_shot(place: String) -> void:
 			player.position = Vector3(SHAFT_POS.x + 11.0, 6.5, SHAFT_POS.y)
 			yaw = PI / 2.0
 		"underwater":
-			player.position = Vector3(72.0, -2.6, 34.0)
-			yaw = 0.5
-			pitch = -0.08
+			# v0.192: frame a real fish a few metres away so the
+			# shot proves fish read through shallow teal water
+			var fpos := Vector3(72.0, -0.4, 30.0)
+			if not fish.is_empty():
+				# node sits at origin until the first physics tick;
+				# place it on its swim circle like _physics_process
+				var fc: Vector3 = fish[0]["center"]
+				var fph: float = fish[0]["phase"]
+				var fr: float = fish[0]["radius"]
+				fpos = fc + Vector3(cos(fph) * fr, 0.0, sin(fph) * fr)
+				(fish[0]["node"] as Node3D).position = fpos
+			player.position = fpos + Vector3(2.8, -2.3, 2.8)
+			yaw = atan2(-(fpos.x - player.position.x),
+				-(fpos.z - player.position.z))
+			pitch = 0.16
+			_update_context_buttons()
 			oxygen = 62.0
 			_update_underwater(0.5)
 			_update_darkness(1.0)
@@ -24649,11 +25193,13 @@ func _take_shot(place: String) -> void:
 		"pumpbuy":
 			pump_owned = false
 			money = 9000
-			player.position = Vector3(POND_POS.x + 2.6,
-				height_at(POND_POS.x + 2.6, POND_POS.y + 1.6) + 0.2,
-				POND_POS.y + 1.6)
-			yaw = 0.0
+			player.position = Vector3(PUMP_SALE_POS.x - 0.6,
+				height_at(PUMP_SALE_POS.x - 0.6, PUMP_SALE_POS.y + 3.4) + 0.2,
+				PUMP_SALE_POS.y + 3.4)
+			yaw = atan2(-(PUMP_SALE_POS.x - player.position.x),
+				-(PUMP_SALE_POS.y - player.position.z))
 			pitch = -0.25
+			_update_context_buttons()
 		"canbuybtn":
 			carrying_can = false
 			money = 1000
@@ -24761,7 +25307,7 @@ func _take_shot(place: String) -> void:
 				mn.position = Vector3(spots[i].x,
 					height_at(spots[i].x, spots[i].y), spots[i].y)
 				mn.rotation.y = PI
-			player.position = Vector3(-4.0, height_at(-4.0, 45.0) + 2.6, 45.0)
+			player.position = Vector3(0.0, height_at(0.0, 45.0) + 2.6, 45.0)  # v0.190 gate road axis, clear of canopies
 			yaw = 0.0
 			pitch = -0.16
 			_update_daynight(0.0)
@@ -25617,6 +26163,40 @@ func _take_shot(place: String) -> void:
 					-(24.5 - player.position.z))
 				pitch = -0.12
 			_update_context_buttons()
+		"windmillbefore", "windmill", "windmillsign":
+			# v0.189 scenery stage 13: windmill before/after
+			if place == "windmill":
+				var wmi := -1
+				for i in town_plots.size():
+					if String(town_plots[i]["kind"]) == "windmill":
+						wmi = i
+				money = 23000
+				_start_build(wmi)
+				for v in villagers:
+					if int(v.get("build", -1)) == wmi:
+						(v["node"] as Node3D).position = Vector3(-20.0,
+							height_at(-20.0, -13.0) + 0.2, -13.0)
+				for stage_i in 3:
+					_update_town(6.1)
+				wind_strength = 1.0
+				for i in 30:
+					_update_windmill(1.0 / 30.0)
+			money = 100
+			bag_kg = 0.0
+			bag_level = 1
+			if place == "windmillsign":
+				player.position = Vector3(-17.0,
+					height_at(-17.0, -4.6) + 0.6, -4.6)
+				yaw = atan2(-(-20.0 - player.position.x),
+					-(-7.6 - player.position.z))
+				pitch = -0.14
+			else:
+				player.position = Vector3(-13.5,
+					height_at(-13.5, -5.0) + 1.6, -5.0)
+				yaw = atan2(-(-20.0 - player.position.x),
+					-(-13.0 - player.position.z))
+				pitch = 0.02
+			_update_context_buttons()
 		"equipshop", "equipfight":
 			# v0.166: built equip shop with its goods and buy
 			# button; then the fully equipped guard spraying
@@ -25939,8 +26519,10 @@ func _take_shot(place: String) -> void:
 			guide_kind = "sell"  # stale, as on the press frame
 			if help_label:
 				help_label.visible = false
-			player.position = Vector3(-14.0,
-				height_at(-14.0, 30.0) + 0.2, 30.0)
+			player.position = Vector3(RUBBLE_SHOP_POS.x - 1.0,
+				height_at(RUBBLE_SHOP_POS.x - 1.0,
+					RUBBLE_SHOP_POS.y + 3.4) + 0.2,
+				RUBBLE_SHOP_POS.y + 3.4)
 			yaw = atan2(-(RUBBLE_SHOP_POS.x - player.position.x),
 				-(RUBBLE_SHOP_POS.y - player.position.z))
 			pitch = -0.22
@@ -25971,6 +26553,16 @@ func _take_shot(place: String) -> void:
 			yard_sell_t = 0.0
 			_update_yard_autosell(0.5)
 			_update_context_buttons()
+		"vegdig":
+			# v0.194: wide scoop in the meadow - no grass, clover
+			# or flowers hovering over the hollow
+			var veg_shot := Vector3(-12.0, height_at(-12.0, 24.0), 24.0)
+			_explode(veg_shot, 3.6, 6, 4, 0.0)
+			player.position = Vector3(-10.3,
+				height_at(-10.3, 26.4) + 0.9, 26.4)
+			yaw = atan2(-(veg_shot.x - player.position.x),
+				-(veg_shot.z - player.position.z))
+			pitch = -0.55
 		"vault":
 			player.position = Vector3(-54.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
@@ -25989,7 +26581,7 @@ func _take_shot(place: String) -> void:
 	if place.begins_with("sheep"):
 		_set_hand_views_visible(false)
 	if debug_label:
-		debug_label.text = "DEBUG v0.188 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.196 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			_step_material(player.position.x, player.position.z),
 			mobs.size(), fish.size()]
