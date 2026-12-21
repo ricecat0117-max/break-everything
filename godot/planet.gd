@@ -1886,8 +1886,17 @@ func _build_props() -> void:
 	roof2.rotation.x = -0.6
 	_box(house, Vector3(1.0, 2.0, 0.15), Vector3(0, 1.0, -2.3), Color(0.45, 0.3, 0.18))
 	mobs.clear()
-	for i in 5:
-		_spawn_sheep(_dir_at(base, rng.randf_range(-7, 7), rng.randf_range(6, 16)))
+	# v0.181 (user report: sheep crowd the spawn): five pasture
+	# homes well away from the spawn plaza and the shop/plot/lake
+	# districts, each sheep jittered inside its own home range
+	for home_off in [Vector2(-26.0, 22.0), Vector2(24.0, 24.0),
+			Vector2(-32.0, -6.0), Vector2(34.0, -2.0),
+			Vector2(-4.0, -34.0)]:
+		var home_dir := _dir_at(base, home_off.x, home_off.y)
+		var ang := rng.randf_range(0.0, TAU)
+		var rad := sqrt(rng.randf()) * 4.5
+		_spawn_sheep(_dir_at(home_dir, cos(ang) * rad, sin(ang) * rad),
+			home_dir)
 	# villagers walk real routes between the districts (plaza/shop/plot/house)
 	_spawn_villager(_dir_at(base, 2.0, 7.0), Color(0.25, 0.5, 0.85),
 		[_dir_at(base, 1.0, 5.0), _dir_at(base, 13.0, 5.5), _dir_at(base, 1.0, 5.0),
@@ -2179,7 +2188,7 @@ func _wool_sway(m: Dictionary, delta: float, local_vel: Vector3,
 		(mat as ShaderMaterial).set_shader_parameter("wind", wind)
 
 
-func _spawn_sheep(dir: Vector3) -> void:
+func _spawn_sheep(dir: Vector3, home_dir := Vector3.ZERO) -> void:
 	var node := Node3D.new()
 	props_root.add_child(node)
 	# v0.134 coat: layered curl tufts, not spheres (head faces -z)
@@ -2264,7 +2273,9 @@ func _spawn_sheep(dir: Vector3) -> void:
 		"speed": 0.0, "timer": rng.randf_range(0.5, 3.0), "state": "graze",
 		"legs": legs, "head": head, "ears": ears, "eyes": eyes,
 		"route": [], "route_i": 0, "look_cool": 0.0,
-		"phase": rng.randf_range(0, TAU), "wool_mats": wool_mats}
+		"phase": rng.randf_range(0, TAU), "wool_mats": wool_mats,
+		"home_dir": home_dir if home_dir.length() > 0.5 else dir,
+		"home_radius_m": 9.0}
 	mobs.append(mob)
 	_place_mob(mob)
 
@@ -2366,6 +2377,19 @@ func _update_mobs(delta: float) -> void:
 					heading = heading.rotated(dir,
 						rng.randf_range(-1.4, 1.4))
 					mob["timer"] = rng.randf_range(1.5, 4.0)
+			# v0.181: wander inside the home pasture; if a sheep
+			# drifts out of it (or into the spawn plaza), head back
+			if mob["state"] == "walk" and mob.has("home_dir"):
+				var home_dir: Vector3 = mob["home_dir"]
+				var home_dist := dir.angle_to(home_dir) * radius
+				var spawn_dist := dir.angle_to(spawn_dir()) * radius
+				if home_dist > float(mob.get("home_radius_m", 9.0)) \
+						or spawn_dist < 14.0:
+					var to_home := home_dir - dir * dir.dot(home_dir)
+					if to_home.length() > 0.001:
+						heading = to_home.normalized().rotated(dir,
+							rng.randf_range(-0.3, 0.3))
+						mob["heading"] = heading
 			if mob["state"] == "walk":
 				speed = 0.85
 				move_dir = heading
@@ -4168,6 +4192,55 @@ func _mk_label(parent: Node, size: int, col: Color) -> Label:
 	parent.add_child(l)
 	return l
 
+# v0.181: with emulate_mouse_from_touch off, a Button never sees
+# a finger tap as a press (mouse worked, touch fell through to
+# digging) -- the dead sell button. Handle touch on every button:
+# down on touch-down, pressed on touch-up inside, accept the event.
+func _on_button_gui_input(event: InputEvent, btn: Button) -> void:
+	if event is InputEventScreenTouch:
+		var touch := event as InputEventScreenTouch
+		btn.accept_event()
+		if touch.pressed:
+			if int(btn.get_meta("touch_index", -1)) >= 0:
+				return
+			btn.set_meta("touch_index", touch.index)
+			if not btn.disabled:
+				btn.modulate = Color(0.82, 0.82, 0.82)
+				btn.button_down.emit()
+		else:
+			if int(btn.get_meta("touch_index", -1)) != touch.index:
+				return
+			btn.set_meta("touch_index", -1)
+			btn.modulate = Color.WHITE
+			if not btn.disabled:
+				btn.button_up.emit()
+				if Rect2(Vector2.ZERO, btn.size).has_point(touch.position):
+					btn.pressed.emit()
+	elif event is InputEventScreenDrag:
+		var drag := event as InputEventScreenDrag
+		if int(btn.get_meta("touch_index", -1)) == drag.index:
+			btn.accept_event()
+			btn.modulate = Color(0.82, 0.82, 0.82) \
+				if Rect2(Vector2.ZERO, btn.size).has_point(drag.position) \
+				else Color.WHITE
+
+func _test_tap_button(btn: Button) -> void:
+	var center := btn.get_global_rect().get_center()
+	var down := InputEventScreenTouch.new()
+	down.index = 0
+	down.position = center
+	down.pressed = true
+	get_viewport().push_input(down, true)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var up := InputEventScreenTouch.new()
+	up.index = 0
+	up.position = center
+	up.pressed = false
+	get_viewport().push_input(up, true)
+	for i in 6:
+		await get_tree().physics_frame
+
 func _mk_btn(parent: Node, text: String, pos: Vector2, cb: Callable) -> Button:
 	var b := Button.new()
 	b.text = text
@@ -4177,6 +4250,9 @@ func _mk_btn(parent: Node, text: String, pos: Vector2, cb: Callable) -> Button:
 	if jp_font:
 		b.add_theme_font_override("font", jp_font)
 	b.pressed.connect(cb)
+	b.focus_mode = Control.FOCUS_NONE
+	b.set_meta("touch_index", -1)
+	b.gui_input.connect(_on_button_gui_input.bind(b))
 	parent.add_child(b)
 	return b
 
@@ -4325,7 +4401,7 @@ func _update_hud() -> void:
 			shop_btn.text = "建築を頼む 家 ¥8,000"
 		else:
 			shop_btn.visible = false
-	debug_label.text = "DEBUG v0.180 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s 足元:%s" % [
+	debug_label.text = "DEBUG v0.181 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s 足元:%s" % [
 		int(radius), player_pos.length(), dir.x, dir.y, dir.z, LAYERS[lay]["name"], foot_material]
 	var open_n := 0
 	for cave in caves:
@@ -5663,9 +5739,17 @@ func _run_selftest() -> void:
 	bag_kg = 12.0
 	bag_value = 340
 	player_pos = shop_dir * ground_radius(shop_dir)
-	check.call("near shop shows sell button", near_shop())
+	_update_hud()
+	check.call("near shop shows sell button", near_shop()
+		and shop_btn.visible and shop_btn.text.begins_with("売る"))
 	var money0 := money
-	check.call("sell bag pays out", sell_bag() == 340 and money == money0 + 340 and bag_kg == 0.0)
+	# v0.181: real finger tap through the viewport GUI, not sell_bag()
+	await _test_tap_button(shop_btn)
+	_update_hud()
+	check.call("touch sell button pays out (money %d, bag %.1f)"
+		% [money, bag_kg],
+		money == money0 + 340 and bag_kg == 0.0
+		and shop_btn.text.contains("袋は空"))
 	player_pos = spawn_dir() * ground_radius(spawn_dir())
 	check.call("far from shop no sell", not near_shop())
 	money = 9000
@@ -5683,6 +5767,18 @@ func _run_selftest() -> void:
 			vill_n += 1
 	check.call("planet has sheep and villagers (%d/%d)" % [sheep_n, vill_n],
 		sheep_n >= 4 and vill_n >= 3)
+	# v0.181: no sheep in the spawn plaza, each in its own pasture
+	var nearest_sheep_m := 999.0
+	var sheep_homes := {}
+	for m in mobs:
+		if m["kind"] == "sheep":
+			nearest_sheep_m = minf(nearest_sheep_m,
+				(m["dir"] as Vector3).angle_to(spawn_dir()) * radius)
+			var hd: Vector3 = m.get("home_dir", Vector3.ZERO)
+			sheep_homes["%.2f,%.2f,%.2f" % [hd.x, hd.y, hd.z]] = true
+	check.call("sheep dispersed from spawn (nearest %.0fm, %d pastures)"
+		% [nearest_sheep_m, sheep_homes.size()],
+		nearest_sheep_m > 18.0 and sheep_homes.size() >= 5)
 	var sheep0: Dictionary = mobs[0]
 	sheep0["state"] = "walk"
 	sheep0["timer"] = 99.0
@@ -6409,14 +6505,17 @@ func _run_selftest() -> void:
 	var dry_motes := motes.size()
 	check.call("planet dry dig raises dust (%d motes, %s)"
 		% [dry_motes, _surface_material(dust_dir)], dry_motes >= 3)
-	var mote0 := (motes[0]["node"] as Node3D).position
+	# track one named mote (motes[0] changes identity as short-lived
+	# motes expire, which made this check flaky) in a steady wind
+	wind_strength = 1.0
+	var tracked: Dictionary = motes[0]
+	tracked["life"] = 5.0
+	var tracked_node := tracked["node"] as Node3D
+	var mote0 := tracked_node.position
 	var wind_v := _wind_at(mote0)
 	for i in 60:
 		_update_motes(1.0 / 60.0)
-	var drift := 0.0
-	if not motes.is_empty():
-		drift = ((motes[0]["node"] as Node3D).position - mote0) \
-			.dot(wind_v.normalized())
+	var drift := (tracked_node.position - mote0).dot(wind_v.normalized())
 	check.call("planet dust drifts downwind (%.2fm)" % drift,
 		drift > 0.15)
 	for m in motes:

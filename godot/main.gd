@@ -1128,7 +1128,7 @@ func _synth_sfx(kind: String) -> AudioStreamWAV:
 	elif kind == "boom": dur = 0.95
 	elif kind == "launch": dur = 0.7
 	elif kind == "burst": dur = 0.85
-	elif kind == "baa": dur = 0.55
+	elif kind == "baa": dur = 0.78
 	elif kind == "whistle": dur = 0.5
 	elif kind.begins_with("step_"): dur = 0.22
 	elif kind.begins_with("dig_"): dur = 0.2
@@ -1136,6 +1136,7 @@ func _synth_sfx(kind: String) -> AudioStreamWAV:
 	var data := PackedByteArray()
 	data.resize(frames * 2)
 	var noise := 0.0
+	var baa_phase := 0.0
 	for i in frames:
 		var t := float(i) / rate
 		var u := float(i) / frames
@@ -1205,12 +1206,23 @@ func _synth_sfx(kind: String) -> AudioStreamWAV:
 					v = sin(TAU * 82.0 * t) * exp(-t * 26.0) \
 						* (0.75 if hit else 0.4) \
 						+ noise * exp(-t * 34.0) * (0.45 if hit else 0.3)
-		else:  # baa: wobbling voice, tremolo like a real bleat
-			var f0 := 510.0 + 45.0 * sin(TAU * 11.0 * t)
-			var trem := 0.55 + 0.45 * sin(TAU * 24.0 * t)
-			var env := sin(PI * clampf(u, 0.0, 1.0))
-			v = (sin(TAU * f0 * t) * 0.6 + sin(TAU * f0 * 2.0 * t) * 0.28 \
-				+ sin(TAU * f0 * 3.0 * t) * 0.12) * trem * env * 0.8
+		else:  # baa (v0.181): a soft "mee", not a rotating buzz.
+			# The old 510 Hz tone multiplied a fast 11 Hz wobble by t
+			# inside the sine, so its instantaneous pitch swept by
+			# over a kilohertz and read as "kyurururu". Integrate the
+			# phase instead: 355 -> 285 Hz with a gentle 6 Hz vibrato,
+			# shallow 13 Hz tremor, weak upper harmonics, a breath of
+			# low-passed noise, and a slow attack / long decay.
+			var f0 := lerpf(355.0, 285.0, u) + 10.0 * sin(TAU * 6.0 * t)
+			baa_phase += f0 / rate
+			var trem := 0.82 + 0.18 * sin(TAU * 13.0 * t - PI * 0.5)
+			var env := smoothstep(0.0, 0.10, u) \
+				* (1.0 - smoothstep(0.55, 1.0, u))
+			v = (sin(TAU * baa_phase) * 0.58 \
+				+ sin(TAU * baa_phase * 2.0) * 0.24 \
+				+ sin(TAU * baa_phase * 3.0) * 0.09 \
+				+ sin(TAU * baa_phase * 4.0) * 0.035 \
+				+ noise * 0.05) * trem * env * 0.72
 		var sample := int(clampf(v, -1.0, 1.0) * 12000.0)
 		data.encode_s16(i * 2, sample)
 	var stream := AudioStreamWAV.new()
@@ -1245,9 +1257,9 @@ func _play_sfx(kind: String, pitch := 1.0) -> void:
 	var pl: AudioStreamPlayer = sfx_players[sfx_next % sfx_players.size()]
 	sfx_next += 1
 	pl.stream = sfx_streams[kind]
-	pl.pitch_scale = pitch * rng.randf_range(0.92, 1.08)
+	pl.pitch_scale = pitch * (rng.randf_range(0.98, 1.02) if kind == "baa" else rng.randf_range(0.92, 1.08))
 	pl.volume_db = -6.0 if kind in ["boom", "burst"] else -10.0
-	if kind == "baa": pl.volume_db = -13.0
+	if kind == "baa": pl.volume_db = -15.0
 	if kind == "whistle": pl.volume_db = -12.0
 	if kind.begins_with("step_"): pl.volume_db = -16.0
 	pl.play()
@@ -1466,13 +1478,19 @@ func _update_sheep_bleats(delta: float) -> void:
 	sheep_bleat_timer -= delta
 	if sheep_bleat_timer > 0.0 or not player:
 		return
-	sheep_bleat_timer = rng.randf_range(5.0, 11.0)
+	sheep_bleat_timer = rng.randf_range(9.0, 17.0)
+	var nearest := 14.0
+	var found := false
 	for m in mobs:
+		if not m.has("wool_mats"):
+			continue  # surface sheep only, not underground mobs
 		var node: Node3D = m["node"]
-		if node.position.distance_to(player.position) < 16.0 \
-				and node.position.y > -2.0:
-			_play_sfx("baa", rng.randf_range(0.9, 1.15))
-			return
+		var dist := node.position.distance_to(player.position)
+		if dist < nearest and node.position.y > -2.0:
+			nearest = dist
+			found = true
+	if found:
+		_play_sfx("baa", rng.randf_range(0.96, 1.05))
 
 # ---------- environment ----------
 func _build_environment() -> void:
@@ -4617,13 +4635,15 @@ func _build_town() -> void:
 	_road(Vector2(8, 39.4), Vector2(14, 42))         # SE: moat plot sign
 	_road(Vector2(18, 16), Vector2(36, 14))          # east gate road (v0.117)
 	_road(Vector2(17, 28), Vector2(28, 25))          # SE: equip shop (v0.166)
-	var gy := height_at(4.6, 22.0)
-	_static_box(Vector3(4.6, gy + 1.0, 22.0), Vector3(0.16, 2.0, 0.16),
+	# v0.181: signpost at the plaza's east edge, not in the middle
+	# of the spawn view (town layout plan: plaza/road/distant town)
+	var gy := height_at(7.6, 23.5)
+	_static_box(Vector3(7.6, gy + 1.0, 23.5), Vector3(0.16, 2.0, 0.16),
 		Color(0.42, 0.32, 0.2))
-	_static_box(Vector3(4.6, gy + 1.95, 22.0), Vector3(3.2, 1.15, 0.12),
+	_static_box(Vector3(7.6, gy + 1.95, 23.5), Vector3(3.2, 1.15, 0.12),
 		Color(0.36, 0.26, 0.16))
 	_sign("広場\n西：池・買取 東：交番・給油所\n北：家・廃墟・建築予定地",
-		Vector3(4.6, gy + 1.95, 22.08), 0.0, 0.4)
+		Vector3(7.6, gy + 1.95, 23.58), 0.0, 0.4)
 	# ruins north of the plaza: broken stone walls, fallen blocks.
 	# Real destructible blocks - smash them and sell the rubble.
 	var stone := Color(0.5, 0.48, 0.45)
@@ -12441,33 +12461,34 @@ func _sheep() -> Dictionary:
 		"head": head_pivot, "ears": ears, "eyes": sheep_eyes}
 
 func _build_mobs() -> void:
-	# three sheep on the meadow in front of spawn, faces toward the player,
-	# so the first screen always shows the village is alive
-	for sp in [Vector2(-2.6, 19.5), Vector2(2.4, 17.0), Vector2(-5.5, 14.5)]:
-		var built0 := _sheep()
-		var mob0: Node3D = built0["node"]
-		mob0.position = Vector3(sp.x, height_at(sp.x, sp.y), sp.y)
-		mob0.rotation.y = 0.0
-		add_child(mob0)
-		mobs.append({"node": mob0, "legs": built0["legs"],
-			"wool_mats": built0["wool_mats"], "head": built0["head"],
-			"ears": built0["ears"], "eyes": built0["eyes"], "dir": 0.0,
-			"timer": rng.randf_range(3.0, 6.0), "vel": Vector3.ZERO,
-			"phase": rng.randf_range(0, TAU), "speed": 0.55})
-	for i in 42:
-		var x := rng.randf_range(-30, 30)
-		var z := rng.randf_range(-30, 30)
-		if Vector2(x, z).distance_to(Vector2(0, 27)) < 5.0:
-			z -= 9.0  # never spawn a sheep in the player's face
-		var built := _sheep()
-		var mob: Node3D = built["node"]
-		mob.position = Vector3(x, height_at(x, z), z)
-		add_child(mob)
-		mobs.append({"node": mob, "legs": built["legs"],
-			"wool_mats": built["wool_mats"], "head": built["head"],
-			"ears": built["ears"], "eyes": built["eyes"],
-			"dir": rng.randf_range(0, TAU), "timer": rng.randf_range(1, 4),
-			"vel": Vector3.ZERO, "phase": rng.randf_range(0, TAU)})
+	# v0.181 (user report: sheep crowd the spawn): no sheep are
+	# staged in front of spawn any more. The flock is split over
+	# eight pasture homes away from the plaza and village streets,
+	# and each sheep keeps to its home range while wandering, so
+	# the spawn view stays clear and the sheep stay spread out.
+	var pastures: Array = [
+		[Vector2(-34.0, 48.0), 6], [Vector2(34.0, 48.0), 6],
+		[Vector2(48.0, 24.0), 6], [Vector2(-36.0, 4.0), 6],
+		[Vector2(44.0, -6.0), 5], [Vector2(-6.0, -42.0), 5],
+		[Vector2(-28.0, 38.0), 6], [Vector2(28.0, 38.0), 5]]
+	for pasture in pastures:
+		var home: Vector2 = pasture[0]
+		for i in int(pasture[1]):
+			var ang := rng.randf_range(0.0, TAU)
+			var rad := sqrt(rng.randf()) * 6.5
+			var pos := home + Vector2(cos(ang), sin(ang)) * rad
+			var built := _sheep()
+			var mob: Node3D = built["node"]
+			mob.position = Vector3(pos.x, height_at(pos.x, pos.y), pos.y)
+			mob.rotation.y = rng.randf_range(0.0, TAU)
+			add_child(mob)
+			mobs.append({"node": mob, "legs": built["legs"],
+				"wool_mats": built["wool_mats"], "head": built["head"],
+				"ears": built["ears"], "eyes": built["eyes"],
+				"dir": rng.randf_range(0, TAU),
+				"timer": rng.randf_range(1, 4),
+				"vel": Vector3.ZERO, "phase": rng.randf_range(0, TAU),
+				"home": home, "home_radius": 10.0})
 
 
 # ---------- police & wanted level (v0.073) ----------
@@ -14611,7 +14632,10 @@ func _add_villager(home: Vector2, shirt: Color) -> void:
 			+ Vector2(0.0, 1.9)})
 
 func _build_villagers() -> void:
-	var spots := [Vector2(-8.0, 15.0), Vector2(5.0, 2.0), Vector2(10.0, 10.0)]
+	# v0.181: homes in their districts (west residential, east
+	# shopping street, pond park), not clustered by the spawn plaza
+	var spots := [Vector2(-15.0, -4.0), Vector2(21.0, 10.0),
+		Vector2(-26.0, 13.0)]
 	var shirts := [Color(0.25, 0.5, 0.8), Color(0.8, 0.35, 0.25), Color(0.3, 0.65, 0.35)]
 	for i in spots.size():
 		_add_villager(spots[i], shirts[i])
@@ -14947,6 +14971,17 @@ func _update_sheep(delta: float, tsec: float) -> void:
 				mode = "walk"
 				m["timer"] = rng.randf_range(1.5, 4.0)
 				m["dir"] = rng.randf_range(0, TAU)
+				# v0.181: stay in the home pasture and out of the
+				# spawn plaza instead of drifting into a crowd there
+				var here := Vector2(node.position.x, node.position.z)
+				if m.has("home"):
+					var home: Vector2 = m["home"]
+					if here.distance_to(home) > float(m.get("home_radius", 10.0)):
+						m["dir"] = atan2(home.x - here.x, home.y - here.y) \
+							+ rng.randf_range(-0.45, 0.45)
+				if here.distance_to(Vector2(0.0, 27.0)) < 16.0:
+					m["dir"] = atan2(here.x, here.y - 27.0) \
+						+ rng.randf_range(-0.45, 0.45)
 			m["mode"] = mode
 		var spd := 0.0
 		if mode == "walk":
@@ -15035,6 +15070,88 @@ func _update_sheep(delta: float, tsec: float) -> void:
 			0.012 + rain_level * 0.055
 			+ 0.010 * (0.5 + 0.5 * sin(tsec * 0.6 + node.position.x * 0.05)))
 
+# ---------- touch buttons (v0.181) ----------
+# User report: the sell button did nothing on the phone. Cause:
+# emulate_mouse_from_touch is off (v0.123, so a second finger cannot
+# throw the view), and with it off a Button never sees a screen
+# touch as a press -- mouse clicks worked, finger taps fell through
+# to the dig/move handling. Every button therefore handles touch
+# itself here: press on touch-down, fire pressed on touch-up inside
+# the button, cancel if the finger slides off, and accept the event
+# so the tap cannot also dig or move.
+func _wire_touch_buttons(node: Node) -> void:
+	for child in node.get_children():
+		if child is Button:
+			var btn := child as Button
+			btn.focus_mode = Control.FOCUS_NONE
+			if not btn.has_meta("touch_wired"):
+				btn.set_meta("touch_wired", true)
+				btn.set_meta("touch_index", -1)
+				btn.gui_input.connect(_on_button_gui_input.bind(btn))
+		_wire_touch_buttons(child)
+
+func _on_button_gui_input(event: InputEvent, btn: Button) -> void:
+	if event is InputEventScreenTouch:
+		var touch := event as InputEventScreenTouch
+		btn.accept_event()
+		if touch.pressed:
+			if int(btn.get_meta("touch_index", -1)) >= 0:
+				return
+			btn.set_meta("touch_index", touch.index)
+			if not btn.disabled:
+				btn.modulate = Color(0.82, 0.82, 0.82)
+				btn.button_down.emit()
+		else:
+			if int(btn.get_meta("touch_index", -1)) != touch.index:
+				return
+			btn.set_meta("touch_index", -1)
+			btn.modulate = Color.WHITE
+			if not btn.disabled:
+				btn.button_up.emit()
+				if Rect2(Vector2.ZERO, btn.size).has_point(touch.position):
+					btn.pressed.emit()
+	elif event is InputEventScreenDrag:
+		var drag := event as InputEventScreenDrag
+		if int(btn.get_meta("touch_index", -1)) == drag.index:
+			btn.accept_event()
+			btn.modulate = Color(0.82, 0.82, 0.82) \
+				if Rect2(Vector2.ZERO, btn.size).has_point(drag.position) \
+				else Color.WHITE
+
+# Dev helper: send a real tap/click through the viewport GUI at a
+# button's centre (selftest scenario, v0.181). Directly calling the
+# button's handler is what let the dead touch path ship.
+func _test_tap_button(btn: Button, use_touch: bool) -> void:
+	var center := btn.get_global_rect().get_center()
+	if use_touch:
+		var down := InputEventScreenTouch.new()
+		down.index = 0
+		down.position = center
+		down.pressed = true
+		get_viewport().push_input(down, true)
+		await get_tree().physics_frame
+		await get_tree().physics_frame
+		var up := InputEventScreenTouch.new()
+		up.index = 0
+		up.position = center
+		up.pressed = false
+		get_viewport().push_input(up, true)
+	else:
+		var mdown := InputEventMouseButton.new()
+		mdown.button_index = MOUSE_BUTTON_LEFT
+		mdown.position = center
+		mdown.pressed = true
+		get_viewport().push_input(mdown, true)
+		await get_tree().physics_frame
+		await get_tree().physics_frame
+		var mup := InputEventMouseButton.new()
+		mup.button_index = MOUSE_BUTTON_LEFT
+		mup.position = center
+		mup.pressed = false
+		get_viewport().push_input(mup, true)
+	for i in 6:
+		await get_tree().physics_frame
+
 # ---------- HUD ----------
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
@@ -15095,7 +15212,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.180 起動中…"
+	debug_label.text = "DEBUG v0.181 起動中…"
 	layer.add_child(debug_label)
 	# crosshair is only an aid (v0.103): tap/click anywhere digs there
 	var cross := Label.new()
@@ -15316,6 +15433,7 @@ func _build_hud() -> void:
 	if jp_font: bag_popup_label.add_theme_font_override("font", jp_font)
 	bag_popup_label.visible = false
 	layer.add_child(bag_popup_label)
+	_wire_touch_buttons(layer)
 	_refresh_hotbar()
 
 func _low_fuel_nearby() -> Dictionary:
@@ -15466,14 +15584,18 @@ func _update_shop_button(riding: bool) -> void:
 			cands.append([0, d, "bag",
 				"売る ¥%d（%.1fkg）" % [_bag_payout(), bag_kg]])
 		elif bag_level + 1 < BAGS.size():
-			cands.append([5, d, "bag", "買う %s ¥%d" % [
+			# while the early guide points here, its purchase wins
+			# over the robot standing beside the yard (v0.181)
+			cands.append([0 if guide_kind == "bag" else 5, d, "bag",
+				"買う %s ¥%d" % [
 				BAGS[bag_level + 1]["name"],
 				int(BAGS[bag_level + 1]["cost"])]])
 		else:
 			cands.append([5, d, "bag", "袋は最高級（詰めて売ろう）"])
 	if d < 5.0 and tool_level == 0 and bag_level >= 1 \
 			and money >= int(TOOLS[1]["cost"]):
-		cands.append([1, d, "tool", "買う %s ¥%d" % [
+		cands.append([0 if guide_kind == "tool" else 1, d, "tool",
+			"買う %s ¥%d" % [
 			TOOLS[1]["name"], int(TOOLS[1]["cost"])]])
 	if not robot_owned and robot != null:
 		var rd := p2.distance_to(Vector2(robot.position.x, robot.position.z))
@@ -17090,7 +17212,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.180 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.181 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -17190,7 +17312,20 @@ func _run_selftest() -> void:
 		var n: Node3D = m["node"]
 		if Vector2(n.position.x, n.position.z).distance_to(Vector2(0, 27)) < 16.0 and n.position.y > -2.0:
 			near_sheep += 1
-	check.call("sheep near spawn (%d)" % near_sheep, near_sheep >= 3)
+	# v0.181: sheep are dispersed to pastures, none crowd spawn
+	var sheep_homes := {}
+	for m in mobs:
+		if m.has("home"):
+			sheep_homes[m["home"]] = int(sheep_homes.get(m["home"], 0)) + 1
+	check.call("sheep dispersed from spawn (%d near, %d pastures)"
+		% [near_sheep, sheep_homes.size()],
+		near_sheep <= 1 and sheep_homes.size() >= 6)
+	var villager_home_min := 999.0
+	for v in villagers:
+		villager_home_min = minf(villager_home_min,
+			(v["home"] as Vector2).distance_to(Vector2(0, 27)))
+	check.call("villager homes dispersed from spawn (nearest %.0fm)"
+		% villager_home_min, villager_home_min > 20.0)
 	var wool_batches := 0
 	for m in mobs:
 		for c in (m["node"] as Node3D).find_children("*", "MultiMeshInstance3D", true, false):
@@ -19287,13 +19422,42 @@ func _run_selftest() -> void:
 		int(sfx_counts["burst"]) > burst_before)
 	sfx_last_msec.clear()
 	var baa_before := int(sfx_counts["baa"])
-	if not mobs.is_empty():
-		(mobs[0]["node"] as Node3D).position = \
-			player.position + Vector3(3.0, -1.0, 0.0)
+	for m in mobs:
+		if m.has("wool_mats"):  # a real surface sheep (mobs[0] is underground)
+			(m["node"] as Node3D).position = \
+				player.position + Vector3(3.0, 0.0, 0.0)
+			break
 	sheep_bleat_timer = 0.0
+	sfx_last_msec.clear()  # an ambient bleat may throttle this one
 	_update_sheep_bleats(0.1)
 	check.call("nearby sheep bleats",
 		int(sfx_counts["baa"]) > baa_before)
+	# v0.181: the bleat itself is a low soft "mee" (the old synth
+	# swept over a kilohertz and sounded like a rotating buzz).
+	# Measure the generated samples: duration, peak, and pitch by
+	# zero crossings over the steady middle of the call.
+	var baa_stream: AudioStreamWAV = sfx_streams["baa"]
+	var baa_data := baa_stream.data
+	var baa_frames := baa_data.size() / 2
+	var baa_peak := 0
+	var baa_zc := 0
+	var baa_prev := 0
+	var zc_from := int(baa_stream.mix_rate * 0.15)
+	var zc_to := int(baa_stream.mix_rate * 0.55)
+	for fi in baa_frames:
+		var sv := baa_data.decode_s16(fi * 2)
+		baa_peak = maxi(baa_peak, absi(sv))
+		if fi >= zc_from and fi < zc_to:
+			if (baa_prev < 0 and sv >= 0) or (baa_prev > 0 and sv <= 0):
+				baa_zc += 1
+			baa_prev = sv
+	var baa_hz := float(baa_zc) / (2.0 * 0.40)
+	check.call("bleat is a low soft mee (%.2fs, ~%.0fHz, peak %.2f)"
+		% [float(baa_frames) / baa_stream.mix_rate, baa_hz,
+			float(baa_peak) / 12000.0],
+		float(baa_frames) / baa_stream.mix_rate > 0.7
+		and baa_hz > 260.0 and baa_hz < 390.0
+		and float(baa_peak) / 12000.0 < 0.75)
 	# v0.092 user reports: (1) digging never filled the bag,
 	# (2) the bucket floated like a placed object -> Minecraft-style
 	# hotbar. Real play check, last because it runs live physics:
@@ -20467,21 +20631,28 @@ func _run_selftest() -> void:
 		% shop_btn.text,
 		not guide_arrow.visible and guide_ring.visible
 		and shop_btn.visible and shop_btn.text.begins_with("売る"))
-	_press_shop_btn()
+	# v0.181: press the button through the real viewport input
+	# path (finger touch), never by calling its handler -- that is
+	# how the dead-on-phone sell button passed every earlier check
+	var guide_money_before := money
+	var guide_destroyed_before := destroyed
+	await _test_tap_button(shop_btn, true)
 	_update_guide(0.0)
 	_update_context_buttons()
-	check.call("after selling: eco-bag guide + buy button (%s / %s)"
+	check.call("touch sell: money up, bag empty, eco-bag guide (%s / %s)"
 		% [guide_kind, shop_btn.text],
-		bag_kg <= 0.05 and guide_kind == "bag" and guide_ring.visible
+		money > guide_money_before and bag_kg <= 0.05
+		and destroyed == guide_destroyed_before
+		and guide_kind == "bag" and guide_ring.visible
 		and shop_btn.visible and shop_btn.text.contains("エコバッグ"))
-	_press_shop_btn()
+	await _test_tap_button(shop_btn, false)  # mouse click path too
 	_update_guide(0.0)
 	_update_context_buttons()
 	check.call("after eco bag: scoop guide + buy button (%s / %s)"
 		% [guide_kind, shop_btn.text],
 		bag_level == 1 and guide_kind == "tool" and guide_ring.visible
 		and shop_btn.visible and shop_btn.text.contains("子供用スコップ"))
-	_press_shop_btn()
+	await _test_tap_button(shop_btn, true)
 	_update_guide(0.0)
 	check.call("after scoop: guide finished and cleared (tool %d)"
 		% tool_level,
@@ -24707,7 +24878,7 @@ func _take_shot(place: String) -> void:
 	if place.begins_with("sheep"):
 		_set_hand_views_visible(false)
 	if debug_label:
-		debug_label.text = "DEBUG v0.180 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.181 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			_step_material(player.position.x, player.position.z),
 			mobs.size(), fish.size()]
