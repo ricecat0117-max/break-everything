@@ -1,4 +1,8 @@
 extends Node3D
+## v0.160 total-inspection round (user 2026-12-21): scenario
+## part 3 chains tree felling, town building, night defence and
+## cave rope climb end to end before the batched push; parts 1-2
+## (wall/footing/guide, walk/jump/dig/swim/vehicle) still run.
 ## v0.158 wall damage + block footing (user report 2026-12-21):
 ## a spoon no longer shatters a whole wall - hits dent, crack and
 ## chip one block, a small hole opens after several hits, and the
@@ -5925,11 +5929,30 @@ func _update_rubble_bag(delta: float) -> void:
 		if dist > reach:
 			continue
 		var kg: float = piece.get_meta("rubble_kg")
-		if bag_kg + kg > cap + 0.01:
-			continue  # does not fit; leave it on the pile
 		if dist < 0.85:
-			bag_kg += kg
-			var yen := int(piece.get_meta("rubble_yen", 1))
+			# v0.160: a piece bigger than the space left is split -
+			# what fits goes in, the rest stays as a smaller piece.
+			# Skipping it left the bag stuck just under cap forever
+			# (never "full", guide never fired) in real play.
+			var take_kg: float = minf(kg, cap - bag_kg)
+			if take_kg <= 0.01:
+				continue
+			var split_piece := take_kg < kg - 0.001
+			var yen_total := int(piece.get_meta("rubble_yen", 1))
+			var yen := yen_total
+			if take_kg < kg - 0.001:
+				yen = int(round(float(yen_total) * take_kg / kg))
+				var left_kg := kg - take_kg
+				piece.set_meta("rubble_kg", left_kg)
+				piece.set_meta("rubble_yen", maxi(0, yen_total - yen))
+				piece.scale *= pow(left_kg / kg, 1.0 / 3.0)
+				piece.remove_meta("sucking")
+				piece.gravity_scale = 1.0
+				piece.collision_mask = 1
+				piece.linear_velocity = (piece.global_position - mouth) \
+					.normalized() * 1.2 + Vector3.UP * 0.8
+			bag_kg += take_kg
+			kg = take_kg
 			bag_value += yen
 			var mat_name: String = piece.get_meta("rubble_material", "石")
 			var entry: Dictionary = bag_contents.get(mat_name,
@@ -5938,8 +5961,9 @@ func _update_rubble_bag(delta: float) -> void:
 			entry["yen"] = int(entry["yen"]) + yen
 			bag_contents[mat_name] = entry
 			rubble_collected += 1
-			fragments.erase(piece)
-			piece.queue_free()
+			if not split_piece:
+				fragments.erase(piece)
+				piece.queue_free()
 			_refresh_bag_view()
 			bag_popup_kg += kg
 			bag_popup_timer = 1.4
@@ -12154,7 +12178,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.158 起動中…"
+	debug_label.text = "DEBUG v0.160 起動中…"
 	layer.add_child(debug_label)
 	# crosshair is only an aid (v0.103): tap/click anywhere digs there
 	var cross := Label.new()
@@ -14015,7 +14039,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.158 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.160 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -17420,6 +17444,241 @@ func _run_selftest() -> void:
 	_update_context_buttons()
 	check.call("hotbar switches, shop button gone away from shop",
 		hb_ok and hotbar_slot == 0 and not shop_btn.visible)
+	# ---- v0.160 scenario tests part 2: move/jump/dig-collect/
+	# swim/vehicle as played sequences (user 2026-12-21)
+	bag_level = 0
+	tool_level = 0
+	bag_kg = 0.0
+	bag_value = 0
+	bag_contents.clear()
+	_select_hotbar(0)
+	# walk four directions from one spot, facing -z
+	yaw = 0.0
+	pitch = -0.55
+	var walk_home := Vector3(24.0, height_at(24.0, 42.0) + 0.2, 42.0)
+	var walk_dirs: Array = [Vector2(0, -1), Vector2(0, 1),
+		Vector2(-1, 0), Vector2(1, 0)]
+	var walk_expect: Array = [Vector2(0, -1), Vector2(0, 1),
+		Vector2(-1, 0), Vector2(1, 0)]
+	var walk_ok := true
+	var walk_detail := ""
+	for di in 4:
+		player.position = walk_home
+		player.velocity = Vector3.ZERO
+		for i in 12:
+			_walk(1.0 / 60.0, Vector2.ZERO)
+			await get_tree().physics_frame
+		var w_start := Vector2(player.position.x, player.position.z)
+		for i in 36:
+			_walk(1.0 / 60.0, walk_dirs[di])
+			await get_tree().physics_frame
+		var w_disp := Vector2(player.position.x, player.position.z) - w_start
+		var w_along: float = w_disp.dot(walk_expect[di])
+		var w_side: float = absf(w_disp.dot(
+			Vector2(-walk_expect[di].y, walk_expect[di].x)))
+		walk_detail += " %.1f/%.1f" % [w_along, w_side]
+		if w_along < 1.5 or w_side > 0.9:
+			walk_ok = false
+	check.call("scenario walk four directions (along/side:%s)" % walk_detail,
+		walk_ok)
+	# ground jump: rises, then lands back on the ground
+	player.position = walk_home
+	player.velocity = Vector3.ZERO
+	for i in 15:
+		_walk(1.0 / 60.0, Vector2.ZERO)
+		await get_tree().physics_frame
+	var jump_y0 := player.position.y
+	jump_buffer_t = 0.22
+	var jump_peak := jump_y0
+	for i in 90:
+		_walk(1.0 / 60.0, Vector2.ZERO)
+		await get_tree().physics_frame
+		jump_peak = maxf(jump_peak, player.position.y)
+	check.call("scenario ground jump rises and lands (peak +%.2f, end %.2f)"
+		% [jump_peak - jump_y0, player.position.y - jump_y0],
+		jump_peak > jump_y0 + 0.7
+		and absf(player.position.y - jump_y0) < 0.35)
+	# spoon dig at play distance -> rubble flies -> bag fills
+	player.position = walk_home
+	player.velocity = Vector3.ZERO
+	yaw = 0.0
+	pitch = -0.7
+	player.rotation.y = yaw
+	camera.rotation.x = pitch
+	for i in 10:
+		_walk(1.0 / 60.0, Vector2.ZERO)
+		await get_tree().physics_frame
+	var dig_kg0 := bag_kg
+	for hit_i in 8:
+		smash_cooldown = 0.0
+		smash()
+		for i in 45:
+			_update_tool_swing(1.0 / 60.0)
+			_update_rubble_bag(1.0 / 60.0)
+			await get_tree().physics_frame
+	for i in 150:
+		_update_rubble_bag(1.0 / 60.0)
+		await get_tree().physics_frame
+	check.call("scenario spoon digs collect into bag (%.1fkg)" % bag_kg,
+		bag_kg > dig_kg0 + 2.0)
+	# near-full bag: one more dig tops it up and guide points to yard
+	bag_kg = float(BAGS[0]["cap"]) - 1.0
+	# fresh ground: the first hole is deep, pieces land out of reach
+	player.position = Vector3(19.0, height_at(19.0, 42.0) + 0.2, 42.0)
+	player.velocity = Vector3.ZERO
+	for i in 10:
+		_walk(1.0 / 60.0, Vector2.ZERO)
+		await get_tree().physics_frame
+	for hit_i in 6:
+		smash_cooldown = 0.0
+		smash()
+		for i in 45:
+			_update_tool_swing(1.0 / 60.0)
+			_update_rubble_bag(1.0 / 60.0)
+			await get_tree().physics_frame
+		if bag_kg >= float(BAGS[0]["cap"]) - 0.05:
+			break
+	for i in 150:
+		_update_rubble_bag(1.0 / 60.0)
+		await get_tree().physics_frame
+	_update_guide(0.0)
+	check.call("scenario bag fills to cap, guide to yard (%.1f/%.0fkg %s)"
+		% [bag_kg, float(BAGS[0]["cap"]), guide_kind],
+		bag_kg >= float(BAGS[0]["cap"]) - 0.05 and guide_kind == "sell")
+	bag_kg = 0.0
+	bag_value = 0
+	_update_guide(0.0)
+	# swimming: buoyancy lifts, forward swim moves, oxygen drains
+	# while the eye is under, then refills at the surface
+	player.position = Vector3(78.0, -2.2, 0.0)
+	player.velocity = Vector3.ZERO
+	yaw = -PI / 2.0  # face +x, out to sea
+	oxygen = 100.0
+	var swim_start := player.position
+	for i in 60:
+		_walk(1.0 / 60.0, Vector2(0, -1))
+		_update_underwater(1.0 / 60.0)
+		await get_tree().physics_frame
+	check.call("scenario swim: buoyancy + forward + oxygen (y %.1f->%.1f x +%.1f O2 %.0f)"
+		% [swim_start.y, player.position.y,
+			player.position.x - swim_start.x, oxygen],
+		player.position.y > swim_start.y + 0.7
+		and player.position.x > swim_start.x + 1.2 and oxygen < 99.5)
+	for i in 180:
+		_walk(1.0 / 60.0, Vector2.ZERO)
+		_update_underwater(1.0 / 60.0)
+		await get_tree().physics_frame
+	check.call("scenario swim: floats at surface, oxygen refills (y %.1f O2 %.0f)"
+		% [player.position.y, oxygen],
+		player.position.y > SEA_Y - 1.1 and oxygen > 95.0)
+	# vehicle: ride button beside it -> ride -> drive -> exit ->
+	# button gone away from vehicles
+	dozer_owned = true
+	fuel = maxf(fuel, 50.0)
+	blade_down = false
+	player.position = dozer.position + Vector3(2.5, 0.6, 0)
+	player.velocity = Vector3.ZERO
+	_update_context_buttons()
+	var ride_shown: bool = ride_btn.visible and ride_btn.text == "乗る"
+	_toggle_vehicle()
+	var riding_now := riding_dozer
+	_update_context_buttons()
+	var exit_shown: bool = ride_btn.visible and ride_btn.text == "降りる"
+	var dozer_start := dozer.position
+	for i in 90:
+		_update_dozer(1.0 / 60.0, 1.0, 0.0)
+		await get_tree().physics_frame
+	var dozer_moved := Vector2(dozer.position.x - dozer_start.x,
+		dozer.position.z - dozer_start.z).length()
+	_toggle_vehicle()
+	player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+	_update_context_buttons()
+	check.call("scenario vehicle ride/drive/exit (moved %.1fm)" % dozer_moved,
+		ride_shown and riding_now and exit_shown
+		and dozer_moved > 2.0 and not riding_dozer
+		and not ride_btn.visible)
+	# ---- v0.160 scenario part 3 (total inspection): tree, town,
+	# defence, cave rope as played sequences
+	# tree: chop a standing trunk until it topples, fallen trunk
+	# becomes rubble pieces on the ground
+	var fell_rec: Dictionary = {}
+	for rec in tree_records:
+		if int(rec["state"]) == 0:
+			fell_rec = rec
+			break
+	var felled_before160 := trees_felled
+	var fell_hits := 0
+	if not fell_rec.is_empty():
+		var cbase: Vector3 = fell_rec["pos"]
+		player.position = cbase + Vector3(1.4, 0.4, 0)
+		while int(fell_rec["state"]) == 0 and fell_hits < 30:
+			_chop_tree(fell_rec, cbase + Vector3(0.2, 1.0, 0), 2,
+				Vector3(1, 0, 0))
+			fell_hits += 1
+		for i in 30:
+			_update_tree_motion(0.1)
+	check.call("scenario tree chopped down, trunk rubble (%d hits)" % fell_hits,
+		not fell_rec.is_empty() and int(fell_rec["state"]) == 2
+		and trees_felled == felled_before160 + 1)
+	# town: pay for an unbuilt plot, builder on site, three stages
+	# rise, plot completes and its sign says so
+	var plot_i := -1
+	for i in town_plots.size():
+		if int(town_plots[i]["state"]) == 0:
+			plot_i = i
+			break
+	var plot_ok := plot_i < 0  # everything already built also passes
+	var plot_name := "all built"
+	if plot_i >= 0:
+		plot_name = String(town_plots[plot_i]["name"])
+		money = int(town_plots[plot_i]["cost"]) + 1000
+		var money_before_plot := money
+		_start_build(plot_i)
+		for v in villagers:
+			if int(v.get("build", -1)) == plot_i:
+				var vnode: Node3D = v["node"]
+				var ppos: Vector2 = town_plots[plot_i]["pos"]
+				vnode.position = Vector3(ppos.x + 2.0,
+					height_at(ppos.x + 2.0, ppos.y) + 0.2, ppos.y)
+		for stage_i in 3:
+			_update_town(6.1)
+		plot_ok = int(town_plots[plot_i]["state"]) == 2 \
+			and money == money_before_plot - int(town_plots[plot_i]["cost"]) \
+			and int(town_plots[plot_i]["shown"]) \
+				== (town_plots[plot_i]["specs"] as Array).size()
+	check.call("scenario town plot paid, built in stages (%s)" % plot_name,
+		plot_ok)
+	# defence: night slime advances on the village, spoon hits hurt
+	# it, defeating it pays out and clears the raid
+	day_hour = 21.5
+	raid_night_done = true
+	raid_active = true
+	_spawn_monster(Vector2(-4.0, 44.0))
+	var def_m: Dictionary = monsters[monsters.size() - 1]
+	var def_node: Node3D = def_m["node"]
+	var def_z0 := def_node.position.z
+	for i in 20:
+		_update_monsters(0.1)
+	var def_advanced := def_node.position.z < def_z0 - 0.5
+	var def_money0 := money
+	var def_hp0 := int(def_m["hp"])
+	_explode_blocks(def_node.position + Vector3(0, 0.4, 0), 0.55, 1)
+	var def_hurt := int(def_m["hp"]) == def_hp0 - 1
+	_explode_blocks(def_node.position + Vector3(0, 0.4, 0), 0.55, 99)
+	check.call("scenario night defence: advance, hurt, defeat pays",
+		def_advanced and def_hurt and monsters.is_empty()
+		and money >= def_money0 + 150 and not raid_active)
+	# cave: the rope dropped at breakthrough hangs from rim to cave
+	# floor and climbing it raises the player out
+	var rope_ok := false
+	if not cave_ropes.is_empty():
+		var rp: Vector3 = cave_ropes[0]["pos"]
+		player.position = Vector3(rp.x, float(cave_ropes[0]["bottom_y"]) + 0.3, rp.z)
+		rope_ok = not _near_cave_rope().is_empty() \
+			and _climb_velocity(true, false) > 3.0 \
+			and rp.y > float(cave_ropes[0]["bottom_y"]) + 3.0
+	check.call("scenario cave rope climb out (rim to floor)", rope_ok)
+	day_hour = 10.0
 	set_physics_process(true)
 	player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
 	print("SELFTEST DONE fails=%d" % fails.size())
@@ -19090,7 +19349,7 @@ func _take_shot(place: String) -> void:
 	if place.begins_with("sheep"):
 		_set_hand_views_visible(false)
 	if debug_label:
-		debug_label.text = "DEBUG v0.158 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.160 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			_step_material(player.position.x, player.position.z),
 			mobs.size(), fish.size()]
