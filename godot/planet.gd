@@ -1,4 +1,80 @@
 extends Node3D
+## v0.157 planet tree fire (realism pillar, island v0.040/v0.042
+## ported): lightning that lands by a tree on dry-enough ground
+## sets it alight - layered emissive flames flicker and lean
+## with the same wind that bends the canopies, smoke motes rise,
+## the canopy blackens and shrinks over ~14 s to a charred
+## stump, and after a few seconds the fire spreads to the
+## nearest living tree within 7 m. Rain douses a young fire
+## (scorched canopy stays), soaked ground will not catch at
+## all, and standing in the flames burns like magma. Simplified:
+## only trees burn on the planet (no wooden-block fire yet),
+## flames are emissive cones, not a fluid simulation.
+## v0.156 planet puddles (realism pillar, island v0.139 ported):
+## rainwater only stands where the ground is already saturated -
+## shallow hollows on the flat village ground fill after the soil
+## soaks, mirror the sky, ripple with expanding rain rings while
+## it rains, and shrink away as the ground dries. Puddles never
+## appear on dry ground, underground, or in the lake/sea (that
+## water is the real water body, not rain standing on soil).
+## Simplified: fixed hollow spots near the village (no per-dent
+## pooling yet), puddles are look-only (not bucket-scoopable).
+## v0.155 planet thunderstorm + rainbow (realism pillar, island
+## v0.043 ported): rain on the sphere is a thunderstorm - bolts
+## fall along the local up to a real surface point 16-42 m from
+## the player, flash-light the ground, scorch a small crater
+## dent where they land (never underground / in the shaft), and
+## thunder rumbles in after a delay set by the strike distance
+## (sound synthesized like the material voices). When the storm
+## passes over soaked ground a six-band rainbow stands in the
+## sky ahead, following the player's tangent frame so it stays
+## upright anywhere on the sphere, fading as the ground dries.
+## Simplified: no tree ignition / pump explosion on the planet
+## yet (no fire system here), rainbow is translucent torus bands.
+## v0.154 planet rain + wet ground (realism pillar, island
+## v0.041/v0.139 ported): showers pass over the sphere - streaks
+## fall toward the centre along the local up, slanted by the same
+## wind that bends the canopies, never underground or in the
+## shaft. Rain dims the sun and sky and strengthens the wind.
+## The ground soaks while it rains and dries slowly after:
+## saturated grass/dirt squelches as mud underfoot and when dug,
+## raises almost no dust, heels kick none up, and the terrain
+## itself darkens and turns glossy while wet, outlasting the
+## shower. Simplified: rain is planet-wide weather (no local
+## storm cell yet), no puddle stipple shader like the island,
+## no lightning/rainbow, lake/sea level does not rise.
+## v0.153 planet material sounds (realism pillar, island v0.141
+## ported): the planet had no audio at all. Footsteps and digging
+## now sound like the material they touch, read from the same
+## rules that colour the terrain and raise the dust (v0.152):
+## grass swishes, sand hisses, snow crunches, deep rock and
+## underground floors click hard, a wet lake/sea bed squelches
+## when dug and splashes when waded. Stride and loudness follow
+## real travel and speed; no steps while swimming, airborne, on
+## the rope ladder or floating in the through-shaft. Heel dust
+## kicks up only off dry sand/dirt at a run. Sounds are
+## synthesized in code like the island's, no audio files.
+## Simplified: no rain on the planet yet, so no wet-ground
+## squelch change; underground hits all share the rock voice.
+## v0.152 planet airborne fines (realism pillar, island v0.142
+## ported): digging dry ground raises dust of the material cut
+## (grass / dirt / sand / snow / deep rock, same rules that colour
+## the terrain), each mote a small body that expands, thins,
+## settles toward the centre and drifts with the same wind that
+## bends the canopies - projected onto the local tangent, so it
+## follows the sphere. Underwater digging raises no dust at all;
+## underground rock hits shed dust that hangs with no wind.
+## Capped at 300 motes. Simplified: dust is translucent spheres,
+## visible as grains at very close range (same as the island).
+## v0.151 planet living gait & gaze (realism pillar, island
+## v0.143 ported): sheep stop to graze head-down nibbling, a
+## player within 4 m interrupts them - head up, watching him,
+## shuffling away still facing him if crowded under 1.6 m -
+## ears flick, eyes blink, and walking is a diagonal trot tied
+## to speed. Villagers get a real head pivot with eyes: they
+## look along their route while walking, turn to a nearby
+## player while paused at a stop, and blink. Simplified: gaze
+## is head direction, the eyeballs themselves do not move.
 ## v0.150 planet collapse: at the final breaking stage one more
 ## planet-drill tap inside the shaft splits the planet. Crust
 ## chunks tear off around both mouths and along the crack lines,
@@ -166,6 +242,49 @@ const LAYERS := [
 var radius := 128.0
 var dents: Array = []        # {dir, depth, ang}
 var fragments: Array = []    # {node, vel, t}
+var motes: Array = []        # v0.152 airborne fines {node, vel, age, life, size, alpha, basis, wind_k}
+# v0.153 material sounds: synthesized step/dig voices per material
+var sfx_players: Array = []
+var sfx_streams := {}
+var sfx_counts := {}
+var sfx_last_msec := {}
+var sfx_next := 0
+var step_counts := {}       # material -> footsteps played, selftest
+var dig_counts := {}        # material -> dig sounds played, selftest
+var step_accum := 0.0
+var step_side := 1.0
+var foot_material := "grass"
+# v0.154 weather: rain + soaked ground (island v0.041/v0.139)
+var raining := false
+var rain_level := 0.0
+var ground_wetness := 0.0
+var weather_timer := 70.0
+var rain_mm: MultiMesh
+var rain_mi: MultiMeshInstance3D
+# v0.155 thunderstorm + rainbow (island v0.043)
+var lightning_timer := 9.0
+var lightning_t := 99.0
+var lightning_root: Node3D
+var lightning_count := 0
+var thunder_delay := -1.0  # seconds until the rumble arrives
+var rainbow_root: Node3D
+var rainbow_mats: Array = []
+var rainbow_timer := 0.0
+var rainbow_alpha := 0.0
+var rain_drops: Array = []  # tangent-frame offsets around player
+# v0.156 puddles: standing rainwater on saturated ground
+var puddles: Array = []  # {node, ring, dir, full:Vector2, phase}
+var puddle_fill := 0.0   # 0 dry .. 1 full, lags ground_wetness
+# v0.157 tree fire: {node, dir, trunk, canopy, canopy2, state, t, flames, light}
+var planet_trees: Array = []
+var trees_ignited := 0
+var trees_charred := 0
+var fires_doused := 0
+var sun_light: DirectionalLight3D
+var terrain_mat: StandardMaterial3D
+var _phys_prev_pos := Vector3.ZERO
+var _step_blocked := false  # rope ladder / shaft: no footsteps
+var mote_mesh: SphereMesh
 var destroyed := 0
 var tool_level := 0
 var player_pos := Vector3.ZERO
@@ -1203,6 +1322,13 @@ func _spawn_loose_fragments(at: Vector3, up: Vector3, color: Color,
 			+ north * rng.randf_range(-1.0, 1.0) + up * rng.randf_range(1.4, 2.6)
 		fragments.append({"node": node, "vel": vel, "t": 0.0,
 			"kg": kg, "yen": yen})
+	_play_dig("rock")  # v0.153: door/ore/plug hits click hard
+	# v0.152: the fine fraction of the hit hangs as dust of the
+	# broken material's own colour (never underwater)
+	var surf := water_surface_r(up_at(at))
+	if surf <= 0.0 or at.length() >= surf:
+		_spawn_motes(at + up * 0.2, up, color.lightened(0.08),
+			mini(10, n), 0.7, 0.15, 0.16)
 
 func dig_descent_plug() -> bool:
 	if descent_plug_hp <= 0 or not descent_built:
@@ -1375,6 +1501,7 @@ func _ready() -> void:
 	sun.rotation_degrees = Vector3(-50, -30, 0)
 	sun.light_energy = 1.15
 	sun.shadow_enabled = true
+	sun_light = sun
 	add_child(sun)
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
@@ -1401,6 +1528,10 @@ func _ready() -> void:
 	water_mi = MeshInstance3D.new()
 	add_child(water_mi)
 	_build_hud()
+	_build_sfx()
+	_build_rain()
+	_build_rainbow()
+	_build_puddles()
 	reset_player()
 	rebuild_planet()
 	_handle_dev_args()
@@ -1421,6 +1552,9 @@ func rebuild_planet() -> void:
 	for f in fragments:
 		(f["node"] as Node3D).queue_free()
 	fragments.clear()
+	for m in motes:
+		(m["node"] as Node3D).queue_free()
+	motes.clear()
 	_build_terrain_mesh()
 	_build_water_mesh()
 	_build_props()
@@ -1453,11 +1587,12 @@ func _build_terrain_mesh() -> void:
 				st.set_color(_color_at(v))
 				st.add_vertex(v)
 	st.generate_normals()
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.roughness = 0.95
+	if terrain_mat == null:
+		terrain_mat = StandardMaterial3D.new()
+		terrain_mat.vertex_color_use_as_albedo = true
 	terrain_mi.mesh = st.commit()
-	terrain_mi.material_override = mat
+	terrain_mi.material_override = terrain_mat
+	_apply_wet_look()
 
 func _build_water_mesh() -> void:
 	# surface shell only over the original water mask (sea + lake);
@@ -1665,7 +1800,8 @@ void fragment() {
 func _update_canopy_wind(delta: float) -> void:
 	wind_time += delta
 	wind_strength = clampf(0.62 + 0.38 * sin(wind_time * 0.13)
-		+ 0.22 * sin(wind_time * 0.041 + 1.3), 0.22, 1.3)
+		+ 0.22 * sin(wind_time * 0.041 + 1.3)
+		+ rain_level * 0.45, 0.22, 1.6)  # v0.154 rain wind
 	for mat in canopy_mats:
 		(mat as ShaderMaterial).set_shader_parameter(
 			"strength", wind_strength)
@@ -1685,6 +1821,7 @@ func _dir_at(base: Vector3, east_m: float, north_m: float) -> Vector3:
 
 func _build_props() -> void:
 	canopy_mats.clear()
+	planet_trees.clear()
 	for c in props_root.get_children():
 		c.queue_free()
 	var base := spawn_dir()
@@ -1718,7 +1855,7 @@ func _build_props() -> void:
 		var tree := Node3D.new()
 		props_root.add_child(tree)
 		_place(tree, d, rng.randf_range(0, TAU), 0.0)
-		_box(tree, Vector3(0.35, 2.2, 0.35), Vector3(0, 1.1, 0), Color(0.4, 0.28, 0.18))
+		var trunk := _box(tree, Vector3(0.35, 2.2, 0.35), Vector3(0, 1.1, 0), Color(0.4, 0.28, 0.18))
 		var cr := rng.randf_range(1.2, 1.9)
 		var canopy := _sphere(tree, cr, Vector3(0, 3.1, 0), Color(0.18, 0.5, 0.22))
 		canopy.material_override = _canopy_material(Color(0.18, 0.5, 0.22), cr)
@@ -1726,6 +1863,9 @@ func _build_props() -> void:
 		var canopy2 := _sphere(tree, 0.9, Vector3(0.8, 2.5, 0.3), Color(0.22, 0.56, 0.26))
 		canopy2.material_override = _canopy_material(Color(0.22, 0.56, 0.26), 0.9)
 		canopy2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		planet_trees.append({"node": tree, "dir": d, "trunk": trunk,
+			"canopy": canopy, "canopy2": canopy2, "state": 0,
+			"t": 0.0, "flames": null, "light": null, "spread": false})
 	var house := Node3D.new()
 	props_root.add_child(house)
 	_place(house, _dir_at(base, -9.0, 12.0), 0.4, 0.0)
@@ -2067,16 +2207,20 @@ func _spawn_sheep(dir: Vector3) -> void:
 	top_mmi.material_override = top_mat
 	wool_mats.append(top_mat)
 	head.add_child(top_mmi)
+	var ears: Array = []
+	var eyes: Array = []
 	for side in [-1.0, 1.0]:
 		# floppy ears clear of the coat
 		var ear := _sphere(head, 0.14, Vector3(side * 0.32, 0.10, -0.02),
 			Color(0.40, 0.34, 0.32))
 		ear.scale = Vector3(1.15, 0.5, 0.75)
 		ear.rotation.z = side * -0.85
+		ears.append(ear)
 		# big glossy eyes with highlight, blush cheeks
 		var eye := _sphere(head, 0.075, Vector3(side * 0.14, 0.06, -0.34),
 			Color(0.06, 0.05, 0.06))
 		eye.scale = Vector3(1, 1.25, 0.55)
+		eyes.append(eye)
 		_sphere(head, 0.028, Vector3(side * 0.115, 0.11, -0.39),
 			Color(1, 1, 1))
 		var cheek := _sphere(head, 0.07, Vector3(side * 0.22, -0.06, -0.30),
@@ -2108,7 +2252,8 @@ func _spawn_sheep(dir: Vector3) -> void:
 	var mob := {"node": node, "kind": "sheep", "dir": dir,
 		"heading": Vector3.UP.cross(dir).normalized().rotated(dir, rng.randf_range(0, TAU)),
 		"speed": 0.0, "timer": rng.randf_range(0.5, 3.0), "state": "graze",
-		"legs": legs, "head": head, "route": [], "route_i": 0,
+		"legs": legs, "head": head, "ears": ears, "eyes": eyes,
+		"route": [], "route_i": 0, "look_cool": 0.0,
 		"phase": rng.randf_range(0, TAU), "wool_mats": wool_mats}
 	mobs.append(mob)
 	_place_mob(mob)
@@ -2117,8 +2262,19 @@ func _spawn_villager(dir: Vector3, shirt: Color, route: Array) -> void:
 	var node := Node3D.new()
 	props_root.add_child(node)
 	_box(node, Vector3(0.52, 0.72, 0.3), Vector3(0, 1.12, 0), shirt)  # torso
-	_sphere(node, 0.27, Vector3(0, 1.72, 0), Color(0.92, 0.72, 0.55))  # head
-	_box(node, Vector3(0.56, 0.14, 0.56), Vector3(0, 1.95, 0), Color(0.85, 0.7, 0.35))  # straw hat
+	# head pivot (v0.151): gaze turns it, eyes blink; forward is -z
+	var vhead := Node3D.new()
+	vhead.position = Vector3(0, 1.66, 0)
+	node.add_child(vhead)
+	_sphere(vhead, 0.27, Vector3(0, 0.06, 0), Color(0.92, 0.72, 0.55))
+	var veyes: Array = []
+	for side in [-1.0, 1.0]:
+		var veye := _sphere(vhead, 0.04, Vector3(side * 0.10, 0.10, -0.24),
+			Color(0.08, 0.06, 0.06))
+		veye.scale = Vector3(1, 1, 0.5)
+		veyes.append(veye)
+	_sphere(vhead, 0.05, Vector3(0, 0.0, -0.26), Color(0.88, 0.66, 0.50))  # nose
+	_box(vhead, Vector3(0.56, 0.14, 0.56), Vector3(0, 0.30, 0), Color(0.85, 0.7, 0.35))  # straw hat
 	var arms: Array = []
 	for ax in [-0.36, 0.36]:
 		var pivot := Node3D.new()
@@ -2132,7 +2288,7 @@ func _spawn_villager(dir: Vector3, shirt: Color, route: Array) -> void:
 	var mob := {"node": node, "kind": "villager", "dir": dir,
 		"heading": Vector3.UP.cross(dir).normalized(),
 		"speed": 1.6, "timer": 0.0, "state": "walk",
-		"legs": legs, "head": arms[0], "arms": arms, "route": route,
+		"legs": legs, "head": vhead, "eyes": veyes, "arms": arms, "route": route,
 		"route_i": 0, "phase": rng.randf_range(0, TAU)}
 	mobs.append(mob)
 	_place_mob(mob)
@@ -2153,41 +2309,107 @@ func _place_mob(mob: Dictionary) -> void:
 		dir * ground_radius(dir))
 
 func _update_mobs(delta: float) -> void:
+	# v0.151: island v0.143 gait & gaze on the sphere. Sheep
+	# graze head-down, watch a close player, shuffle away still
+	# facing him when crowded, trot diagonally; villagers look
+	# along their route or at a nearby player while paused.
+	var tsec := Time.get_ticks_msec() / 1000.0
 	for mob in mobs:
 		var dir: Vector3 = mob["dir"]
 		var heading: Vector3 = mob["heading"]
-		mob["phase"] = float(mob["phase"]) + delta * (2.2 + float(mob["speed"]) * 2.4)
+		var move_dir := heading
 		var speed := 0.0
+		# tangent direction + surface distance to the player
+		var pdir := player_pos.normalized()
+		var pdist := dir.angle_to(pdir) * radius \
+			if player_pos.length() > radius * 0.5 else 999.0
+		var to_player := pdir - dir * dir.dot(pdir)
+		to_player = to_player.normalized() if to_player.length() > 0.001 \
+			else heading
 		if mob["kind"] == "sheep":
+			mob["look_cool"] = maxf(0.0,
+				float(mob.get("look_cool", 0.0)) - delta)
+			if pdist < 4.0 and mob["state"] != "look" \
+					and float(mob["look_cool"]) <= 0.0:
+				mob["state"] = "look"
+				mob["timer"] = rng.randf_range(1.0, 1.8)
+				mob["looks"] = int(mob.get("looks", 0)) + 1
 			mob["timer"] = float(mob["timer"]) - delta
-			var to_player := player_pos.normalized()
-			if dir.angle_to(to_player) * radius < 3.0:
-				# flee: heading away from the player, along the surface
-				var away := dir - to_player * dir.dot(to_player)
-				if away.length() > 0.01:
-					heading = away.normalized()
-				mob["state"] = "flee"
-				mob["timer"] = maxf(float(mob["timer"]), 0.8)
-			elif float(mob["timer"]) <= 0.0:
-				if mob["state"] == "graze":
+			if float(mob["timer"]) <= 0.0:
+				if mob["state"] == "look":
+					mob["look_cool"] = rng.randf_range(3.0, 6.0)
 					mob["state"] = "walk"
-					heading = heading.rotated(dir, rng.randf_range(-1.4, 1.4))
+					heading = heading.rotated(dir,
+						rng.randf_range(-1.4, 1.4))
+					mob["timer"] = rng.randf_range(1.5, 4.0)
+				elif mob["state"] == "graze":
+					mob["state"] = "walk"
+					heading = heading.rotated(dir,
+						rng.randf_range(-1.4, 1.4))
 					mob["timer"] = rng.randf_range(2.0, 5.0)
-				else:
+				elif rng.randf() < 0.55:
 					mob["state"] = "graze"
 					mob["timer"] = rng.randf_range(2.5, 6.0)
-			speed = 3.2 if mob["state"] == "flee" else (0.85 if mob["state"] == "walk" else 0.0)
+					mob["grazes"] = int(mob.get("grazes", 0)) + 1
+				else:
+					mob["state"] = "walk"
+					heading = heading.rotated(dir,
+						rng.randf_range(-1.4, 1.4))
+					mob["timer"] = rng.randf_range(1.5, 4.0)
+			if mob["state"] == "walk":
+				speed = 0.85
+				move_dir = heading
+			elif mob["state"] == "look" and pdist < 1.6:
+				# crowded: shuffle away, body still facing him
+				heading = to_player
+				move_dir = -to_player
+				speed = 0.8
+			# head: down nibbling / up watching / gentle walk bob
 			var head: Node3D = mob["head"]
-			var target_rx := 0.85 if mob["state"] == "graze" else 0.0
-			head.rotation.x = lerpf(head.rotation.x, target_rx, clampf(delta * 3.0, 0.0, 1.0))
-		else:  # villager: walk the district route, pause briefly at stops
+			var want_pitch := 0.0
+			var want_yaw := 0.0
+			if mob["state"] == "graze":
+				want_pitch = 0.85 + sin(tsec * 5.0
+					+ float(mob["phase"])) * 0.07
+			elif mob["state"] == "look":
+				want_yaw = clampf(heading.signed_angle_to(
+					to_player, dir), -0.95, 0.95)
+				want_pitch = -0.10
+			elif mob["state"] == "walk":
+				want_pitch = 0.12 + sin(float(mob["phase"]) * 2.0) * 0.05
+			head.rotation.x = lerpf(head.rotation.x, want_pitch,
+				clampf(delta * 4.5, 0.0, 1.0))
+			head.rotation.y = lerpf(head.rotation.y, want_yaw,
+				clampf(delta * 5.0, 0.0, 1.0))
+			# ear flicks
+			mob["ear_t"] = float(mob.get("ear_t",
+				rng.randf_range(2.0, 6.0))) - delta
+			if float(mob["ear_t"]) <= 0.0:
+				mob["ear_t"] = rng.randf_range(2.0, 7.0)
+				mob["ear_flick"] = 0.22
+				mob["ear_side"] = rng.randi_range(0, 1)
+			mob["ear_flick"] = maxf(0.0,
+				float(mob.get("ear_flick", 0.0)) - delta)
+			if mob.has("ears"):
+				var ears: Array = mob["ears"]
+				for ei in ears.size():
+					var side := -1.0 if ei == 0 else 1.0
+					var flick := 0.0
+					if float(mob["ear_flick"]) > 0.0 \
+							and int(mob.get("ear_side", 0)) == ei:
+						flick = sin(float(mob["ear_flick"])
+							/ 0.22 * PI) * 0.55
+					(ears[ei] as Node3D).rotation.z = side * (-0.85 - flick)
+		else:  # villager: walk the district route, pause at stops
 			var route: Array = mob["route"]
+			var paused := false
 			if not route.is_empty():
 				var target: Vector3 = route[int(mob["route_i"]) % route.size()]
 				var dist_m := dir.angle_to(target) * radius
 				if dist_m < 1.4:
 					mob["timer"] = float(mob["timer"]) + delta
 					speed = 0.0
+					paused = true
 					if float(mob["timer"]) > 1.6:
 						mob["timer"] = 0.0
 						mob["route_i"] = (int(mob["route_i"]) + 1) % route.size()
@@ -2195,32 +2417,73 @@ func _update_mobs(delta: float) -> void:
 					var toward := target - dir * dir.dot(target)
 					if toward.length() > 0.001:
 						var want := toward.normalized()
-						heading = heading.slerp(want, clampf(delta * 2.5, 0.0, 1.0)).normalized()
+						heading = heading.slerp(want,
+							clampf(delta * 2.5, 0.0, 1.0)).normalized()
 					speed = 1.6
+					move_dir = heading
 			for ai in (mob["arms"] as Array).size():
 				var arm: Node3D = mob["arms"][ai]
-				arm.rotation.x = sin(float(mob["phase"])) * 0.55 * speed / 1.6 * (1.0 if ai == 0 else -1.0)
+				arm.rotation.x = sin(float(mob["phase"])) * 0.55 \
+					* speed / 1.6 * (1.0 if ai == 0 else -1.0)
+			# gaze: at a nearby player while paused, else ahead
+			var vhead: Node3D = mob["head"]
+			var vyaw := 0.0
+			var vpitch := 0.0
+			if paused and pdist < 6.5 and pdist > 0.05:
+				vyaw = clampf(heading.signed_angle_to(
+					to_player, dir), -0.85, 0.85)
+				vpitch = -0.06
+				mob["looked_at_player"] = true
+			vhead.rotation.y = lerpf(vhead.rotation.y, vyaw,
+				clampf(delta * 5.0, 0.0, 1.0))
+			vhead.rotation.x = lerpf(vhead.rotation.x, vpitch,
+				clampf(delta * 5.0, 0.0, 1.0))
+		# blink, sheep and villagers alike
+		mob["blink_t"] = float(mob.get("blink_t",
+			rng.randf_range(2.0, 5.0))) - delta
+		if float(mob["blink_t"]) <= 0.0:
+			mob["blink_t"] = rng.randf_range(2.2, 5.5)
+			mob["blinking"] = 0.13
+		mob["blinking"] = maxf(0.0, float(mob.get("blinking", 0.0)) - delta)
+		if mob.has("eyes"):
+			var base_y := 1.25 if mob["kind"] == "sheep" else 1.0
+			for eye_node in mob["eyes"]:
+				(eye_node as Node3D).scale.y = \
+					0.12 if float(mob["blinking"]) > 0.0 else base_y
+		# gait phase tied to actual speed (diagonal trot below)
+		mob["phase"] = float(mob["phase"]) + delta * speed * 6.5 \
+			if mob["kind"] == "sheep" else float(mob["phase"]) \
+			+ delta * (2.2 + speed * 2.4)
 		mob["speed"] = speed
 		if speed > 0.01:
-			# advance along the great circle; heading rotates with dir so
-			# both stay tangent and "up" keeps pointing out of the planet
-			var axis := dir.cross(heading).normalized()
+			# advance along the great circle; heading rotates with
+			# dir so both stay tangent, up points out of the planet
+			var axis := dir.cross(move_dir).normalized()
 			var ang := speed * delta / radius
 			dir = dir.rotated(axis, ang).normalized()
 			heading = heading.rotated(axis, ang).normalized()
 		mob["dir"] = dir
 		mob["heading"] = heading
 		_place_mob(mob)
-		var swing := sin(float(mob["phase"])) * clampf(speed, 0.0, 1.6) * 0.38
+		var swing := sin(float(mob["phase"])) \
+			* clampf(speed, 0.0, 1.6) * 0.42
 		var legs: Array = mob["legs"]
 		for li in legs.size():
-			(legs[li] as Node3D).rotation.x = swing * (1.0 if li % 2 == 0 else -1.0)
-		if speed > 0.01:  # walking bob, along local up via node offset
+			# sheep: diagonal pairs together (0+3, 1+2);
+			# villagers: left/right opposite
+			var sign := 1.0
+			if mob["kind"] == "sheep":
+				sign = 1.0 if li == 0 or li == 3 else -1.0
+			else:
+				sign = 1.0 if li % 2 == 0 else -1.0
+			var leg := legs[li] as Node3D
+			leg.rotation.x = lerpf(leg.rotation.x, swing * sign,
+				clampf(delta * 14.0, 0.0, 1.0))
+		if speed > 0.01:  # walking bob along local up
 			var node: Node3D = mob["node"]
 			node.position += dir * absf(sin(float(mob["phase"]))) * 0.045
 		if mob["kind"] == "sheep":
-			# coat lags walking/fleeing and player contact (v0.134);
-			# sheep local forward is -z
+			# coat lags walking and player contact (v0.134)
 			var snode: Node3D = mob["node"]
 			var contact := Vector3.ZERO
 			var to_sheep := snode.global_position - player_pos
@@ -2232,7 +2495,7 @@ func _update_mobs(delta: float) -> void:
 			_wool_sway(mob, delta, Vector3(0, bounce * 0.55, -speed),
 				contact, 0.012 + 0.010 * (0.5 + 0.5
 					* sin(Time.get_ticks_msec() / 1000.0 * 0.6
-						+ snode.global_position.x * 0.05)))
+					+ snode.global_position.x * 0.05)))
 
 func _sign(parent: Node3D, text: String, pos: Vector3, w: float, h: float) -> void:
 	_box(parent, Vector3(w, h, 0.1), pos, Color(0.98, 0.94, 0.8))
@@ -4052,16 +4315,18 @@ func _update_hud() -> void:
 			shop_btn.text = "建築を頼む 家 ¥8,000"
 		else:
 			shop_btn.visible = false
-	debug_label.text = "DEBUG v0.150 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s" % [
-		int(radius), player_pos.length(), dir.x, dir.y, dir.z, LAYERS[lay]["name"]]
+	debug_label.text = "DEBUG v0.158 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s 足元:%s" % [
+		int(radius), player_pos.length(), dir.x, dir.y, dir.z, LAYERS[lay]["name"], foot_material]
 	var open_n := 0
 	for cave in caves:
 		if cave["open"]:
 			open_n += 1
-	debug_label.text += " 洞窟%d/%d発見 暗さ%.2f" % [open_n, caves.size(),
-		darkness_at(player_pos)]
+	debug_label.text += " 洞窟%d/%d発見 暗さ%.2f 雨%.0f%% 濡れ%.0f%%" % [
+		open_n, caves.size(), darkness_at(player_pos),
+		rain_level * 100.0, ground_wetness * 100.0]
 
 func dig_at(dir: Vector3) -> bool:
+	var dig_mat := _surface_material(dir)
 	var tool: Dictionary = TOOLS[tool_level]
 	var cur := depth_at(dir)
 	var need := layer_at(cur + float(tool["depth"]) * 0.5)
@@ -4082,6 +4347,11 @@ func dig_at(dir: Vector3) -> bool:
 	_build_terrain_mesh()
 	_spawn_crater(dir, float(tool["radius"]) * 0.85, float(tool["depth"]))
 	_spawn_fragments(dir, tool)
+	_dig_dust(dir, tool)
+	# v0.154: saturated grass/dirt digs as mud, not dry soil
+	if ground_wetness > 0.55 and dig_mat in ["grass", "dirt"]:
+		dig_mat = "mud"
+	_play_dig(dig_mat)
 	_update_hud()
 	return true
 
@@ -4147,10 +4417,750 @@ func _spawn_fragments(dir: Vector3, tool: Dictionary) -> void:
 		var lay := layer_at(depth_at(dir))
 		fragments.append({"node": node, "vel": vel, "t": 0.0, "kg": 0.2, "yen": 2 + lay * 6})
 
+# ---------- airborne fines (v0.152, island v0.142 ported) ----------
+# Dust is the fine fraction of broken material: real little
+# bodies with drag, slow settling toward the centre, and drift
+# in the same wind that bends the canopies (v0.136), projected
+# onto the local tangent so it follows the sphere. Underground
+# there is no wind and the dust just hangs and thins.
+func _surface_material(dir: Vector3) -> String:
+	# same rules that colour the terrain in _color_at
+	if water_level_h(dir) > -900.0:
+		return "mud"  # lake/sea bed: wet, raises no dust
+	if depth_at(dir) > 0.4 and layer_at(depth_at(dir)) >= 2:
+		return "rock"
+	var h := terrain_h(dir)
+	if h < -radius * 0.004:
+		return "sand"
+	if h > radius * 0.02:
+		return "snow"
+	return "grass" if depth_at(dir) <= 0.4 else "dirt"
+
+func _dust_color(mat: String) -> Color:
+	match mat:
+		"sand": return Color(0.87, 0.78, 0.58)
+		"rock": return Color(0.62, 0.62, 0.64)
+		"snow": return Color(0.96, 0.97, 1.0)
+		"mud": return Color(0.36, 0.28, 0.20)
+		"grass": return Color(0.52, 0.48, 0.32)
+		_: return Color(0.62, 0.52, 0.38)  # dirt
+
+func _wind_at(pos: Vector3) -> Vector3:
+	# canopy shader wind blows toward (0.8, 0, 0.6); on the
+	# sphere only its tangent part can carry dust along
+	var up := up_at(pos)
+	var w := Vector3(0.8, 0.0, 0.6)
+	w = w - up * w.dot(up)
+	if w.length() < 0.01:
+		return Vector3.ZERO
+	return w.normalized() * wind_strength * 1.4
+
+func _spawn_motes(pos: Vector3, up: Vector3, color: Color,
+		count: int, speed: float, size: float, alpha: float) -> void:
+	if count <= 0:
+		return
+	if mote_mesh == null:
+		mote_mesh = SphereMesh.new()
+		mote_mesh.radius = 0.5
+		mote_mesh.height = 1.0
+		mote_mesh.radial_segments = 8
+		mote_mesh.rings = 4
+	var north := Vector3.UP - up * Vector3.UP.dot(up)
+	if north.length() < 0.01:
+		north = Vector3.RIGHT - up * Vector3.RIGHT.dot(up)
+	north = north.normalized()
+	var east := north.cross(up).normalized()
+	for i in count:
+		var node := MeshInstance3D.new()
+		node.mesh = mote_mesh
+		var mat := StandardMaterial3D.new()
+		var c := color.lightened(rng.randf_range(0.0, 0.12)) \
+			if rng.randf() < 0.5 else color.darkened(rng.randf_range(0.0, 0.12))
+		c.a = alpha
+		mat.albedo_color = c
+		mat.roughness = 1.0
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		node.material_override = mat
+		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var sc := size * rng.randf_range(0.7, 1.45)
+		var basis := _basis_for(up, rng.randf_range(0, TAU))
+		node.transform = Transform3D(
+			Basis(basis.x * sc, basis.y * sc * 0.62, basis.z * sc),
+			pos + (east * rng.randf_range(-0.35, 0.35)
+				+ north * rng.randf_range(-0.35, 0.35))
+				+ up * rng.randf_range(-0.08, 0.22))
+		add_child(node)
+		var ang := rng.randf_range(0, TAU)
+		var vel := (east * cos(ang) + north * sin(ang)) \
+			* speed * rng.randf_range(0.25, 1.0) \
+			+ up * rng.randf_range(0.25, 1.0) * speed * 0.55
+		motes.append({"node": node, "vel": vel, "age": 0.0,
+			"life": 1.5 * rng.randf_range(0.7, 1.3),
+			"size": sc, "alpha": alpha, "basis": basis,
+			"wind_k": 1.0 if pos.length() > radius - 2.0 else 0.0})
+	while motes.size() > 300:
+		var old: Dictionary = motes.pop_front()
+		if is_instance_valid(old["node"]):
+			(old["node"] as Node).queue_free()
+
+func _update_motes(delta: float) -> void:
+	for i in range(motes.size() - 1, -1, -1):
+		var m: Dictionary = motes[i]
+		var node: MeshInstance3D = m["node"]
+		if not is_instance_valid(node):
+			motes.remove_at(i)
+			continue
+		m["age"] = float(m["age"]) + delta
+		var k := float(m["age"]) / float(m["life"])
+		if k >= 1.0:
+			node.queue_free()
+			motes.remove_at(i)
+			continue
+		var up := up_at(node.position)
+		var vel: Vector3 = m["vel"]
+		var radial := up * vel.dot(up)
+		var tangent := vel - radial
+		# drag to a near stop, then drift downwind; settle slowly
+		tangent = tangent.lerp(_wind_at(node.position) * 0.85
+			* float(m["wind_k"]), clampf(delta * 1.6, 0.0, 1.0))
+		var rv := move_toward(vel.dot(up), -0.06, delta * 0.55)
+		vel = tangent + up * rv
+		m["vel"] = vel
+		var grow := float(m["size"]) * (1.0 + k * 1.9)
+		var basis: Basis = m["basis"]
+		node.transform = Transform3D(
+			Basis(basis.x * grow, basis.y * grow * 0.62, basis.z * grow),
+			node.position + vel * delta)
+		# fade in fast, out slow - no popping at either end
+		var fade := clampf(k / 0.12, 0.0, 1.0) \
+			* (1.0 - smoothstep(0.55, 1.0, k))
+		var mat := node.material_override as StandardMaterial3D
+		if mat != null:
+			var c := mat.albedo_color
+			c.a = float(m["alpha"]) * fade
+			mat.albedo_color = c
+
+func _dig_dust(dir: Vector3, tool: Dictionary) -> void:
+	# how much dust a scoop raises depends on what it cut:
+	# dry sand and rock powder, snow puffs white, grass roots
+	# hold the soil, and a wet lake/sea bed raises none at all
+	var mat := _surface_material(dir)
+	if mat == "mud":
+		return
+	var base := 7.0 + float(tool["radius"]) * 7.0 \
+		+ float(tool_level) * 1.5
+	match mat:
+		"sand": base *= 1.5
+		"rock": base *= 1.25
+		"snow": base *= 1.35
+		"grass": base *= 0.55
+	# v0.154: soaked ground clumps instead of powdering
+	var dry := 1.0 - ground_wetness * (0.35 if mat == "snow" else 0.88)
+	_spawn_motes(dir * (ground_radius(dir) + 0.15), dir,
+		_dust_color(mat), clampi(int(round(base * dry)), 2, 48),
+		0.8 + float(tool["radius"]) * 0.55,
+		0.16 + float(tool["radius"]) * 0.07, 0.17)
+
+# ---------- material sounds (v0.153, island v0.141 ported) ----------
+func _synth_sfx(kind: String) -> AudioStreamWAV:
+	# No audio files: each voice synthesized like the island's.
+	var rate := 22050
+	var dur := 1.6 if kind == "thunder" else \
+		(0.22 if kind.begins_with("step_") else 0.2)
+	var frames := int(rate * dur)
+	var data := PackedByteArray()
+	data.resize(frames * 2)
+	# own rng: synthesizing voices must not shift world randomness
+	var srng := RandomNumberGenerator.new()
+	srng.seed = 141 + kind.length() * 31 + kind.unicode_at(5)
+	var noise := 0.0
+	for i in frames:
+		var t := float(i) / rate
+		var u := float(i) / frames
+		noise = noise * 0.72 + srng.randf_range(-1.0, 1.0) * 0.28
+		var grit := srng.randf_range(-1.0, 1.0)
+		var mat := kind.substr(5) if kind.begins_with("step_") \
+			else kind.substr(4)
+		var hit := kind.begins_with("dig_")
+		var v := 0.0
+		if kind == "thunder":
+			# crack, then a low rolling rumble that dies away
+			v = grit * exp(-t * 22.0) * 0.8 \
+				+ noise * sin(PI * clampf(u * 1.15, 0.0, 1.0)) \
+				* (0.75 - 0.45 * u) \
+				+ sin(TAU * lerpf(64.0, 38.0, u) * t) \
+				* exp(-t * 2.6) * 0.5
+			data.encode_s16(i * 2, int(clampf(v, -1.0, 1.0) * 12000.0))
+			continue
+		match mat:
+			"grass":  # soft swish of bent blades, almost no body
+				v = noise * sin(PI * u) * (0.55 if hit else 0.4) \
+					+ grit * exp(-t * 60.0) * 0.08
+			"sand":  # dry hiss that falls away grain by grain
+				v = (grit * 0.5 + noise * 0.5) * exp(-t * 16.0) \
+					* (0.8 if hit else 0.62)
+			"rock":  # hard click + short stone ring
+				v = grit * exp(-t * 90.0) * 0.7 \
+					+ sin(TAU * 640.0 * t) * exp(-t * 55.0) * 0.35 \
+					+ sin(TAU * 1180.0 * t) * exp(-t * 80.0) * 0.18
+			"snow":  # crunch: grit bursts as crystals collapse
+				var crunch := 1.0 if fmod(t, 0.045) < 0.02 else 0.35
+				v = grit * crunch * exp(-t * 14.0) * 0.75 \
+					+ noise * exp(-t * 20.0) * 0.3
+			"mud":  # wet squelch: low suck, then a bubble blip
+				var suck := sin(TAU * lerpf(180.0, 70.0, u) * t) \
+					* sin(PI * clampf(u * 1.4, 0.0, 1.0))
+				v = suck * 0.55 + noise * exp(-t * 25.0) * 0.35 \
+					+ sin(TAU * 420.0 * t) * exp(-absf(t - 0.13) * 60.0) * 0.3
+			"water":  # wading splash
+				v = (grit * 0.35 + noise * 0.65) * sin(PI * u) * 0.8 \
+					+ sin(TAU * 300.0 * t) * exp(-t * 30.0) * 0.2
+			_:  # dirt: soft low thud with grit
+				v = sin(TAU * 82.0 * t) * exp(-t * 26.0) \
+					* (0.75 if hit else 0.4) \
+					+ noise * exp(-t * 34.0) * (0.45 if hit else 0.3)
+		data.encode_s16(i * 2, int(clampf(v, -1.0, 1.0) * 12000.0))
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = rate
+	stream.data = data
+	return stream
+
+func _build_sfx() -> void:
+	for kind in ["step_grass", "step_sand", "step_rock", "step_snow",
+			"step_mud", "step_dirt", "step_water",
+			"dig_grass", "dig_sand", "dig_rock", "dig_snow",
+			"dig_mud", "dig_dirt", "thunder"]:
+		sfx_streams[kind] = _synth_sfx(kind)
+	for i in 8:
+		var pl := AudioStreamPlayer.new()
+		pl.volume_db = -10.0
+		add_child(pl)
+		sfx_players.append(pl)
+
+func _play_sfx(kind: String, pitch := 1.0) -> void:
+	# throttle identical sounds to one per 70 ms
+	var now := Time.get_ticks_msec()
+	if now - int(sfx_last_msec.get(kind, -1000)) < 70:
+		return
+	sfx_last_msec[kind] = now
+	sfx_counts[kind] = int(sfx_counts.get(kind, 0)) + 1
+	if sfx_players.is_empty() or not sfx_streams.has(kind):
+		return
+	var pl: AudioStreamPlayer = sfx_players[sfx_next % sfx_players.size()]
+	sfx_next += 1
+	pl.stream = sfx_streams[kind]
+	pl.pitch_scale = pitch * rng.randf_range(0.92, 1.08)
+	pl.volume_db = -16.0 if kind.begins_with("step_") \
+		else (-6.0 if kind == "thunder" else -10.0)
+	pl.play()
+
+func _play_dig(mat: String) -> void:
+	dig_counts[mat] = int(dig_counts.get(mat, 0)) + 1
+	# heavier tools land lower and harder
+	_play_sfx("dig_" + mat, clampf(1.08 - float(tool_level) * 0.045,
+		0.72, 1.08))
+
+func _foot_material_at(pos: Vector3) -> String:
+	# underground floors are rock whatever the surface above is;
+	# a wet lake/sea bed splashes underfoot instead of squelching
+	if pos.length() < radius - 2.0:
+		return "rock"
+	var mat := _surface_material(up_at(pos))
+	if mat == "mud":
+		return "water"
+	# v0.154: rain-saturated grass/dirt squelches as mud
+	if ground_wetness > 0.55 and mat in ["grass", "dirt"]:
+		return "mud"
+	return mat
+
+func _update_footsteps(moved: float, speed: float,
+		on_ground_now: bool, wading: bool) -> void:
+	# One step per stride of real travel; stride stretches with
+	# speed, so running steps come faster but not machine-gun fast.
+	if not on_ground_now or moved <= 0.0:
+		step_accum = 0.0
+		return
+	step_accum += moved
+	var stride := clampf(1.5 + speed * 0.14, 1.6, 3.1)
+	if step_accum >= stride:
+		step_accum = 0.0
+		foot_material = "water" if wading \
+			else _foot_material_at(player_pos)
+		step_counts[foot_material] = int(
+			step_counts.get(foot_material, 0)) + 1
+		step_side = -step_side
+		_play_sfx("step_" + foot_material,
+			(0.94 + 0.06 * step_side)
+			* clampf(0.9 + speed * 0.02, 0.9, 1.12))
+		# heels kick dust only off dry loose ground at a run
+		if speed > 3.2 and foot_material in ["dirt", "sand"] \
+				and ground_wetness < 0.45:
+			_spawn_motes(player_pos + up_at(player_pos) * 0.06,
+				up_at(player_pos), _dust_color(foot_material),
+				3 if speed < 5.5 else 5, 0.55, 0.15, 0.16)
+
+
+# ---------- weather (v0.154, island v0.041/v0.139 ported) ----------
+func _build_rain() -> void:
+	# thin streaks in the player's tangent frame; local +Y is
+	# the sphere's up, so drops fall toward the centre anywhere
+	var drop := BoxMesh.new()
+	drop.size = Vector3(0.022, 0.7, 0.022)
+	rain_mm = MultiMesh.new()
+	rain_mm.transform_format = MultiMesh.TRANSFORM_3D
+	rain_mm.mesh = drop
+	rain_mm.instance_count = 900
+	var rrng := RandomNumberGenerator.new()
+	rrng.seed = 20261221
+	for i in 900:
+		rain_drops.append(Vector3(rrng.randf_range(-19, 19),
+			rrng.randf_range(0, 22), rrng.randf_range(-19, 19)))
+	rain_mi = MultiMeshInstance3D.new()
+	rain_mi.multimesh = rain_mm
+	rain_mi.custom_aabb = AABB(Vector3(-220, -220, -220),
+		Vector3(440, 440, 440))
+	rain_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var rmat := StandardMaterial3D.new()
+	rmat.albedo_color = Color(0.8, 0.88, 1.0, 0.55)
+	rmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	rmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	rain_mi.material_override = rmat
+	rain_mi.visible = false
+	add_child(rain_mi)
+
+func _set_rain(on: bool) -> void:
+	raining = on
+	if on:
+		lightning_timer = rng.randf_range(6.0, 12.0)
+		rainbow_timer = 0.0
+		_notice("雷雨が来た。地面が濡れて足元がぬかるむ")
+	elif ground_wetness > 0.15:
+		rainbow_timer = 45.0  # rainbow over soaked ground (v0.155)
+		_notice("雨が上がって虹が出た。地面はまだ濡れている")
+	else:
+		_notice("雨が上がった。地面はまだ濡れている")
+
+func _build_rainbow() -> void:
+	# six translucent bands; placed each frame in the player's
+	# tangent frame so the arc stands upright anywhere (v0.155)
+	rainbow_root = Node3D.new()
+	var cols := [Color(0.95, 0.25, 0.2), Color(0.98, 0.55, 0.15),
+		Color(0.98, 0.85, 0.2), Color(0.3, 0.85, 0.35),
+		Color(0.25, 0.55, 0.95), Color(0.55, 0.35, 0.9)]
+	for i in cols.size():
+		var mi := MeshInstance3D.new()
+		var tor := TorusMesh.new()
+		tor.inner_radius = 58.0 - i * 1.6
+		tor.outer_radius = 59.6 - i * 1.6
+		tor.rings = 48
+		tor.ring_segments = 6
+		mi.mesh = tor
+		mi.rotation.x = PI / 2.0  # stand the ring up
+		var m := StandardMaterial3D.new()
+		var c: Color = cols[i]
+		c.a = 0.0
+		m.albedo_color = c
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mi.material_override = m
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		rainbow_mats.append(m)
+		rainbow_root.add_child(mi)
+	rainbow_root.visible = false
+	add_child(rainbow_root)
+
+func _strike_lightning(target_dir := Vector3.ZERO) -> void:
+	# bolt along the local up to a real surface point (v0.155);
+	# scorches a small crater dent, thunder delayed by distance
+	var dir := target_dir
+	if dir == Vector3.ZERO:
+		var a := rng.randf_range(0.0, TAU)
+		var d := rng.randf_range(16.0, 42.0)
+		dir = _dir_at(up_at(player_pos), cos(a) * d, sin(a) * d)
+	var target := dir * ground_radius(dir)
+	lightning_count += 1
+	if is_instance_valid(lightning_root):
+		lightning_root.queue_free()
+	lightning_root = Node3D.new()
+	add_child(lightning_root)
+	lightning_t = 0.0
+	var basis := _basis_for(dir, 0.0)
+	var top := target + dir * 42.0 \
+		+ basis.x * rng.randf_range(-4.0, 4.0) \
+		+ basis.z * rng.randf_range(-4.0, 4.0)
+	var prev := top
+	var bmat := StandardMaterial3D.new()
+	bmat.albedo_color = Color(0.9, 0.95, 1.0)
+	bmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bmat.emission_enabled = true
+	bmat.emission = Color(0.85, 0.9, 1.0)
+	bmat.emission_energy_multiplier = 2.5
+	for i in range(1, 10):
+		var k := float(i) / 9.0
+		var pt := top.lerp(target, k)
+		if i < 9:
+			pt += (basis.x * rng.randf_range(-1.6, 1.6)
+				+ basis.z * rng.randf_range(-1.6, 1.6)) * (1.0 - k)
+		var seg := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.32, 0.32, prev.distance_to(pt))
+		seg.mesh = bm
+		seg.material_override = bmat
+		seg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		lightning_root.add_child(seg)
+		seg.look_at_from_position((prev + pt) * 0.5, pt, dir)
+		prev = pt
+	var flash := OmniLight3D.new()
+	flash.position = target + dir * 9.0
+	flash.light_color = Color(0.85, 0.9, 1.0)
+	flash.light_energy = 9.0
+	flash.omni_range = 65.0
+	lightning_root.add_child(flash)
+	# consequence: scorched crater where it lands (dry land only;
+	# a bolt into the lake/sea just flashes and steams in place)
+	if _surface_material(dir) != "mud":
+		dents.append({"dir": dir, "depth": 0.12,
+			"ang": 0.9 / radius})
+		_build_terrain_mesh()
+		_spawn_crater(dir, 0.9, 0.12)
+		_spawn_motes(target + dir * 0.2, dir,
+			Color(0.25, 0.22, 0.2), 10, 1.1, 0.3, 0.3)
+	thunder_delay = player_pos.distance_to(target) / 343.0
+	# v0.157: a bolt by a tree on dry-enough ground sets it alight
+	var lit := false
+	if ground_wetness < 0.65:
+		for rec in planet_trees:
+			if rec["state"] == 0 and (rec["dir"] as Vector3).angle_to(dir) * radius < 3.5:
+				lit = _ignite_tree(rec)
+				break
+	_notice("落雷で木が燃え上がった！" if lit else "稲妻が落ちた！")
+
+func _ignite_tree(rec: Dictionary) -> bool:
+	# v0.157: layered emissive flames + real light on the canopy
+	if rec["state"] != 0:
+		return false
+	rec["state"] = 1
+	rec["t"] = 0.0
+	rec["spread"] = false
+	trees_ignited += 1
+	var flames := Node3D.new()
+	flames.position = Vector3(0, 3.3, 0)
+	(rec["node"] as Node3D).add_child(flames)
+	var cols := [Color(0.95, 0.35, 0.08), Color(1.0, 0.6, 0.12),
+		Color(1.0, 0.85, 0.3)]
+	for i in 7:
+		var mi := MeshInstance3D.new()
+		var cone := CylinderMesh.new()
+		cone.top_radius = 0.02
+		cone.bottom_radius = 0.9 - i * 0.07
+		cone.height = 4.4 - i * 0.3
+		cone.radial_segments = 7
+		mi.mesh = cone
+		var m := StandardMaterial3D.new()
+		var c: Color = cols[i % 3]
+		c.a = 0.75
+		m.albedo_color = c
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.emission_enabled = true
+		m.emission = cols[i % 3]
+		m.emission_energy_multiplier = 1.6
+		mi.material_override = m
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var a := TAU * float(i) / 7.0
+		mi.position = Vector3(cos(a) * 1.25, 0.6, sin(a) * 1.25)
+		flames.add_child(mi)
+	var light := OmniLight3D.new()
+	light.position = Vector3(0, 3.2, 0)
+	light.light_color = Color(1.0, 0.55, 0.2)
+	light.light_energy = 2.2
+	light.omni_range = 11.0
+	(rec["node"] as Node3D).add_child(light)
+	rec["flames"] = flames
+	rec["light"] = light
+	return true
+
+func _end_tree_fire(rec: Dictionary, charred: bool) -> void:
+	if is_instance_valid(rec["flames"]):
+		(rec["flames"] as Node3D).queue_free()
+	if is_instance_valid(rec["light"]):
+		(rec["light"] as OmniLight3D).queue_free()
+	rec["flames"] = null
+	rec["light"] = null
+	if charred:
+		rec["state"] = 2
+		trees_charred += 1
+		(rec["canopy"] as MeshInstance3D).visible = false
+		(rec["canopy2"] as MeshInstance3D).visible = false
+		var tm := StandardMaterial3D.new()
+		tm.albedo_color = Color(0.08, 0.07, 0.07)
+		tm.roughness = 1.0
+		(rec["trunk"] as MeshInstance3D).material_override = tm
+		(rec["trunk"] as MeshInstance3D).scale = Vector3(0.8, 0.75, 0.8)
+	else:
+		rec["state"] = 0  # doused: scorched but alive, can re-catch
+		fires_doused += 1
+
+func _update_tree_fires(delta: float) -> void:
+	# burn ~14 s: canopy blackens/shrinks, flames flicker and
+	# lean downwind, smoke rises, spread at 4 s, rain douses
+	for rec in planet_trees:
+		if rec["state"] != 1:
+			continue
+		rec["t"] = float(rec["t"]) + delta
+		var t: float = rec["t"]
+		var dir: Vector3 = rec["dir"]
+		if rain_level > 0.55 and t > 1.0:
+			_spawn_motes(dir * (ground_radius(dir) + 3.4), dir,
+				Color(0.85, 0.88, 0.9), 8, 0.7, 0.35, 0.5)
+			_end_tree_fire(rec, false)
+			_notice("雨で火が消えた")
+			continue
+		var k := clampf(t / 14.0, 0.0, 1.0)
+		for key in ["canopy", "canopy2"]:
+			var c := rec[key] as MeshInstance3D
+			if is_instance_valid(c):
+				c.scale = Vector3.ONE * (1.0 - 0.75 * k)
+		var flames := rec["flames"] as Node3D
+		if is_instance_valid(flames):
+			var flick := 1.0 + 0.18 * sin(t * 23.0) \
+				+ 0.12 * sin(t * 41.0 + 1.7)
+			flames.scale = Vector3(flick, flick * (1.0 - 0.4 * k), flick)
+			var wind := _wind_at(dir * radius)
+			var local := (rec["node"] as Node3D).global_transform.basis.inverse() * wind
+			flames.rotation = Vector3(local.z * 0.10, 0.0, -local.x * 0.10)
+		var light := rec["light"] as OmniLight3D
+		if is_instance_valid(light):
+			light.light_energy = 2.2 * (1.0 - 0.5 * k) \
+				* (1.0 + 0.25 * sin(t * 31.0))
+		if rng.randf() < delta * 6.0:
+			_spawn_motes(dir * (ground_radius(dir) + 4.2), dir,
+				Color(0.3, 0.3, 0.32), 2, 1.3, 0.4, 0.45)
+		# standing in the flames burns
+		if player_pos.distance_to(dir * ground_radius(dir)) < 1.8 \
+				and player_pos.length() > radius - 3.0:
+			hp = maxf(0.0, hp - delta * 9.0)
+		if t > 4.0 and not rec["spread"]:
+			rec["spread"] = true
+			var best: Dictionary = {}
+			var best_d := 7.0
+			for other in planet_trees:
+				if other["state"] == 0:
+					var dd: float = (other["dir"] as Vector3).angle_to(dir) * radius
+					if dd < best_d:
+						best_d = dd
+						best = other
+			if not best.is_empty() and ground_wetness < 0.8:
+				if _ignite_tree(best):
+					_notice("火が隣の木へ燃え移った！")
+		if t >= 14.0:
+			_end_tree_fire(rec, true)
+			_notice("木が燃え尽きて炭になった")
+
+func _build_puddles() -> void:
+	# shallow hollows on the flat village ground; each is a flat
+	# sky-mirroring disc in the local tangent frame plus a rain
+	# ring. Spots are on grass/dirt only - never in lake/sea.
+	var spots := [
+		[3.2, 5.5, 1.5, 1.0], [-4.5, 3.0, 1.1, 0.8],
+		[6.5, -2.5, 1.8, 1.2], [-2.0, -5.0, 1.3, 0.9],
+		[9.0, 7.0, 1.0, 0.7], [-8.0, -1.5, 1.6, 1.1],
+		[1.5, 11.0, 1.2, 0.8], [-6.0, 9.5, 0.9, 0.65],
+	]
+	var prng := RandomNumberGenerator.new()
+	prng.seed = 20261222
+	for sp in spots:
+		var dir := _dir_at(spawn_dir(), sp[0], sp[1])
+		if water_level_h(dir) > -900.0:
+			continue
+		var mi := MeshInstance3D.new()
+		var cyl := CylinderMesh.new()
+		cyl.top_radius = 1.0
+		cyl.bottom_radius = 1.0
+		cyl.height = 0.03
+		cyl.radial_segments = 28
+		mi.mesh = cyl
+		var m := StandardMaterial3D.new()
+		m.albedo_color = Color(0.62, 0.76, 0.92, 0.0)
+		m.metallic = 0.55
+		m.roughness = 0.08
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mi.material_override = m
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
+		var ring := MeshInstance3D.new()
+		var tor := TorusMesh.new()
+		tor.inner_radius = 0.92
+		tor.outer_radius = 1.0
+		tor.rings = 28
+		tor.ring_segments = 4
+		ring.mesh = tor
+		var rm := StandardMaterial3D.new()
+		rm.albedo_color = Color(0.9, 0.96, 1.0, 0.0)
+		rm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		rm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		rm.cull_mode = BaseMaterial3D.CULL_DISABLED
+		ring.material_override = rm
+		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(ring)
+		puddles.append({"node": mi, "ring": ring, "dir": dir,
+			"full": Vector2(sp[2], sp[3]),
+			"phase": prng.randf(), "yaw": prng.randf_range(0.0, TAU)})
+	_update_puddles(0.0)
+
+func _update_puddles(delta: float) -> void:
+	# water stands only once the soil is saturated; fill lags the
+	# wetness so puddles grow through a shower and outlast it a
+	# little, then shrink as the ground dries (v0.156)
+	var target := clampf((ground_wetness - 0.55) / 0.45, 0.0, 1.0)
+	puddle_fill = move_toward(puddle_fill, target,
+		delta * (0.10 if target > puddle_fill else 0.05))
+	if delta == 0.0:
+		puddle_fill = target
+	var t := Time.get_ticks_msec() / 1000.0
+	for pd in puddles:
+		var dir: Vector3 = pd["dir"]
+		var full: Vector2 = pd["full"]
+		var node := pd["node"] as MeshInstance3D
+		var ring := pd["ring"] as MeshInstance3D
+		var k := puddle_fill
+		node.visible = k > 0.02
+		ring.visible = node.visible and rain_level > 0.05
+		if not node.visible:
+			continue
+		var basis := _basis_for(dir, pd["yaw"])
+		var pos := dir * (ground_radius(dir) + 0.035)
+		node.transform = Transform3D(
+			basis.scaled(Vector3(full.x * k, 1.0, full.y * k)), pos)
+		var m := node.material_override as StandardMaterial3D
+		# mirror the sky: grey under rain, blue after it passes
+		var sky := Color(0.55, 0.62, 0.72).lerp(
+			Color(0.62, 0.78, 0.95), 1.0 - rain_level)
+		sky.a = 0.82 * minf(k * 2.0, 1.0)
+		m.albedo_color = sky
+		if ring.visible:
+			var ph := fmod(t * 0.7 + pd["phase"], 1.0)
+			ring.transform = Transform3D(
+				basis.scaled(Vector3(full.x * k * ph, 1.0,
+					full.y * k * ph)),
+				pos + dir * 0.03)
+			var rm := ring.material_override as StandardMaterial3D
+			var rc := rm.albedo_color
+			rc.a = 0.55 * (1.0 - ph) * rain_level
+			rm.albedo_color = rc
+
+func _apply_wet_look() -> void:
+	# soaked soil is darker and glossier; dry ground is matte
+	if terrain_mat:
+		var k := ground_wetness
+		terrain_mat.albedo_color = Color(1, 1, 1).lerp(
+			Color(0.62, 0.66, 0.72), k)
+		terrain_mat.roughness = lerpf(0.95, 0.45, k)
+
+func _update_weather(delta: float) -> void:
+	weather_timer -= delta
+	if weather_timer <= 0.0:
+		_set_rain(not raining)
+		weather_timer = rng.randf_range(40.0, 65.0) if raining \
+			else rng.randf_range(80.0, 140.0)
+	rain_level = move_toward(rain_level,
+		1.0 if raining else 0.0, delta * 0.25)
+	if rain_level > 0.02:
+		ground_wetness = move_toward(ground_wetness, 1.0,
+			delta * 0.05 * rain_level)
+	else:
+		ground_wetness = move_toward(ground_wetness, 0.0,
+			delta * 0.012)
+	# v0.155: bolts only over the surface, thunder by distance,
+	# rainbow stands in the player's tangent frame after the storm
+	if raining and not in_shaft \
+			and player_pos.length() > radius - 2.0:
+		lightning_timer -= delta
+		if lightning_timer <= 0.0:
+			_strike_lightning()
+			lightning_timer = rng.randf_range(7.0, 14.0)
+	lightning_t += delta
+	if lightning_t > 0.35 and is_instance_valid(lightning_root):
+		lightning_root.queue_free()
+		lightning_root = null
+	if thunder_delay >= 0.0:
+		thunder_delay -= delta
+		if thunder_delay < 0.0:
+			_play_sfx("thunder")
+	if rainbow_timer > 0.0:
+		rainbow_timer -= delta
+	rainbow_alpha = move_toward(rainbow_alpha,
+		0.55 if rainbow_timer > 3.0 else 0.0, delta * 0.25)
+	if rainbow_root:
+		rainbow_root.visible = rainbow_alpha > 0.01 \
+			and not in_shaft \
+			and player_pos.length() > radius - 2.0
+		if rainbow_root.visible:
+			var up2 := up_at(player_pos)
+			var fwd := heading - up2 * heading.dot(up2)
+			if fwd.length() < 0.01:
+				fwd = Vector3.UP.cross(up2)
+			fwd = fwd.normalized()
+			var right2 := fwd.cross(up2).normalized()
+			rainbow_root.transform = Transform3D(
+				Basis(right2, up2, -fwd),
+				up_at(player_pos) * ground_radius(up_at(player_pos))
+					+ fwd * 95.0)
+			for m in rainbow_mats:
+				var c: Color = (m as StandardMaterial3D).albedo_color
+				c.a = rainbow_alpha
+				(m as StandardMaterial3D).albedo_color = c
+	_apply_wet_look()
+	_update_puddles(delta)
+	if sun_light:
+		sun_light.light_energy = 1.15 * (1.0 - 0.45 * rain_level)
+	if world_env:
+		world_env.background_color = Color(0.35, 0.62, 0.88).lerp(
+			Color(0.42, 0.50, 0.62), rain_level)
+		world_env.ambient_light_energy = 0.55 - 0.18 * rain_level
+	if rain_mi:
+		# no rain underground or inside the through-shaft
+		rain_mi.visible = raining and not in_shaft \
+			and player_pos.length() > radius - 2.0
+		if rain_mi.visible:
+			var up := up_at(player_pos)
+			var basis := _basis_for(up, 0.0)
+			var wind := _wind_at(player_pos)
+			var slant := Vector2(wind.dot(basis.x),
+				wind.dot(basis.z)) * 2.2
+			for i in rain_drops.size():
+				var d: Vector3 = rain_drops[i]
+				d.y -= delta * 19.0
+				d.x += delta * slant.x
+				d.z += delta * slant.y
+				if d.y < -1.0:
+					d.y = 21.0
+					d.x = rng.randf_range(-19, 19)
+					d.z = rng.randf_range(-19, 19)
+				if d.x > 19.0:
+					d.x = -19.0
+				elif d.x < -19.0:
+					d.x = 19.0
+				if d.z > 19.0:
+					d.z = -19.0
+				elif d.z < -19.0:
+					d.z = 19.0
+				rain_drops[i] = d
+				rain_mm.set_instance_transform(i, Transform3D(
+					basis, player_pos + basis * d))
+
 func _physics_process(delta: float) -> void:
+	_phys_prev_pos = player_pos
+	_step_blocked = in_shaft
 	quake_t = maxf(0.0, quake_t - delta)
 	_update_collapse(delta)
 	_update_canopy_wind(delta)
+	_update_weather(delta)
+	_update_tree_fires(delta)
+	_update_motes(delta)
 	if in_shaft:
 		_update_shaft(delta)
 	else:
@@ -4203,6 +5213,7 @@ func _physics_process(delta: float) -> void:
 		var on_rope := not rope_cave.is_empty() and not swimming \
 			and (Input.is_key_pressed(KEY_SPACE) or Input.is_key_pressed(KEY_C) \
 				or player_pos.length() < cave_ceiling_r(rope_cave))
+		_step_blocked = on_rope
 		if on_rope:
 			var climb := 0.0
 			if Input.is_key_pressed(KEY_SPACE):
@@ -4266,6 +5277,18 @@ func _physics_process(delta: float) -> void:
 					var axes_c2 := chamber_axes()
 					player_pos = descent_point(1.0) + axes_c2[0] * cx2 \
 						+ axes_c2[1] * cl2.y + axes_c2[2] * cz
+	# v0.153 footsteps from real tangent travel this frame
+	if not in_shaft:
+		var moved_v := (player_pos - _phys_prev_pos).slide(
+			up_at(player_pos))
+		var surf_now := water_surface_r_at(player_pos)
+		var wading := surf_now > 0.0 \
+			and player_pos.length() < surf_now - 0.05 \
+			and not swimming
+		_update_footsteps(moved_v.length(),
+			moved_v.length() / maxf(delta, 0.001),
+			on_ground and not _step_blocked and not swimming,
+			wading)
 	# fragments: gravity toward centre, land on the sphere, fade out
 	for i in range(fragments.size() - 1, -1, -1):
 		var f: Dictionary = fragments[i]
@@ -4729,6 +5752,56 @@ func _run_selftest() -> void:
 	check.call("villager legs swing while walking",
 		absf(((vill["legs"] as Array)[0] as Node3D).rotation.x) > 0.01
 		or absf(((vill["legs"] as Array)[1] as Node3D).rotation.x) > 0.01)
+	# v0.151 gait & gaze: graze head-down still, watch a close
+	# player, diagonal trot, villager gaze + blink
+	player_pos = -spawn_dir() * ground_radius(-spawn_dir())
+	sheep0["state"] = "graze"
+	sheep0["timer"] = 99.0
+	for i in 60:
+		_update_mobs(1.0 / 30.0)
+	var shead: Node3D = sheep0["head"]
+	check.call("planet sheep grazes head-down still (pitch %.2f)"
+		% shead.rotation.x,
+		shead.rotation.x > 0.6 and float(sheep0["speed"]) < 0.01)
+	var sdir2: Vector3 = sheep0["dir"]
+	var near_dir := _dir_at(sdir2, 2.5, 0.0)
+	player_pos = near_dir * (ground_radius(near_dir) + 0.05)
+	sheep0["look_cool"] = 0.0
+	for i in 20:
+		_update_mobs(1.0 / 30.0)
+	check.call("planet sheep watches close player (state %s yaw %.2f)"
+		% [sheep0["state"], shead.rotation.y],
+		sheep0["state"] == "look" and shead.rotation.x < 0.2)
+	player_pos = -spawn_dir() * ground_radius(-spawn_dir())
+	sheep0["state"] = "walk"
+	sheep0["timer"] = 99.0
+	sheep0["phase"] = 1.2
+	_update_mobs(1.0 / 60.0)
+	var slegs: Array = sheep0["legs"]
+	check.call("planet sheep diagonal trot (%.2f %.2f %.2f %.2f)"
+		% [(slegs[0] as Node3D).rotation.x, (slegs[1] as Node3D).rotation.x,
+		(slegs[2] as Node3D).rotation.x, (slegs[3] as Node3D).rotation.x],
+		(slegs[0] as Node3D).rotation.x * (slegs[3] as Node3D).rotation.x > 0.0
+		and (slegs[0] as Node3D).rotation.x * (slegs[1] as Node3D).rotation.x < 0.0)
+	# villager paused at a stop turns to a nearby player, blinks
+	var vdir: Vector3 = vill["dir"]
+	vill["route"] = [vdir]
+	vill["route_i"] = 0
+	vill["timer"] = 0.0
+	var vnear := _dir_at(vdir, 3.0, 1.0)
+	player_pos = vnear * (ground_radius(vnear) + 0.05)
+	for i in 45:
+		_update_mobs(1.0 / 30.0)
+	var vhead2: Node3D = vill["head"]
+	check.call("planet villager gazes at player (yaw %.2f)" % vhead2.rotation.y,
+		bool(vill.get("looked_at_player", false))
+		and absf(vhead2.rotation.y) > 0.15)
+	vill["blink_t"] = 0.01
+	_update_mobs(1.0 / 30.0)
+	var veye2: Node3D = (vill["eyes"] as Array)[0]
+	check.call("planet villager blinks (eye scale %.2f)" % veye2.scale.y,
+		veye2.scale.y < 0.5)
+	player_pos = spawn_dir() * (ground_radius(spawn_dir()) + 0.05)
 	# v0.113 water only in the original sea/lake mask, never dug holes
 	check.call("lake holds water", absf(water_level_h(lake_dir()) - LAKE_LEVEL_H) < 0.001)
 	dents.append({"dir": spawn_dir(), "depth": 20.0, "ang": 0.05})
@@ -5316,6 +6389,263 @@ func _run_selftest() -> void:
 	tool_level = 0
 	swing_time = 99.0
 	swing_cooldown = 0.0
+	# v0.152 airborne fines: dry dig raises dust, wet bed none,
+	# wind carries it downwind, cap holds
+	for m in motes:
+		(m["node"] as Node3D).queue_free()
+	motes.clear()
+	var dust_dir := _dir_at(spawn_dir(), -3.0, -3.0)
+	dig_at(dust_dir)
+	var dry_motes := motes.size()
+	check.call("planet dry dig raises dust (%d motes, %s)"
+		% [dry_motes, _surface_material(dust_dir)], dry_motes >= 3)
+	var mote0 := (motes[0]["node"] as Node3D).position
+	var wind_v := _wind_at(mote0)
+	for i in 60:
+		_update_motes(1.0 / 60.0)
+	var drift := 0.0
+	if not motes.is_empty():
+		drift = ((motes[0]["node"] as Node3D).position - mote0) \
+			.dot(wind_v.normalized())
+	check.call("planet dust drifts downwind (%.2fm)" % drift,
+		drift > 0.15)
+	for m in motes:
+		(m["node"] as Node3D).queue_free()
+	motes.clear()
+	tool_level = 2
+	dig_at(lake_dir())
+	check.call("planet underwater dig raises no dust (%d)"
+		% motes.size(), motes.is_empty()
+		and _surface_material(lake_dir()) == "mud")
+	tool_level = 0
+	_spawn_motes(spawn_dir() * (radius + 1.0), spawn_dir(),
+		Color(0.6, 0.5, 0.4), 400, 0.8, 0.16, 0.17)
+	check.call("planet dust capped (%d)" % motes.size(),
+		motes.size() == 300)
+	for m in motes:
+		(m["node"] as Node3D).queue_free()
+	motes.clear()
+	# v0.153 material sounds: voices exist, steps pace by stride
+	# and material, silence in air/swim, dig voices per material
+	var voices_ok := sfx_streams.size() == 14
+	for kind in sfx_streams:
+		voices_ok = voices_ok and (sfx_streams[kind] as AudioStreamWAV).data.size() > 4000
+	check.call("planet material voices synthesized (%d)" % sfx_streams.size(),
+		voices_ok)
+	player_pos = spawn_dir() * (ground_radius(spawn_dir()) + 0.05)
+	step_accum = 0.0
+	var steps_before := 0
+	for k in step_counts:
+		steps_before += int(step_counts[k])
+	for i in 30:
+		_update_footsteps(0.12, 7.0, true, false)  # 3.6 m of walking
+	var steps_after := 0
+	for k in step_counts:
+		steps_after += int(step_counts[k])
+	check.call("planet stride paces footsteps (%d in 3.6m, %s)"
+		% [steps_after - steps_before, foot_material],
+		steps_after - steps_before >= 1
+		and steps_after - steps_before <= 3)
+	for i in 30:
+		_update_footsteps(0.12, 7.0, false, false)  # airborne
+	var steps_air := 0
+	for k in step_counts:
+		steps_air += int(step_counts[k])
+	check.call("planet no footsteps in the air", steps_air == steps_after)
+	_update_footsteps(3.0, 6.0, true, true)  # wading stride
+	check.call("planet wading splashes (%s)" % foot_material,
+		foot_material == "water"
+		and int(step_counts.get("water", 0)) >= 1)
+	var dig_before := int(dig_counts.get("mud", 0))
+	tool_level = 2
+	dig_at(lake_dir())
+	check.call("planet wet bed dig squelches (mud %d)"
+		% int(dig_counts.get("mud", 0)),
+		int(dig_counts.get("mud", 0)) == dig_before + 1)
+	tool_level = 0
+	check.call("planet underground floor is rock underfoot",
+		_foot_material_at(spawn_dir() * (radius - 10.0)) == "rock")
+	# v0.154 rain + wet ground: falls to centre, none underground,
+	# soaks/lingers/dries, mud underfoot, dust suppressed, darkens
+	var saved_raining := raining
+	var saved_wet := ground_wetness
+	var saved_timer := weather_timer
+	weather_timer = 999.0
+	player_pos = spawn_dir() * (ground_radius(spawn_dir()) + 0.05)
+	raining = true
+	rain_level = 1.0
+	rain_drops[0] = Vector3(0, 10, 0)
+	_update_weather(0.5)
+	check.call("planet rain falls toward centre (y %.1f)" % (rain_drops[0] as Vector3).y,
+		rain_mi.visible and (rain_drops[0] as Vector3).y < 2.0)
+	player_pos = spawn_dir() * (radius - 10.0)
+	_update_weather(0.01)
+	check.call("planet no rain underground", not rain_mi.visible)
+	player_pos = spawn_dir() * (ground_radius(spawn_dir()) + 0.05)
+	ground_wetness = 0.0
+	_update_weather(12.0)
+	var soaked := ground_wetness
+	raining = false
+	rain_level = 0.0
+	_update_weather(12.0)
+	var lingered := ground_wetness
+	_update_weather(400.0)
+	check.call("planet wetness soaks lingers dries (%.2f %.2f %.2f)"
+		% [soaked, lingered, ground_wetness],
+		soaked > 0.4 and lingered > 0.2 and ground_wetness < 0.05)
+	ground_wetness = 1.0
+	_apply_wet_look()
+	check.call("planet wet ground mud + dark (foot %s alb %.2f)"
+		% [_foot_material_at(player_pos), terrain_mat.albedo_color.r],
+		_foot_material_at(player_pos) == "mud"
+		and terrain_mat.albedo_color.r < 0.8
+		and terrain_mat.roughness < 0.6)
+	for m in motes:
+		(m["node"] as Node3D).queue_free()
+	motes.clear()
+	_dig_dust(_dir_at(spawn_dir(), -6.0, -6.0), TOOLS[2])
+	var wet_motes := motes.size()
+	ground_wetness = 0.0
+	for m in motes:
+		(m["node"] as Node3D).queue_free()
+	motes.clear()
+	_dig_dust(_dir_at(spawn_dir(), -6.0, -6.0), TOOLS[2])
+	check.call("planet wet dig dust suppressed (%d vs %d)"
+		% [wet_motes, motes.size()], wet_motes < motes.size())
+	for m in motes:
+		(m["node"] as Node3D).queue_free()
+	motes.clear()
+	# v0.155 thunderstorm + rainbow: bolt lands on the surface and
+	# scorches, thunder delay follows distance, no bolts underground,
+	# rainbow rises after rain over soaked ground and fades
+	var bolts_before := lightning_count
+	var dents_before := dents.size()
+	player_pos = spawn_dir() * (ground_radius(spawn_dir()) + 0.05)
+	_strike_lightning(_dir_at(spawn_dir(), 20.0, 0.0))
+	check.call("planet lightning scorches surface (bolts %d dents %d delay %.3f)"
+		% [lightning_count, dents.size(), thunder_delay],
+		lightning_count == bolts_before + 1
+		and dents.size() == dents_before + 1
+		and thunder_delay > 0.03 and thunder_delay < 0.2
+		and is_instance_valid(lightning_root))
+	var thunder_before := int(sfx_counts.get("thunder", 0))
+	raining = false
+	_update_weather(1.0)
+	check.call("planet thunder rumbles after delay (%d)"
+		% int(sfx_counts.get("thunder", 0)),
+		int(sfx_counts.get("thunder", 0)) == thunder_before + 1
+		and lightning_root == null)
+	raining = true
+	lightning_timer = 0.01
+	player_pos = spawn_dir() * (radius - 10.0)
+	_update_weather(0.5)
+	check.call("planet no lightning underground",
+		lightning_count == bolts_before + 1)
+	player_pos = spawn_dir() * (ground_radius(spawn_dir()) + 0.05)
+	ground_wetness = 0.8
+	_set_rain(false)
+	for i in 30:
+		_update_weather(1.0 / 30.0)
+	check.call("planet rainbow after storm (timer %.0f alpha %.2f)"
+		% [rainbow_timer, rainbow_alpha],
+		rainbow_timer > 40.0 and rainbow_alpha > 0.2
+		and rainbow_root.visible and rainbow_mats.size() == 6)
+	rainbow_timer = 0.0
+	for i in 90:
+		_update_weather(1.0 / 30.0)
+	check.call("planet rainbow fades (alpha %.2f)" % rainbow_alpha,
+		rainbow_alpha < 0.01 and not rainbow_root.visible)
+	# v0.156 puddles: none on dry ground, fill only when the
+	# soil is saturated, rain rings while it rains, shrink dry
+	ground_wetness = 0.0
+	rain_level = 0.0
+	_update_puddles(0.0)
+	var dry_visible := 0
+	for pd in puddles:
+		if (pd["node"] as MeshInstance3D).visible:
+			dry_visible += 1
+	check.call("planet no puddles on dry ground (%d spots %d vis)"
+		% [puddles.size(), dry_visible],
+		puddles.size() >= 6 and dry_visible == 0
+		and puddle_fill < 0.01)
+	ground_wetness = 0.4
+	for i in 60:
+		_update_puddles(1.0 / 30.0)
+	check.call("planet puddles wait for saturation (fill %.2f)"
+		% puddle_fill, puddle_fill < 0.01)
+	ground_wetness = 1.0
+	rain_level = 1.0
+	for i in 600:
+		_update_puddles(1.0 / 30.0)
+	var wet_visible := 0
+	var rings_visible := 0
+	for pd in puddles:
+		if (pd["node"] as MeshInstance3D).visible:
+			wet_visible += 1
+		if (pd["ring"] as MeshInstance3D).visible:
+			rings_visible += 1
+	check.call("planet puddles fill + rain rings (fill %.2f vis %d rings %d)"
+		% [puddle_fill, wet_visible, rings_visible],
+		puddle_fill > 0.95 and wet_visible == puddles.size()
+		and rings_visible == puddles.size())
+	ground_wetness = 0.0
+	rain_level = 0.0
+	for i in 1200:
+		_update_puddles(1.0 / 30.0)
+	check.call("planet puddles shrink as ground dries (fill %.2f)"
+		% puddle_fill, puddle_fill < 0.01)
+	# v0.157 tree fire: ignite, spread, char; rain douses;
+	# soaked ground never catches from lightning
+	var fire_saved_rain := rain_level
+	rain_level = 0.0
+	ground_wetness = 0.1
+	var alive: Array = []
+	for rec in planet_trees:
+		if rec["state"] == 0:
+			alive.append(rec)
+	check.call("planet trees recorded (%d)" % planet_trees.size(),
+		planet_trees.size() >= 8 and alive.size() >= 3)
+	var ign0 := trees_ignited
+	var lit_ok: bool = alive.size() > 0 and _ignite_tree(alive[0])
+	check.call("planet tree ignites with flames+light",
+		lit_ok and trees_ignited == ign0 + 1
+		and is_instance_valid(alive[0]["flames"])
+		and is_instance_valid(alive[0]["light"]))
+	for i in 200:
+		_update_tree_fires(1.0 / 30.0)
+	var burning_now := 0
+	for rec in planet_trees:
+		if rec["state"] == 1:
+			burning_now += 1
+	check.call("planet fire spreads or burns on (burning %d ignited %d)"
+		% [burning_now, trees_ignited],
+		burning_now >= 1 and float(alive[0]["t"]) > 4.0)
+	var char0 := trees_charred
+	for i in 900:
+		_update_tree_fires(1.0 / 30.0)
+	check.call("planet trees burn to charred stumps (charred %d)"
+		% trees_charred,
+		trees_charred > char0 and alive[0]["state"] == 2
+		and not (alive[0]["canopy"] as MeshInstance3D).visible)
+	var alive2: Array = []
+	for rec in planet_trees:
+		if rec["state"] == 0:
+			alive2.append(rec)
+	var douse_ok := false
+	if alive2.size() > 0:
+		_ignite_tree(alive2[0])
+		rain_level = 1.0
+		var doused0 := fires_doused
+		for i in 90:
+			_update_tree_fires(1.0 / 30.0)
+		douse_ok = fires_doused > doused0 and alive2[0]["state"] == 0
+	check.call("planet rain douses tree fire", douse_ok)
+	rain_level = fire_saved_rain
+	raining = saved_raining
+	rain_level = 1.0 if raining else 0.0
+	ground_wetness = saved_wet
+	weather_timer = saved_timer
+	_update_weather(0.0)
 	print("SELFTEST DONE fails=%d" % fails.size())
 	get_tree().quit(1 if fails.size() > 0 else 0)
 
@@ -5328,6 +6658,14 @@ func _take_shot(place: String) -> void:
 			var d := _dir_at(spawn_dir(), 0.4, 1.6)
 			dig_at(d)
 			pitch = -0.85
+		"planetdust":
+			# v0.152: shovel dig, dust puff expanded and drifting
+			tool_level = 2
+			var dd := _dir_at(spawn_dir(), 0.4, 1.8)
+			dig_at(dd)
+			for i in 14:
+				_update_motes(1.0 / 30.0)
+			pitch = -0.72
 		"planetanti":
 			player_pos = -spawn_dir() * (ground_radius(-spawn_dir()) + 0.05)
 			heading = Vector3.UP
@@ -5360,6 +6698,24 @@ func _take_shot(place: String) -> void:
 			var toward: Vector3 = sdir - cam_dir * cam_dir.dot(sdir)
 			heading = toward.normalized()
 			pitch = -0.22
+			hand.visible = false
+		"planetgaze":
+			# v0.151: sheep watching the player + villager gaze
+			var gsheep: Dictionary = mobs[0]
+			var gsdir: Vector3 = gsheep["dir"]
+			var gcam := _dir_at(gsdir, 3.0, 0.8)
+			player_pos = gcam * (ground_radius(gcam) + 0.05)
+			# face the sheep three-quarters toward the camera so
+			# the watching head and eyes read in the shot
+			var gface: Vector3 = gcam - gsdir * gsdir.dot(gcam)
+			gsheep["heading"] = gface.normalized().rotated(gsdir, 0.5)
+			gsheep["state"] = "graze"
+			gsheep["look_cool"] = 0.0
+			for i in 25:
+				_update_mobs(1.0 / 30.0)
+			var gtoward: Vector3 = gsdir - gcam * gcam.dot(gsdir)
+			heading = gtoward.normalized()
+			pitch = -0.20
 			hand.visible = false
 		"planetmobs":
 			for i in 90:
@@ -5763,6 +7119,60 @@ func _take_shot(place: String) -> void:
 				_dir_at(spawn_dir(), 0.0, 2.2)))
 			for i in 40:
 				_update_tool_swing(1.0 / 60.0)
+		"planetstorm":
+			# v0.155: bolt in view over spawn in the rain
+			raining = true
+			rain_level = 1.0
+			ground_wetness = 0.85
+			pitch = 0.18
+			_strike_lightning(_dir_at(spawn_dir(), 2.0, 24.0))
+			for i in 6:
+				_update_weather(1.0 / 60.0)
+		"planetrainbow":
+			# v0.155: arc ahead over soaked ground after the storm
+			raining = false
+			rain_level = 0.0
+			ground_wetness = 0.8
+			rainbow_timer = 45.0
+			pitch = 0.22
+			for i in 90:
+				_update_weather(1.0 / 30.0)
+		"planetfire":
+			# v0.157: nearest tree ablaze ahead of spawn
+			raining = false
+			rain_level = 0.0
+			ground_wetness = 0.1
+			var best: Dictionary = {}
+			var best_d := 1e9
+			for rec in planet_trees:
+				var dd: float = (rec["dir"] as Vector3).angle_to(spawn_dir()) * radius
+				if rec["state"] == 0 and dd < best_d:
+					best_d = dd
+					best = rec
+			if not best.is_empty():
+				_ignite_tree(best)
+				var toward: Vector3 = (best["dir"] as Vector3) \
+					- spawn_dir() * spawn_dir().dot(best["dir"])
+				heading = toward.normalized()
+				for i in 240:
+					_update_tree_fires(1.0 / 30.0)
+			pitch = 0.05
+		"planetpuddle":
+			# v0.156: saturated ground, puddles mirroring the sky
+			raining = false
+			rain_level = 0.0
+			ground_wetness = 1.0
+			puddle_fill = 1.0
+			pitch = -0.42
+			_update_puddles(0.0)
+		"planetrain":
+			# v0.154: shower over spawn, soaked dark ground
+			raining = true
+			rain_level = 1.0
+			ground_wetness = 0.85
+			pitch = -0.28
+			for i in 30:
+				_update_weather(1.0 / 30.0)
 		"planetdeep":
 			tool_level = 7
 			for i in 3:

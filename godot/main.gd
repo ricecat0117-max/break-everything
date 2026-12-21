@@ -1,4 +1,24 @@
 extends Node3D
+## v0.158 wall damage + block footing (user report 2026-12-21):
+## a spoon no longer shatters a whole wall - hits dent, crack and
+## chip one block, a small hole opens after several hits, and the
+## rest of the wall stays until it loses support. Stronger tools
+## damage more blocks at once. Standing/walking/jumping on rigid
+## blocks is stabilised (step assist, floor snap, coyote + jump
+## buffer, rubble no longer collides with the player), and digging
+## straight down sinks smoothly instead of bouncing on fragments.
+## v0.157 planet tree fire (see planet.gd); v0.156 planet puddles (island v0.139 ported to the
+## sphere); island unchanged except version.
+## v0.155 planet thunderstorm + rainbow (island v0.043 ported
+## to the sphere); island unchanged except version.
+## v0.154 planet rain + wet ground (island v0.041/v0.139 ported
+## to the sphere); island unchanged except version.
+## v0.153 planet material sounds (island v0.141 ported to
+## the sphere); island unchanged except version.
+## v0.152 planet airborne fines (island v0.142 dust ported to
+## the sphere); island unchanged except version.
+## v0.151 planet sheep/villager gait & gaze (island v0.143
+## ported to the sphere); island unchanged except version.
 ## v0.150 planet collapse: final planet-drill tap splits the
 ## planet - crust chunks drift off, gravity fades to 15%.
 ## v0.149 planet breaking stage: planet drill widens the
@@ -196,6 +216,10 @@ var bubble_t := 0.0
 var cave_ceilings: Array = []  # {body, rect, ceil_y, opened}
 var cave_ropes: Array = []  # v0.111 {pos:Vector3 top, bottom_y} rope ladders in dug holes
 var climb_held := false     # mobile climb button held
+var jump_buffer_t := 0.0    # v0.158: pressed jump waits briefly for footing
+var coyote_t := 0.0         # v0.158: jump still works just after leaving a block edge
+var prev_jump_key := false
+var wall_chips := 0         # v0.158 selftest: chip hits that did not break a block
 var bubbles: Array = []
 var day_hour := 9.0            # starts mid-morning; full cycle below
 const DAY_LENGTH_SEC := 480.0  # 8 real minutes = 1 game day
@@ -2755,6 +2779,14 @@ func _block(pos: Vector3, size: Vector3, color: Color, mass := 2.0) -> RigidBody
 	body.position = pos
 	body.mass = mass
 	body.freeze = true  # stands until smashed
+	# v0.158: high friction, no bounce, damped - when a neighbour
+	# block is removed the rest settle in place instead of
+	# scattering, and the player can stand on them
+	body.physics_material_override = PhysicsMaterial.new()
+	body.physics_material_override.friction = 1.0
+	body.physics_material_override.bounce = 0.0
+	body.linear_damp = 0.4
+	body.angular_damp = 1.2
 	var col := CollisionShape3D.new()
 	var shape := BoxShape3D.new()
 	shape.size = size
@@ -9047,6 +9079,14 @@ func _update_fov() -> void:
 func _build_player() -> void:
 	player = CharacterBody3D.new()
 	player.collision_mask = 3  # blocks + terrain layer
+	# v0.158: footing on rigid blocks / dug ground - snap down
+	# one block step, accept steeper block tops as floor, and
+	# keep a tighter safe margin so edges do not catch the capsule
+	player.floor_snap_length = 0.5
+	player.floor_max_angle = deg_to_rad(58.0)
+	player.floor_block_on_wall = true
+	player.safe_margin = 0.04
+	player.slide_on_ceiling = false
 	player.position = Vector3(0, height_at(0, 27) + 2.0, 27)
 	var col := CollisionShape3D.new()
 	var cap := CapsuleShape3D.new()
@@ -12114,7 +12154,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.150 起動中…"
+	debug_label.text = "DEBUG v0.158 起動中…"
 	layer.add_child(debug_label)
 	# crosshair is only an aid (v0.103): tap/click anywhere digs there
 	var cross := Label.new()
@@ -12145,8 +12185,9 @@ func _build_hud() -> void:
 	jump_btn.position = Vector2(-170, -210)
 	jump_btn.button_down.connect(func() -> void:
 		climb_held = true
-		if player.is_on_floor() and _near_cave_rope().is_empty():
-			player.velocity.y = 8.5)
+		# v0.158: buffer the press - on a rigid block is_on_floor
+		# can flicker for a frame, which ate the jump entirely
+		jump_buffer_t = 0.22)
 	jump_btn.button_up.connect(func() -> void: climb_held = false)
 	if jp_font: jump_btn.add_theme_font_override("font", jp_font)
 	layer.add_child(jump_btn)
@@ -12736,14 +12777,20 @@ func _dig_dust(center: Vector3, radius: float, power: int) -> void:
 		maxi(2, int(round(base * dry))), "dust",
 		0.8 + radius * 0.55, 1.5, 0.16 + radius * 0.07, 0.15)
 
-func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3) -> void:
+func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3,
+		size_scale := 1.0) -> RigidBody3D:
 	var body := RigidBody3D.new()
+	# v0.158: rubble lives on layer 3 (value 4): it still lands on
+	# terrain/blocks (mask 3) but never pushes the player around
+	# or acts as a roller underfoot
+	body.collision_layer = 4
+	body.collision_mask = 3
 	body.position = pos
 	body.mass = 0.35
 	body.physics_material_override = PhysicsMaterial.new()
 	body.physics_material_override.bounce = 0.25
 	body.physics_material_override.friction = 0.9
-	var size := Vector3(rng.randf_range(0.22, 0.5), rng.randf_range(0.18, 0.4), rng.randf_range(0.22, 0.5))
+	var size := Vector3(rng.randf_range(0.22, 0.5), rng.randf_range(0.18, 0.4), rng.randf_range(0.22, 0.5)) * size_scale
 	var col := CollisionShape3D.new()
 	var shape := BoxShape3D.new()
 	shape.size = size
@@ -12768,6 +12815,7 @@ func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3) -> void:
 	get_tree().create_timer(90.0).timeout.connect(func() -> void:
 		if is_instance_valid(body) and body.sleeping:
 			body.queue_free())
+	return body
 
 func _fracture_block(body: RigidBody3D, center: Vector3,
 		yen_per_kg := 4.0, kg_per_m3 := 10.0, material := "") -> void:
@@ -12813,6 +12861,7 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 					continue
 				var local := (lo + hi) * 0.5 * size - size * 0.5
 				var piece := RigidBody3D.new()
+				piece.collision_layer = 4  # v0.158 rubble layer
 				piece.collision_mask = 3
 				# thin soil flakes must not tunnel through the heightfield
 				piece.continuous_cd = 1  # CCD cast-ray
@@ -12838,7 +12887,7 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 				add_child(piece)
 				var away := (xf * local - center)
 				away.y = absf(away.y) * 0.6 + 0.35
-				piece.apply_central_impulse(away.normalized() * rng.randf_range(1.2, 3.2) * piece.mass + Vector3.UP * 1.4 * piece.mass)
+				piece.apply_central_impulse(away.normalized() * rng.randf_range(1.2, 3.2) * piece.mass + Vector3.UP * 0.7 * piece.mass)
 				piece.apply_torque_impulse(Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)) * 0.05 * piece.mass)
 				# the piece itself is the rubble: weight from its real
 				# volume, value from what it broke off (v0.057)
@@ -13018,6 +13067,7 @@ func _smash_hit(from: Vector3, dir: Vector3,
 	var target := from + dir * 14.0
 	var space := get_world_3d().direct_space_state
 	var query := PhysicsRayQueryParameters3D.create(from, target)
+	query.collision_mask = 3  # v0.158: never aim at rubble pieces
 	query.exclude = [player.get_rid()]
 	var hit := space.intersect_ray(query)
 	if not hit:
@@ -13047,10 +13097,12 @@ func _smash_hit(from: Vector3, dir: Vector3,
 	var dig_yaw := atan2(-(center.x - player.position.x),
 		-(center.z - player.position.z))
 	_land_recoil(recoil)
-	_explode(center, radius, int(tool["power"]), swing_level, dig_yaw)
+	_explode(center, radius, int(tool["power"]), swing_level, dig_yaw,
+		hit.get("normal", Vector3.UP))
 
 func _explode(center: Vector3, radius: float, power: int = 99,
-		tool_idx := -1, facing := 0.0) -> void:
+		tool_idx := -1, facing := 0.0,
+		hit_normal := Vector3.UP) -> void:
 	# Deform terrain with the shape of the tool that hit it (v0.072):
 	# a spoon scoops a small smooth ellipse (0.48 x 0.72 m, 10 cm
 	# deep) whose long axis follows the facing direction, a scoop /
@@ -13061,6 +13113,9 @@ func _explode(center: Vector3, radius: float, power: int = 99,
 	# (Surface only: underground rock walls are static, ore and
 	# structures down there break as rigid blocks instead.)
 	var changed := false
+	# v0.158: hitting a wall face must not also scoop the ground
+	# under it - only downward-ish hits deform terrain
+	var digs_terrain := absf(hit_normal.y) > 0.45 or power >= 6
 	if center.y < -8.0:
 		# still deform terrain when digging down toward a cave ceiling
 		var above_cave := false
@@ -13068,7 +13123,7 @@ func _explode(center: Vector3, radius: float, power: int = 99,
 			if not c["opened"] and center.y > float(c["ceil_y"]) - 2.5 and (c["rect"] as Rect2).has_point(Vector2(center.x, center.z)):
 				above_cave = true
 		if not above_cave:
-			_explode_blocks(center, radius, power)
+			_explode_blocks(center, radius, power, tool_idx, hit_normal)
 			return
 	var dw := radius * 0.75
 	var dl := radius * 0.75
@@ -13080,6 +13135,17 @@ func _explode(center: Vector3, radius: float, power: int = 99,
 		dl = float(tool["dl"])
 		dd = float(tool["dd"])
 		dp = float(tool["dp"])
+	# v0.158: digging under your own feet widens the scoop to
+	# body width - a spoon hollow narrower than the capsule
+	# bridged the rim and the player never sank (then bounced
+	# on the fragments). Away from the feet the trace stays
+	# exactly the tool's size.
+	if player and tool_idx >= 0 and power < 6 \
+			and Vector2(center.x - player.position.x,
+				center.z - player.position.z).length() < 1.0 \
+			and center.y < player.position.y + 0.6:
+		dw = maxf(dw, 0.55)
+		dl = maxf(dl, 0.65)
 	var dig_r := maxf(dw, dl)
 	var fwd := Vector2(-sin(facing), -cos(facing))  # long axis
 	var side := Vector2(-fwd.y, fwd.x)
@@ -13092,6 +13158,8 @@ func _explode(center: Vector3, radius: float, power: int = 99,
 		+ GRID / 2.0), 0, GRID)
 	var max_iz := clampi(int(ceil((center.z + dig_r) / cell)
 		+ GRID / 2.0), 0, GRID)
+	if not digs_terrain:
+		max_iz = min_iz - 1  # wall face: no terrain scoop
 	for iz in range(min_iz, max_iz + 1):
 		for ix in range(min_ix, max_ix + 1):
 			var x := (float(ix) / GRID - 0.5) * WORLD
@@ -13119,6 +13187,13 @@ func _explode(center: Vector3, radius: float, power: int = 99,
 				(1.15 - float(tool_idx) * 0.09)
 				* (1.0 - ground_wetness * 0.18))
 		_rebuild_terrain_region(center, dig_r)
+		# v0.158: digging under your own feet - sink with the
+		# ground (floor snap + gentle downward stick), never
+		# bounce up off the terrain update or the fragments
+		if player and Vector2(center.x - player.position.x,
+				center.z - player.position.z).length() < 1.4 \
+				and center.y < player.position.y + 0.6:
+			player.velocity.y = minf(player.velocity.y, -1.0)
 		_check_cave_breakthrough(center)
 		money += maxi(2, int(radius * 14))
 		destroyed += maxi(1, int(radius * 6))
@@ -13147,10 +13222,99 @@ func _explode(center: Vector3, radius: float, power: int = 99,
 		_dig_dust(center, radius, power)
 	if not changed and power >= 6:
 		_play_sfx("boom")
-	_explode_blocks(center, radius, power, tool_idx)
+	_explode_blocks(center, radius, power, tool_idx, hit_normal)
+
+
+# ---------- v0.158 block damage: dent, crack, chip, then hole ----------
+func _block_max_hp(body: RigidBody3D) -> float:
+	# wall/roof/glass (hardness 1) take 3 spoon hits; stone
+	# foundation (2) 6-ish; harder rock/metal far more. Bigger
+	# blocks are tougher than a single wall brick.
+	var base: float = [2.0, 3.0, 6.0, 11.0, 18.0, 28.0, 44.0][
+		clampi(int(body.get_meta("hardness", 2)), 0, 6)]
+	var vol := 0.1
+	for ch in body.get_children():
+		if ch is CollisionShape3D and (ch as CollisionShape3D).shape is BoxShape3D:
+			var sz: Vector3 = ((ch as CollisionShape3D).shape as BoxShape3D).size
+			vol = sz.x * sz.y * sz.z
+	return base * clampf(0.75 + vol * 1.6, 0.85, 2.2)
+
+func _show_block_damage(body: RigidBody3D, center: Vector3,
+		normal: Vector3, frac: float) -> void:
+	# the wound stays on the block: a dark dent at the hit point
+	# with cracks radiating further each hit, and the block face
+	# darkens - so 1 hit reads as a dent, 2 as cracked, and only
+	# the breaking hit opens the hole
+	if body.has_meta("crack_root"):
+		var old: Node = body.get_meta("crack_root")
+		if is_instance_valid(old):
+			old.queue_free()
+	var root := Node3D.new()
+	var n_local := (body.global_transform.basis.inverse() * normal).normalized()
+	if n_local.length() < 0.5:
+		n_local = Vector3(0, 0, 1)
+	var up_hint := Vector3.UP if absf(n_local.y) < 0.9 else Vector3(0, 0, 1)
+	root.transform = Transform3D(
+		Basis.looking_at(n_local, up_hint),
+		body.to_local(center) + n_local * 0.015)
+	body.add_child(root)
+	body.set_meta("crack_root", root)
+	var dark := _mat()
+	dark.albedo_color = Color(0.42, 0.33, 0.24)
+	dark.roughness = 1.0
+	var dent := MeshInstance3D.new()
+	var ds := SphereMesh.new()
+	ds.radius = 0.045 + 0.045 * frac
+	ds.height = ds.radius * 2.0
+	dent.mesh = ds
+	dent.scale = Vector3(1.0, 0.8, 0.16)
+	dent.material_override = dark
+	root.add_child(dent)
+	var crack_len := 0.08 + 0.20 * frac
+	for i in 7:
+		var ang := float(i) / 7.0 * TAU + 0.4 * sin(float(i) * 2.7)
+		var seg := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		var l := crack_len * (0.55 + 0.45 * absf(sin(float(i) * 1.9)))
+		bm.size = Vector3(l, 0.006 + 0.005 * frac, 0.010)
+		seg.mesh = bm
+		seg.material_override = dark
+		seg.position = Vector3(cos(ang), sin(ang), 0.004) * (l * 0.5)
+		seg.rotation.z = ang
+		root.add_child(seg)
+	# face darkens with damage (base colour remembered once)
+	for ch in body.get_children():
+		if ch is MeshInstance3D and (ch as MeshInstance3D).material_override is StandardMaterial3D:
+			var m := (ch as MeshInstance3D).material_override as StandardMaterial3D
+			if not body.has_meta("base_color"):
+				body.set_meta("base_color", m.albedo_color)
+			m.albedo_color = (body.get_meta("base_color") as Color).darkened(0.28 * frac)
+
+func _chip_fragments(body: RigidBody3D, center: Vector3,
+		normal: Vector3, frac: float) -> void:
+	# small chips off the wounded face - real rubble for the bag,
+	# far smaller than the block that stays standing
+	var color := Color(0.8, 0.72, 0.6)
+	for ch in body.get_children():
+		if ch is MeshInstance3D and (ch as MeshInstance3D).material_override is StandardMaterial3D:
+			color = ((ch as MeshInstance3D).material_override as StandardMaterial3D).albedo_color
+	var n := 2 + int(frac * 3.0)
+	for i in n:
+		var chip := _spawn_fragment(
+			center + normal * 0.06 + Vector3(rng.randf_range(-0.08, 0.08),
+				rng.randf_range(-0.08, 0.08), rng.randf_range(-0.08, 0.08)),
+			color,
+			(normal * rng.randf_range(0.5, 1.1)
+				+ Vector3.UP * rng.randf_range(0.2, 0.7)) * 0.35,
+			0.32)
+		chip.set_meta("rubble_kg", 0.3)
+		chip.set_meta("rubble_yen", 1)
+		chip.set_meta("rubble_material",
+			"木" if body.has_meta("wood") else "石")
+		chip.set_meta("rubble_born_frame", Engine.get_physics_frames())
 
 func _explode_blocks(center: Vector3, radius: float, power: int = 99,
-		tool_idx := -1) -> void:
+		tool_idx := -1, hit_normal := Vector3.UP) -> void:
 	_damage_monsters_at(center, radius, power)
 	# v0.137: dynamite and better blast trees over (a spoon tap on
 	# the trunk is the slow way; see _chop_tree)
@@ -13187,9 +13351,40 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99,
 	var results := space.intersect_shape(shape_query, 64)
 	var barrels: Array = []
 	var ignitions: Array = []  # [pos, big] fuel sources broken (v0.040)
+	# v0.158: nearest block takes the hit first. A spoon damages
+	# ONE block (dent -> crack -> hole over 3 hits); stronger
+	# hand tools wound a few neighbours with falloff; blasts and
+	# machines (tool_idx < 0 or power >= 6) still break outright.
+	var cands: Array = []
 	for r in results:
-		var body: Object = r["collider"]
-		if body is RigidBody3D and not body.is_queued_for_deletion() and body.has_meta("destructible") and power >= int(body.get_meta("hardness", 2)):
+		var cb: Object = r["collider"]
+		if cb is RigidBody3D and not cb.is_queued_for_deletion() and cb.has_meta("destructible") and power >= int(cb.get_meta("hardness", 2)):
+			cands.append(cb)
+	cands.sort_custom(func(a: RigidBody3D, b: RigidBody3D) -> bool:
+		return a.global_position.distance_squared_to(center) \
+			< b.global_position.distance_squared_to(center))
+	var max_blocks := 999
+	if tool_idx >= 0 and power < 6:
+		max_blocks = [1, 2, 4, 10, 999, 999, 999][clampi(tool_idx, 0, 6)]
+	var cand_i := 0
+	for body in cands:
+		if cand_i >= max_blocks:
+			break
+		var falloff := 1.0 if cand_i == 0 else maxf(0.3, 1.0 - 0.24 * float(cand_i))
+		cand_i += 1
+		if tool_idx >= 0 and power < 6:
+			var max_hp := _block_max_hp(body)
+			var hp_left := float(body.get_meta("hp", max_hp)) \
+				- float(power) * falloff
+			body.set_meta("hp", hp_left)
+			if hp_left > 0.0:
+				wall_chips += 1
+				var frac := clampf(1.0 - hp_left / max_hp, 0.05, 0.95)
+				_show_block_damage(body, center, hit_normal, frac)
+				_chip_fragments(body, center, hit_normal, frac)
+				_play_sfx("crack", 1.35)
+				continue
+		if true:
 			if body.has_meta("dam"):
 				dam_broken += 1
 				if dam_broken * 2 >= dam_total:
@@ -13260,7 +13455,7 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99,
 		_add_crime(float(destroyed - destroyed_before))
 	var big := PhysicsShapeQueryParameters3D.new()
 	var big_sphere := SphereShape3D.new()
-	big_sphere.radius = radius + 7.0
+	big_sphere.radius = radius + (7.0 if power >= 6 or tool_idx < 0 else 0.9)
 	big.collision_mask = 1
 	big.shape = big_sphere
 	big.transform = Transform3D(Basis.IDENTITY, center)
@@ -13577,6 +13772,16 @@ func _upgrade() -> void:
 
 
 func _walk(delta: float, input_dir: Vector2) -> void:
+	# v0.158 jump buffering / coyote timers (see jump branch below)
+	var jump_key := Input.is_key_pressed(KEY_SPACE)
+	if jump_key and not prev_jump_key:
+		jump_buffer_t = 0.22
+	prev_jump_key = jump_key
+	jump_buffer_t = maxf(0.0, jump_buffer_t - delta)
+	if player.is_on_floor():
+		coyote_t = 0.16
+	else:
+		coyote_t = maxf(0.0, coyote_t - delta)
 	var basis_yaw := Basis(Vector3.UP, yaw)
 	var wish := (basis_yaw * Vector3(input_dir.x, 0, input_dir.y))
 	var speed := (11.0 if Input.is_key_pressed(KEY_SHIFT) else 7.0) \
@@ -13625,14 +13830,40 @@ func _walk(delta: float, input_dir: Vector2) -> void:
 		elif Input.is_key_pressed(KEY_C):
 			vy_target = -2.6
 		player.velocity.y = move_toward(player.velocity.y, vy_target, delta * 7.0)
-	elif not player.is_on_floor():
-		player.velocity.y -= 24.0 * delta
-	elif Input.is_key_pressed(KEY_SPACE):
+	elif jump_buffer_t > 0.0 and (player.is_on_floor() or coyote_t > 0.0):
+		# v0.158: buffered jump + coyote time, so a press on a
+		# rigid block (where is_on_floor flickers) still jumps
 		player.velocity.y = 8.5 * (0.75 + 0.25 * _bag_load_factor())
+		jump_buffer_t = 0.0
+		coyote_t = 0.0
+	elif not player.is_on_floor():
+		player.velocity.y = maxf(player.velocity.y - 24.0 * delta, -32.0)
+	elif player.velocity.y < 0.0:
+		player.velocity.y = -2.0  # stick to block/ground, no bounce
 	player.rotation.y = yaw
 	camera.rotation.x = pitch
 	var before := player.position
+	var was_on_floor := player.is_on_floor()
 	player.move_and_slide()
+	# v0.158 step assist: one wall-block (0.53 m) is a step, not a
+	# wall - if walking was blocked while grounded, try the same
+	# move raised by one block and settle back down onto it
+	if wish.length() > 0.1 and was_on_floor and not swimming \
+			and rope.is_empty() and player.velocity.y <= 0.1:
+		var intended := Vector2(wish.x, wish.z).normalized() * speed * delta
+		var got := Vector2(player.position.x - before.x,
+			player.position.z - before.z)
+		if got.dot(intended.normalized()) < intended.length() * 0.45:
+			var fwd3 := Vector3(intended.x, 0, intended.y).normalized()
+			var raised := Transform3D(player.transform.basis,
+				before + Vector3.UP * 0.62)
+			if not player.test_move(raised,
+					fwd3 * (intended.length() + 0.3), null, 0.04):
+				player.position = before + Vector3.UP * 0.62 \
+					+ fwd3 * (intended.length() + 0.05)
+				player.move_and_collide(Vector3.DOWN * 0.72)
+				if player.velocity.y < 0.0:
+					player.velocity.y = -2.0
 	# v0.141 footsteps: real travel on real ground only - silent
 	# while swimming, climbing a rope, or airborne
 	var travelled := Vector2(player.position.x - before.x,
@@ -13784,7 +14015,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.150 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.158 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -17009,6 +17240,187 @@ func _run_selftest() -> void:
 		veye.scale.y < 0.5)
 	rebuild_queue = saved_queue
 	market_active = saved_market
+
+	# ---- v0.158 scenario tests (user 2026-12-21): play the actual
+	# sequence, not just counts. Wall dent->crack->hole, footing
+	# on blocks, digging straight down, guide sell->buy->buy.
+	set_physics_process(false)
+	# wall: 3x3 test wall, spoon hits the centre block
+	var twall: Array = []
+	var tw_base := Vector3(34.0, height_at(34.0, 44.0), 44.0)
+	for ry in 3:
+		for rx in 3:
+			var tb := _block(tw_base + Vector3((rx - 1) * 0.5,
+				0.3 + ry * 0.53, 0), Vector3(0.48, 0.5, 0.4),
+				Color(0.9, 0.82, 0.7), 0.6)
+			tb.set_meta("hardness", 1)
+			tb.set_meta("wood", true)
+			twall.append(tb)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var tw_center: RigidBody3D = twall[4]
+	var tw_hit := tw_center.global_position + Vector3(0, 0, 0.2)
+	var chips_before := wall_chips
+	_explode(tw_hit, 0.55, 1, 0, 0.0, Vector3(0, 0, 1))
+	var alive1 := 0
+	for tb in twall:
+		if is_instance_valid(tb) and not tb.is_queued_for_deletion():
+			alive1 += 1
+	check.call("spoon hit 1 dents one wall block, wall stands (%d/9, hp %.1f)"
+		% [alive1, float(tw_center.get_meta("hp", -1))],
+		alive1 == 9 and wall_chips == chips_before + 1
+		and tw_center.has_meta("crack_root"))
+	_explode(tw_hit, 0.55, 1, 0, 0.0, Vector3(0, 0, 1))
+	var alive2 := 0
+	for tb in twall:
+		if is_instance_valid(tb) and not tb.is_queued_for_deletion():
+			alive2 += 1
+	check.call("spoon hit 2 cracks deeper, still no hole (%d/9)" % alive2,
+		alive2 == 9)
+	_explode(tw_hit, 0.55, 1, 0, 0.0, Vector3(0, 0, 1))
+	await get_tree().physics_frame
+	var alive3 := 0
+	for tb in twall:
+		if is_instance_valid(tb) and not tb.is_queued_for_deletion():
+			alive3 += 1
+	check.call("spoon hit 3 opens one-block hole, neighbours stay (%d/9)"
+		% alive3, alive3 == 8
+		and (not is_instance_valid(tw_center)
+			or tw_center.is_queued_for_deletion()))
+	for tb in twall:
+		if is_instance_valid(tb):
+			tb.queue_free()
+	# footing: step up onto a block, walk across, jump, walk off
+	var plat_base := Vector3(28.0, height_at(28.0, 44.0), 44.0)
+	var plat: Array = []
+	for i in 4:
+		var pb := _block(plat_base + Vector3(i * 0.55, 0.25, 0),
+			Vector3(0.52, 0.5, 0.9), Color(0.6, 0.55, 0.5), 1.0)
+		plat.append(pb)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	yaw = -PI / 2.0  # face +x
+	player.position = plat_base + Vector3(-1.6, 0.15, 0)
+	player.velocity = Vector3.ZERO
+	for i in 20:
+		_walk(1.0 / 60.0, Vector2.ZERO)
+		await get_tree().physics_frame
+	var ground_y0 := player.position.y
+	var stepped := false
+	for i in 90:
+		_walk(1.0 / 60.0, Vector2(0, -1))
+		await get_tree().physics_frame
+		if player.position.y > ground_y0 + 0.35:
+			stepped = true
+			break
+	check.call("walk steps up onto a block (y %.2f -> %.2f, x %.1f)"
+		% [ground_y0, player.position.y, player.position.x],
+		stepped and player.position.x > plat_base.x - 0.6)
+	# settle on top, then buffered jump from the block
+	for i in 15:
+		_walk(1.0 / 60.0, Vector2.ZERO)
+		await get_tree().physics_frame
+	var top_y := player.position.y
+	jump_buffer_t = 0.22
+	var jumped := false
+	for i in 30:
+		_walk(1.0 / 60.0, Vector2.ZERO)
+		await get_tree().physics_frame
+		if player.position.y > top_y + 0.5:
+			jumped = true
+			break
+	check.call("jump works standing on a block (y %.2f -> %.2f)"
+		% [top_y, player.position.y], jumped)
+	for i in 60:
+		_walk(1.0 / 60.0, Vector2.ZERO)
+		await get_tree().physics_frame
+	# walk off the far edge back to the ground
+	for i in 240:
+		_walk(1.0 / 60.0, Vector2(0, -1))
+		await get_tree().physics_frame
+		if player.position.x > plat_base.x + 2.8:
+			break
+	for i in 40:
+		_walk(1.0 / 60.0, Vector2.ZERO)
+		await get_tree().physics_frame
+	var off_ground := height_at(player.position.x, player.position.z)
+	check.call("walk off block edge reaches ground (x %.1f y %.2f ground %.2f)"
+		% [player.position.x, player.position.y, off_ground],
+		player.position.x > plat_base.x + 2.8
+		and absf(player.position.y - off_ground) < 0.4)
+	for pb in plat:
+		if is_instance_valid(pb):
+			pb.queue_free()
+	# digging straight down: sink smoothly, never bounce up
+	player.position = Vector3(-24.0, height_at(-24.0, 44.0) + 0.15, 44.0)
+	player.velocity = Vector3.ZERO
+	for i in 20:
+		_walk(1.0 / 60.0, Vector2.ZERO)
+		await get_tree().physics_frame
+	var dig_y0 := player.position.y
+	var dig_max_y := dig_y0
+	for hit_i in 6:
+		_explode(Vector3(player.position.x,
+			height_at(player.position.x, player.position.z),
+			player.position.z), 0.55, 1, 0, 0.0, Vector3.UP)
+		for i in 12:
+			_walk(1.0 / 60.0, Vector2.ZERO)
+			await get_tree().physics_frame
+			dig_max_y = maxf(dig_max_y, player.position.y)
+	check.call("digging straight down sinks without bouncing (y %.2f -> %.2f, max %.2f)"
+		% [dig_y0, player.position.y, dig_max_y],
+		player.position.y < dig_y0 - 0.08 and dig_max_y < dig_y0 + 0.12)
+	# guide sequence: full bag -> arrow+ring -> arrive, sell button
+	# -> sell -> eco-bag guide -> buy -> scoop guide -> buy -> done
+	bag_level = 0
+	tool_level = 0
+	money = 0
+	bag_kg = float(BAGS[0]["cap"])
+	bag_value = 600
+	bag_contents.clear()
+	player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+	_update_guide(0.0)
+	check.call("guide full bag: arrow at feet + dotted ring at yard (%s)"
+		% guide_kind,
+		guide_kind == "sell" and guide_arrow.visible and guide_ring.visible)
+	player.position = Vector3(RUBBLE_SHOP_POS.x + 2.0,
+		height_at(RUBBLE_SHOP_POS.x + 2.0, RUBBLE_SHOP_POS.y) + 0.2,
+		RUBBLE_SHOP_POS.y)
+	_update_guide(0.0)
+	_update_context_buttons()
+	check.call("guide arrival: arrow gone, ring + sell button (%s)"
+		% shop_btn.text,
+		not guide_arrow.visible and guide_ring.visible
+		and shop_btn.visible and shop_btn.text.begins_with("売る"))
+	_press_shop_btn()
+	_update_guide(0.0)
+	_update_context_buttons()
+	check.call("after selling: eco-bag guide + buy button (%s / %s)"
+		% [guide_kind, shop_btn.text],
+		bag_kg <= 0.05 and guide_kind == "bag" and guide_ring.visible
+		and shop_btn.visible and shop_btn.text.contains("エコバッグ"))
+	_press_shop_btn()
+	_update_guide(0.0)
+	_update_context_buttons()
+	check.call("after eco bag: scoop guide + buy button (%s / %s)"
+		% [guide_kind, shop_btn.text],
+		bag_level == 1 and guide_kind == "tool" and guide_ring.visible
+		and shop_btn.visible and shop_btn.text.contains("子供用スコップ"))
+	_press_shop_btn()
+	_update_guide(0.0)
+	check.call("after scoop: guide finished and cleared (tool %d)"
+		% tool_level,
+		tool_level == 1 and guide_kind == ""
+		and not guide_arrow.visible and not guide_ring.visible)
+	# hotbar switch + shop button disappears away from shops
+	_select_hotbar(1)
+	var hb_ok := hotbar_slot == 1
+	_select_hotbar(0)
+	player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+	_update_context_buttons()
+	check.call("hotbar switches, shop button gone away from shop",
+		hb_ok and hotbar_slot == 0 and not shop_btn.visible)
+	set_physics_process(true)
 	player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
 	print("SELFTEST DONE fails=%d" % fails.size())
 	get_tree().quit(1 if fails.size() > 0 else 0)
@@ -17509,7 +17921,7 @@ func _take_shot(place: String) -> void:
 		"rockface":
 			player.position = Vector3(-11.0, UNDER_Y + 0.2, 22.5)
 			yaw = 0.0
-			pitch = -0.04
+			pitch = -0.22
 		"rope":
 			_carve_disc(-8.0, 26.0, -8.5, 1.6)
 			_rebuild_terrain_region(Vector3(-8, -8, 26), 3.2)
@@ -18613,6 +19025,54 @@ func _take_shot(place: String) -> void:
 				-(-24.0 - player.position.z))
 			pitch = -0.14
 			_update_daynight(0.0)
+
+		"walldent", "wallcrack", "wallhole":
+			# v0.158: spoon vs house wall (-10,-8) front face z=-10.5,
+			# close up: 1 hit dent, 2 hits cracks, 3 hits small hole
+			var wy := height_at(-10.0, -8.0)
+			var whit := Vector3(-9.25, wy + 1.36, -5.28)
+			var hits := 1 if place == "walldent" else (2 if place == "wallcrack" else 3)
+			for i in hits:
+				_explode(whit, 0.55, 1, 0, 0.0, Vector3(0, 0, 1))
+			player.position = Vector3(-8.85, wy + 0.55, -3.4)
+			for m in mobs:
+				(m["node"] as Node3D).visible = false
+			yaw = atan2(-(whit.x - player.position.x),
+				-(whit.z - player.position.z))
+			pitch = -0.22
+		"blocktop":
+			# v0.158: standing on a row of blocks at spawn plaza
+			var by := height_at(3.0, 23.0)
+			for i in 4:
+				_block(Vector3(2.2 + i * 0.55, by + 0.25, 23.0),
+					Vector3(0.52, 0.5, 0.9), Color(0.62, 0.56, 0.5), 1.0)
+			player.position = Vector3(3.0, by + 0.52, 23.0)
+			yaw = -PI / 2.0
+			pitch = -0.38
+		"downdig":
+			# v0.158: dug straight down at spawn, looking at feet
+			player.position = Vector3(0, height_at(0, 27) + 0.1, 27)
+			for i in 4:
+				_explode(Vector3(0, height_at(0, 27), 27),
+					0.55, 1, 0, 0.0, Vector3.UP)
+			player.position.y = height_at(0, 27) + 0.05
+			yaw = 0.0
+			pitch = -1.05
+		"guidesell", "guidebag", "guidetool":
+			# v0.158 guide sequence at the yard: ring + big button
+			bag_level = 1 if place == "guidetool" else 0
+			tool_level = 0
+			money = 600
+			bag_kg = float(BAGS[0]["cap"]) if place == "guidesell" else 0.0
+			bag_value = 600 if place == "guidesell" else 0
+			player.position = Vector3(RUBBLE_SHOP_POS.x + 3.4,
+				height_at(RUBBLE_SHOP_POS.x + 3.4, RUBBLE_SHOP_POS.y + 2.0) + 0.2,
+				RUBBLE_SHOP_POS.y + 2.0)
+			yaw = atan2(-(RUBBLE_SHOP_POS.x - player.position.x),
+				-(RUBBLE_SHOP_POS.y - player.position.z))
+			pitch = -0.30
+			_update_guide(0.0)
+			_update_context_buttons()
 		"vault":
 			player.position = Vector3(-54.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
@@ -18630,7 +19090,7 @@ func _take_shot(place: String) -> void:
 	if place.begins_with("sheep"):
 		_set_hand_views_visible(false)
 	if debug_label:
-		debug_label.text = "DEBUG v0.150 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.158 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			_step_material(player.position.x, player.position.z),
 			mobs.size(), fish.size()]
