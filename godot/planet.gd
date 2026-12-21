@@ -363,6 +363,10 @@ var bag_kg := 0.0
 var bag_value := 0
 const BAG_CAP := 40.0
 var shop_btn: Button
+var cross_label: Label
+var ui_buttons: Array = []
+var btn_presses := {}
+var yard_sell_t := 0.0
 var shop_dir := Vector3.ZERO
 var plot_dir := Vector3.ZERO
 var plot_built := false
@@ -4192,37 +4196,73 @@ func _mk_label(parent: Node, size: int, col: Color) -> Label:
 	parent.add_child(l)
 	return l
 
-# v0.181: with emulate_mouse_from_touch off, a Button never sees
-# a finger tap as a press (mouse worked, touch fell through to
-# digging) -- the dead sell button. Handle touch on every button:
-# down on touch-down, pressed on touch-up inside, accept the event.
-func _on_button_gui_input(event: InputEvent, btn: Button) -> void:
+# v0.188: same fix as the island - buttons dead on the real
+# phone through gui_input, so _input hit-tests every visible
+# button's global rect, consumes the event, fires on release.
+func _button_at(pos: Vector2) -> Button:
+	for i in range(ui_buttons.size() - 1, -1, -1):
+		var btn: Button = ui_buttons[i]
+		if is_instance_valid(btn) and btn.is_visible_in_tree() \
+				and btn.get_global_rect().has_point(pos):
+			return btn
+	return null
+
+func _btn_press(idx: int, pos: Vector2) -> bool:
+	var btn := _button_at(pos)
+	if btn == null:
+		return false
+	btn_presses[idx] = btn
+	if not btn.disabled:
+		btn.modulate = Color(0.7, 0.85, 1.0)
+		btn.button_down.emit()
+	get_viewport().set_input_as_handled()
+	return true
+
+func _btn_release(idx: int, pos: Vector2) -> bool:
+	if not btn_presses.has(idx):
+		return false
+	var btn: Button = btn_presses[idx]
+	btn_presses.erase(idx)
+	get_viewport().set_input_as_handled()
+	if is_instance_valid(btn):
+		btn.modulate = Color.WHITE
+		if not btn.disabled:
+			btn.button_up.emit()
+			if btn.is_visible_in_tree() \
+					and btn.get_global_rect().has_point(pos):
+				btn.pressed.emit()
+	return true
+
+func _btn_drag(idx: int, pos: Vector2) -> bool:
+	if not btn_presses.has(idx):
+		return false
+	var btn: Button = btn_presses[idx]
+	get_viewport().set_input_as_handled()
+	if is_instance_valid(btn) and not btn.disabled:
+		btn.modulate = Color(0.7, 0.85, 1.0) \
+			if btn.get_global_rect().has_point(pos) else Color.WHITE
+	return true
+
+func _input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
 		var touch := event as InputEventScreenTouch
-		btn.accept_event()
 		if touch.pressed:
-			if int(btn.get_meta("touch_index", -1)) >= 0:
-				return
-			btn.set_meta("touch_index", touch.index)
-			if not btn.disabled:
-				btn.modulate = Color(0.82, 0.82, 0.82)
-				btn.button_down.emit()
+			_btn_press(touch.index, touch.position)
 		else:
-			if int(btn.get_meta("touch_index", -1)) != touch.index:
-				return
-			btn.set_meta("touch_index", -1)
-			btn.modulate = Color.WHITE
-			if not btn.disabled:
-				btn.button_up.emit()
-				if Rect2(Vector2.ZERO, btn.size).has_point(touch.position):
-					btn.pressed.emit()
+			_btn_release(touch.index, touch.position)
 	elif event is InputEventScreenDrag:
 		var drag := event as InputEventScreenDrag
-		if int(btn.get_meta("touch_index", -1)) == drag.index:
-			btn.accept_event()
-			btn.modulate = Color(0.82, 0.82, 0.82) \
-				if Rect2(Vector2.ZERO, btn.size).has_point(drag.position) \
-				else Color.WHITE
+		_btn_drag(drag.index, drag.position)
+	elif event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT and touches.is_empty():
+			if mb.pressed:
+				_btn_press(-100, mb.position)
+			else:
+				_btn_release(-100, mb.position)
+	elif event is InputEventMouseMotion:
+		if btn_presses.has(-100):
+			_btn_drag(-100, (event as InputEventMouseMotion).position)
 
 func _test_tap_button(btn: Button) -> void:
 	var center := btn.get_global_rect().get_center()
@@ -4251,8 +4291,8 @@ func _mk_btn(parent: Node, text: String, pos: Vector2, cb: Callable) -> Button:
 		b.add_theme_font_override("font", jp_font)
 	b.pressed.connect(cb)
 	b.focus_mode = Control.FOCUS_NONE
-	b.set_meta("touch_index", -1)
-	b.gui_input.connect(_on_button_gui_input.bind(b))
+	b.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui_buttons.append(b)
 	parent.add_child(b)
 	return b
 
@@ -4269,7 +4309,7 @@ func _build_hud() -> void:
 	help.offset_left = 14
 	help.offset_right = -14
 	help.offset_top = 208
-	help.text = "ボタン以外をタップ／クリック：その場所を掘る\n左ドラッグ移動・右ドラッグ視点／WASD移動・Spaceジャンプ・泳ぐ／C潜る\n星を歩いて回れる。中心へ掘るほど硬くなり強い道具が要る"
+	help.text = "画面中央の＋が照準。タップ／長押しで照準の先を掘る\n左ドラッグ移動・右ドラッグ視点／WASD移動・Spaceジャンプ・泳ぐ／C潜る\n星を歩いて回れる。中心へ掘るほど硬くなり強い道具が要る"
 	notice_label = _mk_label(layer, 24, Color(1, 0.95, 0.6))
 	notice_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	notice_label.offset_left = -340
@@ -4285,10 +4325,11 @@ func _build_hud() -> void:
 	var bg := StyleBoxFlat.new()
 	bg.bg_color = Color(0, 0, 0, 0.45)
 	debug_label.add_theme_stylebox_override("normal", bg)
-	var cross := _mk_label(layer, 30, Color(1, 1, 1, 0.5))
+	var cross := _mk_label(layer, 38, Color(1, 1, 1, 0.85))
+	cross_label = cross
 	cross.text = "+"
 	cross.set_anchors_preset(Control.PRESET_CENTER)
-	cross.position = Vector2(-11, -26)
+	cross.position = Vector2(-14, -34)
 	# radius comparison buttons (96 / 128 / 160 / 320), bottom row
 	for i in RADII.size():
 		var r: float = RADII[i]
@@ -4392,7 +4433,7 @@ func _update_hud() -> void:
 	if shop_btn:
 		if near_shop() and bag_kg > 0.01:
 			shop_btn.visible = true
-			shop_btn.text = "売る ¥%d（%.1fkg）" % [bag_value, bag_kg]
+			shop_btn.text = "自動売却 ¥%d（%.1fkg）" % [bag_value, bag_kg]
 		elif near_shop():
 			shop_btn.visible = true
 			shop_btn.text = "瓦礫買取・袋（袋は空）"
@@ -4401,7 +4442,7 @@ func _update_hud() -> void:
 			shop_btn.text = "建築を頼む 家 ¥8,000"
 		else:
 			shop_btn.visible = false
-	debug_label.text = "DEBUG v0.181 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s 足元:%s" % [
+	debug_label.text = "DEBUG v0.188 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s 足元:%s" % [
 		int(radius), player_pos.length(), dir.x, dir.y, dir.z, LAYERS[lay]["name"], foot_material]
 	var open_n := 0
 	for cave in caves:
@@ -5238,7 +5279,40 @@ func _update_weather(delta: float) -> void:
 				rain_mm.set_instance_transform(i, Transform3D(
 					basis, player_pos + basis * d))
 
+func _update_crosshair() -> void:
+	if cross_label == null or camera == null:
+		return
+	var centre := get_viewport().get_visible_rect().size * 0.5
+	var origin := camera.project_ray_origin(centre)
+	var dir_ray := camera.project_ray_normal(centre)
+	var rr := ground_radius(up_at(player_pos))
+	var b := origin.dot(dir_ray)
+	var c := origin.length_squared() - rr * rr
+	var disc := b * b - c
+	var col := Color(1, 1, 1, 0.85)
+	if disc >= 0.0:
+		var t := -b - sqrt(disc)
+		if t < 0.0:
+			t = -b + sqrt(disc)
+		if t >= 0.0 and t <= 9.0 + float(TOOLS[tool_level]["radius"]):
+			col = Color(0.45, 1.0, 0.45, 0.95)
+		elif t >= 0.0:
+			col = Color(1.0, 0.45, 0.4, 0.9)
+	cross_label.add_theme_color_override("font_color", col)
+
+func _update_yard_autosell(delta: float) -> void:
+	# v0.188: entering the buy-back area sells the bag by itself
+	if near_shop() and bag_kg > 0.01:
+		yard_sell_t += delta
+		if yard_sell_t >= 0.45:
+			yard_sell_t = 0.0
+			sell_bag()
+	else:
+		yard_sell_t = 0.0
+
 func _physics_process(delta: float) -> void:
+	_update_crosshair()
+	_update_yard_autosell(delta)
 	_phys_prev_pos = player_pos
 	_step_blocked = in_shaft
 	quake_t = maxf(0.0, quake_t - delta)
@@ -5600,8 +5674,10 @@ func _dig_from_screen(screen_pos: Vector2) -> void:
 			and player_pos.distance_to(tunnel_point(PLUG_T)) < 6.5:
 		_queue_swing(Callable(self, "dig_plug"))
 		return
-	var origin := camera.project_ray_origin(screen_pos)
-	var dir_ray := camera.project_ray_normal(screen_pos)
+	# v0.188: tap starts the dig, centre crosshair aims it
+	var centre := get_viewport().get_visible_rect().size * 0.5
+	var origin := camera.project_ray_origin(centre)
+	var dir_ray := camera.project_ray_normal(centre)
 	# intersect ray with sphere of radius ~ ground near player
 	var rr := ground_radius(up_at(player_pos))
 	var b := origin.dot(dir_ray)
@@ -5741,7 +5817,7 @@ func _run_selftest() -> void:
 	player_pos = shop_dir * ground_radius(shop_dir)
 	_update_hud()
 	check.call("near shop shows sell button", near_shop()
-		and shop_btn.visible and shop_btn.text.begins_with("売る"))
+		and shop_btn.visible and shop_btn.text.begins_with("自動売却"))
 	var money0 := money
 	# v0.181: real finger tap through the viewport GUI, not sell_bag()
 	await _test_tap_button(shop_btn)

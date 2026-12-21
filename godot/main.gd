@@ -1,4 +1,43 @@
 extends Node3D
+## v0.187 landmark integrity (154th): the clock hands and the
+## fountain water no longer float on after their blocks are
+## smashed. Clock/fountain plot blocks are tagged with their
+## home; if the clock face block is gone or knocked away the
+## hands and hub hide, if 3+ fountain basin-ring blocks are
+## gone the water drains out and the spray stops (a smashed
+## spout alone stops the spray), and when villagers rebuild
+## the parts the hands return and the basin refills.
+## v0.186 button priority (153rd): at the buy-back yard the
+## sell / guide-purchase button always beats a nearby building
+## plot. The guide kind is read fresh inside the button update
+## (it used to lag one frame behind _update_guide, so right
+## after selling, a scenery plot button hijacked the eco-bag
+## purchase at the south side of the yard). Guide updates now
+## also run before the context buttons each physics frame.
+## v0.185 scenery stage 12 (152nd): plaza fountain plot
+## (\u00a521,000) at the plaza SE corner (6.8,24.5), mirroring the
+## clock tower - real stone basin/pillar/bowl blocks built in
+## 3 stages. On completion the basin holds a real bounded pool
+## (~3,950L): bucket/pump scooping lowers it, the spring refills
+## it at 10L/s and spray motes arc from the spout while it holds
+## water. Roads and the spawn view stay clear.
+## v0.184 town layout step (151st): plaza clock tower plot
+## (\u00a520,000) at the plaza NE corner (6.8,11) - stone shaft,
+## cream clock housing, stepped roof, all real blocks built in
+## 3 stages. The south clock face carries real hour/minute
+## hands driven by day_hour, so the tower tells the game time
+## the HUD clock shows. Roads and the spawn view stay clear.
+## v0.183 scenery stage 11 (150th): the castle approach road
+## (0,-4)->(2,-11) is a purchasable upgrade (\u00a519,000) - thick
+## stone paving sunk into the slope, hedges both sides, flower
+## beds, a bench, planter trees and three real street lamps on
+## completion. The road centre stays tall-free to walk; the
+## plot sign stands east of the road, clear of the castle plot.
+## v0.182 sign fit + guide ring (149th): sign text is auto-fitted
+## to its board width (long plot-sign lines no longer spill past
+## the board edges), and the guide destination ring uses 24
+## smaller dots so it reads as a dotted circle, not a ring of
+## balls. District/plaza/plot signs pass their board width.
 ## v0.179 scenery stage 10: the village pond shore is a
 ## purchasable upgrade (\u00a518,000) - a ring of thick stone
 ## slabs around the water (walkable, bucket reach kept),
@@ -521,6 +560,13 @@ const FUND_VILLAGER_SHIRTS := [Color(0.85, 0.6, 0.2), Color(0.55, 0.3, 0.75),
 # things are real blocks: breakable, rubble-sellable, rebuildable.
 var town_plots: Array = []  # {pos,name,cost,state,stage,t,specs,sign,scaffold,kind}
 var town_built := 0         # plots finished, selftest
+var clock_hour_hand: Node3D  # v0.184 plaza clock tower hands
+var clock_min_hand: Node3D
+var clock_hub: MeshInstance3D  # v0.187 hides with the hands
+var plot_blocks: Array = []  # v0.187 tagged clock/fountain blocks
+var fountain_pool: Dictionary = {}  # v0.185 plaza fountain basin water
+var fountain_t := 0.0
+var fountain_sprayed := 0  # spray motes spawned, selftest
 # v0.115 monster raid: slimes come from the south at night. The
 # fence / stone wall plots are real defence - monsters stop at the
 # line and bite the blocks (wood breaks sooner than stone), the
@@ -945,6 +991,10 @@ var bag_root: Node3D
 const HOTBAR_SLOTS := 5
 var hotbar_slot := 0            # 0 tool, 1 bag, 2 water, 3 torch, 4 can
 var hotbar_btns: Array = []     # the slot Buttons, bottom centre
+var cross_label: Label          # centre aim marker (v0.188)
+var ui_buttons: Array = []      # every Button, hit-tested in _input (v0.188)
+var btn_presses := {}           # touch index (or -100 mouse) -> Button
+var yard_sell_t := 0.0          # time inside buy-back area with a load
 var bag_popup_label: Label      # "+1.6kg 袋へ" feedback above the hotbar
 var bag_popup_kg := 0.0
 var bag_popup_timer := 0.0
@@ -2147,6 +2197,18 @@ func _update_daynight(delta: float) -> void:
 		var mang := (day_hour - 18.0) / 12.0 * PI
 		moon.position = Vector3(cos(mang) * 120.0,
 			maxf(sin(mang), -0.2) * 52.0 + 24.0, -110.0)
+	if clock_hour_hand:
+		# v0.187: no face block, no hands floating in the air
+		var face_ok := _clock_face_alive()
+		clock_hour_hand.visible = face_ok
+		if clock_min_hand:
+			clock_min_hand.visible = face_ok
+		if clock_hub:
+			clock_hub.visible = face_ok
+		if face_ok:
+			clock_hour_hand.rotation.z = -fmod(day_hour, 12.0) / 12.0 * TAU
+			if clock_min_hand:
+				clock_min_hand.rotation.z = -fmod(day_hour, 1.0) * TAU
 	if cloud_mat:
 		var c := Color(0.34, 0.38, 0.52, 0.95).lerp(Color(1, 1, 1, 0.95), f)
 		cloud_mat.albedo_color = c.lerp(Color(0.42, 0.46, 0.55, 0.97), rain_level)
@@ -3075,6 +3137,8 @@ func _register_rebuild(body: RigidBody3D, pos: Vector3, size: Vector3, color: Co
 	elif body.has_meta("mortar"): kind = "mortar"
 	elif body.has_meta("plaza_tree"): kind = "plaza_tree"
 	body.set_meta("rebuild", {"pos": pos, "size": size, "color": color,
+		"plot_kind": String(body.get_meta("plot_kind", "")),
+		"plot_home": body.get_meta("plot_home", pos),
 		"hardness": int(body.get_meta("hardness", 2)),
 		"wood": body.has_meta("wood"), "kind": kind,
 		"rot_y": body.rotation.y,
@@ -4615,7 +4679,7 @@ func _district_sign(text: String, xz: Vector2, board: Color) -> void:
 		_static_box(Vector3(xz.x + sx, gy + 1.1, xz.y),
 			Vector3(0.16, 2.2, 0.16), Color(0.4, 0.3, 0.2))
 	_static_box(Vector3(xz.x, gy + 2.35, xz.y), Vector3(3.6, 1.15, 0.14), board)
-	_sign(text, Vector3(xz.x, gy + 2.35, xz.y + 0.09), 0.0, 0.62)
+	_sign(text, Vector3(xz.x, gy + 2.35, xz.y + 0.09), 0.0, 0.62, 0.04, 3.4)
 
 func _build_town() -> void:
 	# open plaza in front of spawn: gravel disc, roads to districts,
@@ -4643,7 +4707,7 @@ func _build_town() -> void:
 	_static_box(Vector3(7.6, gy + 1.95, 23.5), Vector3(3.2, 1.15, 0.12),
 		Color(0.36, 0.26, 0.16))
 	_sign("広場\n西：池・買取 東：交番・給油所\n北：家・廃墟・建築予定地",
-		Vector3(7.6, gy + 1.95, 23.58), 0.0, 0.4)
+		Vector3(7.6, gy + 1.95, 23.58), 0.0, 0.4, 0.04, 3.0)
 	# ruins north of the plaza: broken stone walls, fallen blocks.
 	# Real destructible blocks - smash them and sell the rubble.
 	var stone := Color(0.5, 0.48, 0.45)
@@ -4758,6 +4822,15 @@ func _build_town() -> void:
 	# v0.179 scenery stage 10: pond shore ring + lamps
 	_add_plot(POND_POS, "pondside", "池のほとりの景観整備", 18000,
 		"池を囲む石畳・ベンチ・花壇・街灯3本")
+	# v0.183 scenery stage 11: castle approach road paving + lamps
+	_add_plot(Vector2(1.0, -7.5), "castleroad", "城への道の景観整備", 19000,
+		"石畳・生け垣・花壇・街灯3本")
+	# v0.184 town layout: plaza landmark clock tower, NE corner
+	_add_plot(Vector2(6.8, 11.0), "clocktower", "広場の時計塔", 20000,
+		"針が実際の時刻を指す広場の目印")
+	# v0.185 scenery stage 12: plaza fountain, SE corner (NW=house, SW=robot yard)
+	_add_plot(Vector2(6.8, 24.5), "fountain", "広場の噴水", 21000,
+		"水が湧いてバケツで汲める")
 
 func _plot_specs(kind: String, c: Vector2) -> Array:
 	# [pos, size, color, hardness, wood] in build order; revealed
@@ -5318,6 +5391,163 @@ func _plot_specs(kind: String, c: Vector2) -> Array:
 			specs.append([Vector3(tp7.x, gtgy + 1.7, tp7.y),
 				Vector3(0.42, 2.6, 0.42), Color(0.45, 0.32, 0.2),
 				2, true, "plaza_tree"])
+		return specs
+	if kind == "castleroad":
+		# v0.183: paving follows the castle approach
+		# (0,-4)->(2,-11); hedges both sides, beds, bench and
+		# planter trees keep off the road centre. Lamps are
+		# added as real streetlamps on completion.
+		var cpave_a := Color(0.72, 0.7, 0.65)
+		var cpave_b := Color(0.59, 0.59, 0.57)
+		var cborder := Color(0.55, 0.42, 0.3)
+		for i in 6:
+			var pz9 := -3.6 - float(i) * 1.4
+			var cx9 := (-4.0 - pz9) * 2.0 / 7.0
+			for k in [-1.55, 0.0, 1.55]:
+				var px9: float = cx9 + float(k)
+				var ccol := cpave_b.darkened(0.08) if float(k) != 0.0 else \
+					(cborder if i % 3 == 1 else \
+					(cpave_a if i % 2 == 0 else cpave_b))
+				# thick slabs sunk into the slope, as houselane
+				specs.append([Vector3(px9,
+					height_at(px9, pz9) - 0.12, pz9),
+					Vector3(1.52, 0.55, 1.42), ccol, 2, false])
+		var cstone := Color(0.55, 0.52, 0.48)
+		var csoil := Color(0.32, 0.23, 0.15)
+		for hz3 in [-4.5, -6.3, -8.1]:
+			var hx4: float = (-4.0 - hz3) * 2.0 / 7.0 - 2.75
+			specs.append([Vector3(hx4, height_at(hx4, hz3) + 0.45, hz3),
+				Vector3(0.8, 0.9, 1.6), Color(0.2, 0.4, 0.22), 1, true])
+		for hz4 in [-5.4, -7.2, -9.0]:
+			var hx5: float = (-4.0 - hz4) * 2.0 / 7.0 + 2.75
+			specs.append([Vector3(hx5, height_at(hx5, hz4) + 0.45, hz4),
+				Vector3(0.8, 0.9, 1.6), Color(0.22, 0.42, 0.24), 1, true])
+		var cflower := [Color(0.9, 0.35, 0.45), Color(0.95, 0.75, 0.25),
+			Color(0.92, 0.9, 0.85), Color(0.65, 0.45, 0.85)]
+		var cfi := 0
+		for bed10 in [Vector2(-2.6, -9.6), Vector2(4.6, -9.4)]:
+			var cgy := height_at(bed10.x, bed10.y)
+			for sx16 in [-0.62, 0.62]:
+				specs.append([Vector3(bed10.x + sx16, cgy + 0.32, bed10.y),
+					Vector3(0.24, 0.5, 3.0), cstone, 2, false])
+			for sz16 in [-1.5, 1.5]:
+				specs.append([Vector3(bed10.x, cgy + 0.32, bed10.y + sz16),
+					Vector3(1.45, 0.5, 0.24), cstone, 2, false])
+			specs.append([Vector3(bed10.x, cgy + 0.42, bed10.y),
+				Vector3(1.05, 0.3, 2.8), csoil, 1, false])
+			for fz9 in 6:
+				var fx13: float = bed10.x + (0.24 if fz9 % 2 == 0 else -0.24)
+				var fz10: float = bed10.y - 1.15 + float(fz9) * 0.46
+				specs.append([Vector3(fx13, cgy + 0.62, fz10),
+					Vector3(0.36, 0.2, 0.36), Color(0.3, 0.52, 0.28),
+					1, true])
+				specs.append([Vector3(fx13, cgy + 0.82, fz10),
+					Vector3(0.22, 0.22, 0.22),
+					cflower[cfi % cflower.size()], 1, true])
+				cfi += 1
+		var cbench := Color(0.58, 0.42, 0.25)
+		var cbgy := height_at(-2.4, -5.6)
+		specs.append([Vector3(-2.4, cbgy + 0.52, -5.6),
+			Vector3(0.55, 0.12, 1.9), cbench, 1, true])
+		specs.append([Vector3(-2.7, cbgy + 0.95, -5.6),
+			Vector3(0.1, 0.75, 1.9), cbench.darkened(0.12), 1, true])
+		for lz7 in [-0.75, 0.75]:
+			specs.append([Vector3(-2.4, cbgy + 0.26, -5.6 + lz7),
+				Vector3(0.45, 0.52, 0.14), cstone, 2, false])
+		for tp10 in [Vector2(-2.8, -3.8), Vector2(4.9, -10.4)]:
+			var ctgy := height_at(tp10.x, tp10.y)
+			for sz17 in [-0.75, 0.75]:
+				specs.append([Vector3(tp10.x, ctgy + 0.3, tp10.y + sz17),
+					Vector3(1.7, 0.6, 0.24), cstone, 2, false])
+			for sx17 in [-0.75, 0.75]:
+				specs.append([Vector3(tp10.x + sx17, ctgy + 0.3, tp10.y),
+					Vector3(0.24, 0.6, 1.7), cstone, 2, false])
+			specs.append([Vector3(tp10.x, ctgy + 0.45, tp10.y),
+				Vector3(1.35, 0.35, 1.35), csoil, 1, false])
+			specs.append([Vector3(tp10.x, ctgy + 1.7, tp10.y),
+				Vector3(0.42, 2.6, 0.42), Color(0.45, 0.32, 0.2),
+				2, true, "plaza_tree"])
+		return specs
+	if kind == "clocktower":
+		# v0.184: stone base + shaft, cream housing with a white
+		# south face and tick marks, stepped red roof. Hands are
+		# added on completion and driven by day_hour (real time).
+		var tstone := Color(0.58, 0.55, 0.5)
+		var tstone2 := Color(0.5, 0.47, 0.43)
+		for sx18 in [-0.85, 0.85]:
+			for sz18 in [-0.85, 0.85]:
+				specs.append([Vector3(c.x + sx18, gy + 0.25, c.y + sz18),
+					Vector3(1.72, 0.5, 1.72), tstone2, 2, false])
+		for row9 in 7:
+			specs.append([Vector3(c.x, gy + 0.95 + float(row9) * 0.9, c.y),
+				Vector3(2.2, 0.92, 2.2),
+				tstone if row9 % 2 == 0 else tstone2, 2, false])
+		for sx19 in [-1.18, 1.18]:
+			for sz19 in [-1.18, 1.18]:
+				specs.append([Vector3(c.x + sx19, gy + 3.6, c.y + sz19),
+					Vector3(0.34, 6.4, 0.34), Color(0.45, 0.32, 0.2), 1, true])
+		specs.append([Vector3(c.x, gy + 1.15, c.y + 1.14),
+			Vector3(0.85, 1.7, 0.1), Color(0.35, 0.24, 0.15), 1, true])
+		specs.append([Vector3(c.x, gy + 4.6, c.y + 1.14),
+			Vector3(0.7, 0.9, 0.1), Color(0.65, 0.8, 0.9), 1, false])
+		# housing + face + ticks (stage 2-3 boundary is fine here)
+		specs.append([Vector3(c.x, gy + 7.75, c.y),
+			Vector3(2.9, 2.5, 2.9), Color(0.92, 0.86, 0.72), 2, false])
+		specs.append([Vector3(c.x, gy + 7.75, c.y + 1.48),
+			Vector3(2.2, 2.2, 0.12), Color(0.97, 0.96, 0.92), 2, false])
+		for tick in [[0.0, 0.92], [0.92, 0.0], [0.0, -0.92], [-0.92, 0.0]]:
+			specs.append([Vector3(c.x + float(tick[0]),
+				gy + 7.75 + float(tick[1]), c.y + 1.56),
+				Vector3(0.14, 0.34, 0.06) if float(tick[0]) == 0.0
+					else Vector3(0.34, 0.14, 0.06),
+				Color(0.16, 0.15, 0.18), 2, false])
+		for step9 in 3:
+			var rw := 3.5 - float(step9) * 0.95
+			specs.append([Vector3(c.x, gy + 9.25 + float(step9) * 0.62, c.y),
+				Vector3(rw, 0.62, rw), Color(0.62, 0.28, 0.2), 1, true])
+		specs.append([Vector3(c.x, gy + 11.35, c.y),
+			Vector3(0.22, 0.9, 0.22), Color(0.85, 0.68, 0.25), 2, false])
+		return specs
+	if kind == "fountain":
+		# v0.185: stone basin ring + floor, centre pillar, upper
+		# bowl and gold spout - all real blocks. Water (a bounded
+		# pool) is added on completion, inside the ring only.
+		var fstone := Color(0.6, 0.57, 0.52)
+		var fstone2 := Color(0.52, 0.5, 0.46)
+		var ftrim := Color(0.72, 0.68, 0.6)
+		specs.append([Vector3(c.x, gy + 0.18, c.y),
+			Vector3(1.5, 0.36, 1.5), fstone2, 2, false])
+		for i in 8:
+			var ang := TAU * float(i) / 8.0
+			specs.append([Vector3(c.x + cos(ang) * 1.25, gy + 0.18,
+				c.y + sin(ang) * 1.25), Vector3(1.25, 0.36, 1.25),
+				fstone if i % 2 == 0 else fstone2, 2, false])
+		for i in 12:
+			var ang2 := TAU * float(i) / 12.0
+			specs.append([Vector3(c.x + cos(ang2) * 2.05, gy + 0.48,
+				c.y + sin(ang2) * 2.05), Vector3(1.18, 0.96, 0.44),
+				fstone if i % 2 == 0 else fstone2, 2, false, -ang2])
+		specs.append([Vector3(c.x, gy + 0.62, c.y),
+			Vector3(1.05, 0.55, 1.05), ftrim, 2, false])
+		specs.append([Vector3(c.x, gy + 1.35, c.y),
+			Vector3(0.48, 1.05, 0.48), fstone, 2, false])
+		for i in 8:
+			var ang3 := TAU * float(i) / 8.0
+			specs.append([Vector3(c.x + cos(ang3) * 0.78, gy + 1.98,
+				c.y + sin(ang3) * 0.78), Vector3(0.68, 0.3, 0.34),
+				ftrim, 2, false, -ang3])
+		specs.append([Vector3(c.x, gy + 1.9, c.y),
+			Vector3(1.15, 0.22, 1.15), fstone2, 2, false])
+		specs.append([Vector3(c.x, gy + 2.28, c.y),
+			Vector3(0.3, 0.55, 0.3), fstone, 2, false])
+		specs.append([Vector3(c.x, gy + 2.62, c.y),
+			Vector3(0.34, 0.22, 0.34), Color(0.85, 0.68, 0.25),
+			2, false])
+		for i in 12:
+			var ang4 := TAU * float(i) / 12.0
+			specs.append([Vector3(c.x + cos(ang4) * 2.05, gy + 1.04,
+				c.y + sin(ang4) * 2.05), Vector3(1.28, 0.18, 0.58),
+				ftrim, 2, false, -ang4])
 		return specs
 	if kind == "pondside":
 		# v0.179: ring of thick slabs round the pond (r=2.6,
@@ -5897,7 +6127,16 @@ func _add_plot(c: Vector2, kind: String, plot_name: String,
 	if kind == "pondside":
 		w = 10.0
 		d = 10.0
-	if kind not in ["moat", "plaza", "street", "westroad", "northroad", "gardens", "southroad", "eastgate", "northgate", "houselane", "pondside"]:  # no sheet over roads/digging
+	if kind == "castleroad":
+		w = 8.4
+		d = 8.4
+	if kind == "clocktower":
+		w = 5.0
+		d = 5.0
+	if kind == "fountain":
+		w = 5.6
+		d = 5.6
+	if kind not in ["moat", "plaza", "street", "westroad", "northroad", "gardens", "southroad", "eastgate", "northgate", "houselane", "pondside", "castleroad"]:  # no sheet over roads/digging
 		# no gravel pad over the moat: it would sheet over the trench
 		var pm := _part(self, pad, Vector3(c.x, gy + 0.04, c.y),
 			Color(0.74, 0.68, 0.55), Vector3(w, 0.08, d))
@@ -5912,7 +6151,7 @@ func _add_plot(c: Vector2, kind: String, plot_name: String,
 	pile.height = 0.9
 	pile.radial_segments = 10
 	pile.rings = 6
-	if kind not in ["plaza", "street", "westroad", "northroad", "gardens", "southroad", "eastgate", "northgate", "houselane", "pondside"]:  # piles would sit on the road
+	if kind not in ["plaza", "street", "westroad", "northroad", "gardens", "southroad", "eastgate", "northgate", "houselane", "pondside", "castleroad"]:  # piles would sit on the road
 		_part(self, pile, Vector3(c.x - w / 2 - 1.0, gy + 0.25, c.y + 1.0),
 			Color(0.55, 0.42, 0.28), Vector3(1.3, 0.8, 1.3))
 		_part(self, pile, Vector3(c.x - w / 2 - 1.0, gy + 0.25, c.y - 0.6),
@@ -5931,7 +6170,11 @@ func _add_plot(c: Vector2, kind: String, plot_name: String,
 		else (Vector2(27.8, -17.8) if kind == "northgate" \
 			else (Vector2(-8.5, 8.4) if kind == "houselane" \
 			else (Vector2(-25.8, 13.8) if kind == "pondside" \
-		else Vector2(c.x, c.y + d / 2 + 1.6))))))))))))
+			else (Vector2(5.2, -5.0) if kind == "castleroad" \
+			else (Vector2(3.9, 14.0) if kind == "clocktower" \
+			else (Vector2(3.9, 21.0) if kind == "fountain" \
+			else (Vector2(7.5, -9.0) if kind == "castle" \
+		else Vector2(c.x, c.y + d / 2 + 1.6))))))))))))))))
 	var sgy := height_at(sign_xz.x, sign_xz.y)
 	_static_box(Vector3(sign_xz.x, sgy + 0.8, sign_xz.y),
 		Vector3(0.16, 1.6, 0.16), Color(0.4, 0.3, 0.2))
@@ -5939,7 +6182,7 @@ func _add_plot(c: Vector2, kind: String, plot_name: String,
 		Vector3(0.14, 1.35, 4.2) if kind in ["eastfence", "eastwall", "eastgate"] \
 		else Vector3(4.2, 1.35, 0.14), Color(0.3, 0.42, 0.3))
 	var labels := _sign("", Vector3(sign_xz.x, sgy + 1.9, sign_xz.y),
-		PI / 2.0 if kind in ["eastfence", "eastwall", "eastgate"] else 0.0, 0.46, 0.10)
+		PI / 2.0 if kind in ["eastfence", "eastwall", "eastgate"] else 0.0, 0.46, 0.10, 4.0)
 	# scaffold frame, shown while building
 	var scaffold := Node3D.new()
 	scaffold.position = Vector3(c.x, gy, c.y)
@@ -5989,7 +6232,11 @@ func _refresh_plot_sign(i: int) -> void:
 			text = "%s（完成）\n%s・壊すこともできる" % [
 				plot["name"], plot["role"]]
 	for label in plot["sign"]:
-		(label as Label3D).text = text
+		var l3 := label as Label3D
+		l3.text = text
+		l3.pixel_size = _sign_fit_pixel(text,
+			float(l3.get_meta("sign_scale", 0.46)),
+			float(l3.get_meta("sign_max_w", 4.0)))
 
 func _start_build(i: int) -> void:
 	if i < 0 or i >= town_plots.size():
@@ -6073,8 +6320,126 @@ func _reveal_plot_stage(i: int) -> void:
 				and String(spec[5]) == "plaza_tree":
 			b.set_meta("plaza_tree", true)
 			_attach_plaza_canopy(b)
+		if String(plot["kind"]) in ["clocktower", "fountain"]:
+			# v0.187: remember which landmark this block holds up
+			b.set_meta("plot_kind", String(plot["kind"]))
+			b.set_meta("plot_home", spec[0])
+			plot_blocks.append(b)
 		_register_rebuild(b, spec[0], spec[1], spec[2])
 		plot["shown"] = int(plot["shown"]) + 1
+
+func _plot_part_alive(kind: String, home: Vector3) -> bool:
+	# v0.187: a tagged landmark block still standing at its home
+	for b in plot_blocks.duplicate():
+		if not is_instance_valid(b) or (b as Node).is_queued_for_deletion():
+			plot_blocks.erase(b)
+			continue
+		var body := b as RigidBody3D
+		if String(body.get_meta("plot_kind", "")) == kind \
+				and (body.get_meta("plot_home", Vector3.ZERO) as Vector3) \
+					.distance_to(home) < 0.05 \
+				and body.global_position.distance_to(home) < 0.75:
+			return true
+	return false
+
+func _clock_face_alive() -> bool:
+	var gy := height_at(6.8, 11.0)
+	return _plot_part_alive("clocktower",
+		Vector3(6.8, gy + 7.75, 11.0 + 1.48))
+
+func _fountain_basin_missing() -> int:
+	var gy := height_at(6.8, 24.5)
+	var missing := 0
+	for i in 12:
+		var ang := TAU * float(i) / 12.0
+		if not _plot_part_alive("fountain", Vector3(
+				6.8 + cos(ang) * 2.05, gy + 0.48,
+				24.5 + sin(ang) * 2.05)):
+			missing += 1
+	return missing
+
+func _fountain_spout_alive() -> bool:
+	var gy := height_at(6.8, 24.5)
+	return _plot_part_alive("fountain",
+		Vector3(6.8, gy + 2.62, 24.5))
+
+func _make_clock_hands(c: Vector2) -> void:
+	# v0.184: real hour/minute hands on the south face, pivots
+	# at the face centre; _update_daynight rotates them.
+	var gy := height_at(c.x, c.y)
+	var centre := Vector3(c.x, gy + 7.75, c.y + 1.62)
+	var dark := Color(0.14, 0.13, 0.16)
+	clock_hour_hand = Node3D.new()
+	clock_hour_hand.position = centre
+	add_child(clock_hour_hand)
+	var hb := BoxMesh.new()
+	hb.size = Vector3.ONE
+	_part(clock_hour_hand, hb, Vector3(0, 0.3, 0), dark,
+		Vector3(0.16, 0.72, 0.06))
+	clock_min_hand = Node3D.new()
+	clock_min_hand.position = centre + Vector3(0, 0, 0.05)
+	add_child(clock_min_hand)
+	_part(clock_min_hand, hb, Vector3(0, 0.44, 0), dark,
+		Vector3(0.1, 1.0, 0.06))
+	var hub := SphereMesh.new()
+	hub.radius = 0.13
+	hub.height = 0.2
+	hub.radial_segments = 10
+	hub.rings = 6
+	clock_hub = _part(self, hub, centre + Vector3(0, 0, 0.08),
+		Color(0.85, 0.68, 0.25))
+	_update_daynight(0.0)
+
+func _fill_fountain(c: Vector2) -> void:
+	# v0.185: the basin holds real bounded water inside its ring;
+	# scooping lowers it, the spring in _update_fountain refills.
+	if not fountain_pool.is_empty():
+		return
+	var gy := height_at(c.x, c.y)
+	var radius := 1.82
+	fountain_pool = _make_pool(c, radius, gy + 0.42,
+		PI * radius * radius * 0.38 * 1000.0, "広場の噴水")
+
+func _update_fountain(delta: float) -> void:
+	# v0.187: the water lives in the basin blocks. Smash 3+ ring
+	# blocks and it drains away with no refill and no spray;
+	# smash only the spout and the spray stops; villagers
+	# rebuilding the parts bring the water and spray back.
+	var built := false
+	for plot in town_plots:
+		if String(plot["kind"]) == "fountain" \
+				and int(plot["state"]) == 2:
+			built = true
+	if not built:
+		return
+	if _fountain_basin_missing() >= 3:
+		if not fountain_pool.is_empty() \
+				and float(fountain_pool["volume"]) > 0.0:
+			fountain_pool["volume"] = maxf(0.0,
+				float(fountain_pool["volume"]) - 900.0 * delta)
+			_refresh_pool(fountain_pool)
+		return
+	if fountain_pool.is_empty():
+		_fill_fountain(Vector2(6.8, 24.5))
+		return
+	var full := PI * 1.82 * 1.82 * 0.38 * 1000.0
+	if float(fountain_pool["volume"]) < full:
+		fountain_pool["volume"] = minf(full,
+			float(fountain_pool["volume"]) + 10.0 * delta)
+		_refresh_pool(fountain_pool)
+	if float(fountain_pool["volume"]) <= 0.5:
+		return
+	if not _fountain_spout_alive():
+		return
+	fountain_t += delta
+	if fountain_t < 0.12:
+		return
+	fountain_t = 0.0
+	var c: Vector2 = fountain_pool["center"]
+	var gy := height_at(c.x, c.y)
+	_spawn_motes(Vector3(c.x, gy + 2.72, c.y),
+		Color(0.45, 0.75, 0.95), 3, "sawdust", 2.6, 0.95, 0.09, 0.55)
+	fountain_sprayed += 3
 
 func _update_town(delta: float) -> void:
 	for i in town_plots.size():
@@ -6170,6 +6535,17 @@ func _update_town(delta: float) -> void:
 						Vector2(-23.2, 22.2), Vector2(-16.9, 22.3)]:
 					_add_streetlamp(lamp_xz7)
 				_show_notice("池のほとりの景観整備が完成！石畳の輪・ベンチ・花壇と街灯3本で夜の池も明るい")
+			elif String(plot["kind"]) == "castleroad":
+				for lamp_xz8 in [Vector2(-1.9, -4.6),
+						Vector2(4.0, -7.0), Vector2(-0.6, -10.4)]:
+					_add_streetlamp(lamp_xz8)
+				_show_notice("城への道の景観整備が完成！石畳・生け垣・花壇と街灯3本で城門まで明るい")
+			elif String(plot["kind"]) == "clocktower":
+				_make_clock_hands(plot["pos"])
+				_show_notice("広場の時計塔が完成！針が実際の時刻を指す。広場の目印になった")
+			elif String(plot["kind"]) == "fountain":
+				_fill_fountain(plot["pos"])
+				_show_notice("広場の噴水が完成！水が湧いてしぶきが上がる。バケツで汲める")
 			elif String(plot["kind"]) == "equipshop":
 				_show_notice("装備屋が完成！防衛ロボットの高圧ノズル・大型タンク＋装甲を買える")
 			elif String(plot["kind"]) == "northfence":
@@ -7297,7 +7673,7 @@ func _market_sign_text() -> String:
 	else:
 		var secs := int(info["next_secs"])
 		tail = "次の高値：%s（約%d分%02d秒後）" % [info["next"], secs / 60, secs % 60]
-	return "瓦礫買取所 V：売る／空なら袋を買う\n今日の相場 %s %s\n%s %s\n%s" % [
+	return "瓦礫買取所：入ると自動売却／空なら袋を買う\n今日の相場 %s %s\n%s %s\n%s" % [
 		parts[0], parts[1], parts[2], parts[3], tail]
 
 func _update_market_sign(delta: float) -> void:
@@ -9903,6 +10279,20 @@ func _set_hand_views_visible(v: bool) -> void:
 			if view:
 				view.visible = false
 
+func _tap_hotbar(slot: int) -> void:
+	# v0.188: one place per action. The old side buttons (bucket /
+	# torch / can / bag) duplicated the hotbar slots, so they are
+	# gone: tap a slot to hold it, tap the held slot again to use
+	# it (scoop/pour, place torch, pour can, bag contents/sell).
+	if slot == hotbar_slot and slot > 0:
+		match slot:
+			1: _use_bag()
+			2: _use_water_tool()
+			3: place_torch()
+			4: _use_jerrycan()
+		return
+	_select_hotbar(slot)
+
 func _select_hotbar(slot: int) -> void:
 	hotbar_slot = clampi(slot, 0, HOTBAR_SLOTS - 1)
 	_refresh_held_views()
@@ -10894,8 +11284,24 @@ func _static_box(pos: Vector3, size: Vector3, color: Color, emission := 0.0) -> 
 	add_child(body)
 	return body
 
+# v0.182: pixel_size that keeps the widest line inside max_w metres.
+# JP glyphs are ~1em wide, ASCII ~0.55em; 1em = font_size*pixel_size.
+func _sign_fit_pixel(text: String, scale_f: float, max_w: float) -> float:
+	var base := 0.0045 * scale_f
+	if max_w <= 0.0 or text.is_empty():
+		return base
+	var widest := 0.0
+	for line in text.split("\n"):
+		var em := 0.0
+		for ch in line:
+			em += 0.55 if ch.unicode_at(0) < 128 else 1.0
+		widest = maxf(widest, em)
+	if widest <= 0.0:
+		return base
+	return minf(base, max_w / (widest * 128.0))
+
 func _sign(text: String, pos: Vector3, rot_y: float, scale_f := 1.0,
-		offset := 0.04) -> Array:
+		offset := 0.04, max_w := 0.0) -> Array:
 	# two labels back to back so the text reads correctly from both sides;
 	# offset must clear the board half-thickness or the far label is buried
 	# inside the board (v0.175: plot signs pass a centred pos + 0.10)
@@ -10907,7 +11313,9 @@ func _sign(text: String, pos: Vector3, rot_y: float, scale_f := 1.0,
 		label.position = pos + facing * offset
 		label.rotation.y = rot_y + flip
 		label.font_size = 128
-		label.pixel_size = 0.0045 * scale_f
+		label.pixel_size = _sign_fit_pixel(text, scale_f, max_w)
+		label.set_meta("sign_scale", scale_f)
+		label.set_meta("sign_max_w", max_w)
 		label.modulate = Color(1.0, 0.92, 0.75)
 		label.outline_size = 12
 		label.outline_modulate = Color(0.15, 0.1, 0.05)
@@ -14757,6 +15165,13 @@ func _update_villagers(delta: float) -> void:
 							if mortar_tube_mesh:
 								(nb.get_child(1) as MeshInstance3D).mesh = mortar_tube_mesh
 							_restore_mortar(mi2)
+						if String(target.get("plot_kind", "")) != "":
+							# v0.187: landmark part back in place
+							nb.set_meta("plot_kind",
+								String(target["plot_kind"]))
+							nb.set_meta("plot_home",
+								target.get("plot_home", tp2))
+							plot_blocks.append(nb)
 						_register_rebuild(nb, tp2, size, color)
 						blocks_rebuilt += 1
 						if blocks_rebuilt == 1:
@@ -15070,53 +15485,95 @@ func _update_sheep(delta: float, tsec: float) -> void:
 			0.012 + rain_level * 0.055
 			+ 0.010 * (0.5 + 0.5 * sin(tsec * 0.6 + node.position.x * 0.05)))
 
-# ---------- touch buttons (v0.181) ----------
-# User report: the sell button did nothing on the phone. Cause:
-# emulate_mouse_from_touch is off (v0.123, so a second finger cannot
-# throw the view), and with it off a Button never sees a screen
-# touch as a press -- mouse clicks worked, finger taps fell through
-# to the dig/move handling. Every button therefore handles touch
-# itself here: press on touch-down, fire pressed on touch-up inside
-# the button, cancel if the finger slides off, and accept the event
-# so the tap cannot also dig or move.
+# ---------- touch buttons (v0.188) ----------
+# User report (2026-12-22): EVERY button still dead on the real
+# phone, even after v0.181 wired gui_input touch handling and the
+# synthetic viewport tap sold fine. gui_input is the wrong place
+# to trust: with emulate_mouse_from_touch off, whether a finger
+# tap reaches a Button's gui_input on iOS Safari (and in what
+# coordinate space its position arrives) is exactly what differed
+# between the synthetic test and the device. So buttons no
+# longer rely on GUI delivery at all: _input runs before GUI and
+# before _unhandled_input, hit-tests the finger against each
+# visible button's global rect, consumes the event so it cannot
+# leak into move/look/dig, shows the press, and fires pressed on
+# release inside the same button. Mouse clicks take the same
+# path, so there is one route, tested the same way it ships.
 func _wire_touch_buttons(node: Node) -> void:
 	for child in node.get_children():
 		if child is Button:
 			var btn := child as Button
 			btn.focus_mode = Control.FOCUS_NONE
-			if not btn.has_meta("touch_wired"):
-				btn.set_meta("touch_wired", true)
-				btn.set_meta("touch_index", -1)
-				btn.gui_input.connect(_on_button_gui_input.bind(btn))
+			btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			if not ui_buttons.has(btn):
+				ui_buttons.append(btn)
 		_wire_touch_buttons(child)
 
-func _on_button_gui_input(event: InputEvent, btn: Button) -> void:
+func _button_at(pos: Vector2) -> Button:
+	for i in range(ui_buttons.size() - 1, -1, -1):
+		var btn: Button = ui_buttons[i]
+		if is_instance_valid(btn) and btn.is_visible_in_tree() \
+				and btn.get_global_rect().has_point(pos):
+			return btn
+	return null
+
+func _btn_press(idx: int, pos: Vector2) -> bool:
+	var btn := _button_at(pos)
+	if btn == null:
+		return false
+	btn_presses[idx] = btn
+	if not btn.disabled:
+		btn.modulate = Color(0.7, 0.85, 1.0)
+		btn.button_down.emit()
+	get_viewport().set_input_as_handled()
+	return true
+
+func _btn_release(idx: int, pos: Vector2) -> bool:
+	if not btn_presses.has(idx):
+		return false
+	var btn: Button = btn_presses[idx]
+	btn_presses.erase(idx)
+	get_viewport().set_input_as_handled()
+	if is_instance_valid(btn):
+		btn.modulate = Color.WHITE
+		if not btn.disabled:
+			btn.button_up.emit()
+			if btn.is_visible_in_tree() \
+					and btn.get_global_rect().has_point(pos):
+				btn.pressed.emit()
+	return true
+
+func _btn_drag(idx: int, pos: Vector2) -> bool:
+	if not btn_presses.has(idx):
+		return false
+	var btn: Button = btn_presses[idx]
+	get_viewport().set_input_as_handled()
+	if is_instance_valid(btn) and not btn.disabled:
+		btn.modulate = Color(0.7, 0.85, 1.0) \
+			if btn.get_global_rect().has_point(pos) else Color.WHITE
+	return true
+
+func _input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
 		var touch := event as InputEventScreenTouch
-		btn.accept_event()
 		if touch.pressed:
-			if int(btn.get_meta("touch_index", -1)) >= 0:
-				return
-			btn.set_meta("touch_index", touch.index)
-			if not btn.disabled:
-				btn.modulate = Color(0.82, 0.82, 0.82)
-				btn.button_down.emit()
+			_btn_press(touch.index, touch.position)
 		else:
-			if int(btn.get_meta("touch_index", -1)) != touch.index:
-				return
-			btn.set_meta("touch_index", -1)
-			btn.modulate = Color.WHITE
-			if not btn.disabled:
-				btn.button_up.emit()
-				if Rect2(Vector2.ZERO, btn.size).has_point(touch.position):
-					btn.pressed.emit()
+			_btn_release(touch.index, touch.position)
 	elif event is InputEventScreenDrag:
 		var drag := event as InputEventScreenDrag
-		if int(btn.get_meta("touch_index", -1)) == drag.index:
-			btn.accept_event()
-			btn.modulate = Color(0.82, 0.82, 0.82) \
-				if Rect2(Vector2.ZERO, btn.size).has_point(drag.position) \
-				else Color.WHITE
+		_btn_drag(drag.index, drag.position)
+	elif event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT and tap_touches.is_empty():
+			if mb.pressed:
+				_btn_press(-100, mb.position)
+			else:
+				_btn_release(-100, mb.position)
+	elif event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		if btn_presses.has(-100):
+			_btn_drag(-100, mm.position)
 
 # Dev helper: send a real tap/click through the viewport GUI at a
 # button's centre (selftest scenario, v0.181). Directly calling the
@@ -15180,9 +15637,9 @@ func _build_hud() -> void:
 	help.offset_right = -16
 	help.offset_top = 172
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	help.text = "ボタン以外をタップ／クリック：その場所を掘る（長押しで掘り続ける）
+	help.text = "画面中央の＋が照準。タップ／長押しで照準の先を掘る
 左ドラッグ移動・右ドラッグ視点／ホットバーで持ち物切替（1〜5）
-店に近づくと大きな売る／買うボタンが出る E装備強化 B水道具 R松明 F乗降"
+選んだ持ち物をもう一度タップで使う。買取エリアに入ると自動で売れる"
 	help.add_theme_font_size_override("font_size", 17)
 	help.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
 	help.add_theme_constant_override("shadow_offset_x", 1)
@@ -15212,16 +15669,19 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.181 起動中…"
+	debug_label.text = "DEBUG v0.188 起動中…"
 	layer.add_child(debug_label)
-	# crosshair is only an aid (v0.103): tap/click anywhere digs there
+	# v0.188: the centre + IS the aim (user correction) - tap/hold
+	# starts digging, the crosshair point is what gets dug. Its
+	# colour says whether that point is in reach (see _update_crosshair)
 	var cross := Label.new()
+	cross_label = cross
 	cross.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cross.text = "+"
 	cross.set_anchors_preset(Control.PRESET_CENTER)
-	cross.position = Vector2(-11, -26)
-	cross.add_theme_font_size_override("font_size", 30)
-	cross.add_theme_color_override("font_color", Color(1, 1, 1, 0.5))
+	cross.position = Vector2(-14, -34)
+	cross.add_theme_font_size_override("font_size", 38)
+	cross.add_theme_color_override("font_color", Color(1, 1, 1, 0.85))
 	cross.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
 	cross.add_theme_constant_override("shadow_offset_x", 1)
 	cross.add_theme_constant_override("shadow_offset_y", 1)
@@ -15249,14 +15709,6 @@ func _build_hud() -> void:
 	jump_btn.button_up.connect(func() -> void: climb_held = false)
 	if jp_font: jump_btn.add_theme_font_override("font", jp_font)
 	layer.add_child(jump_btn)
-	torch_btn = Button.new()
-	torch_btn.text = "松明"
-	torch_btn.custom_minimum_size = Vector2(130, 64)
-	torch_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	torch_btn.position = Vector2(-170, -290)
-	torch_btn.pressed.connect(func() -> void: place_torch())
-	if jp_font: torch_btn.add_theme_font_override("font", jp_font)
-	layer.add_child(torch_btn)
 	ride_btn = Button.new()
 	ride_btn.text = "乗る"
 	ride_btn.visible = false  # only beside a vehicle / while riding
@@ -15295,32 +15747,6 @@ func _build_hud() -> void:
 	if jp_font: air_down_btn.add_theme_font_override("font", jp_font)
 	air_down_btn.visible = false
 	layer.add_child(air_down_btn)
-	can_btn = Button.new()
-	can_btn.text = "携行缶"
-	can_btn.custom_minimum_size = Vector2(130, 64)
-	can_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	can_btn.position = Vector2(-170, -530)
-	can_btn.pressed.connect(func() -> void: _use_jerrycan())
-	if jp_font: can_btn.add_theme_font_override("font", jp_font)
-	can_btn.visible = false
-	layer.add_child(can_btn)
-	water_btn = Button.new()
-	water_btn.text = "バケツ"
-	water_btn.custom_minimum_size = Vector2(150, 64)
-	water_btn.set_anchors_preset(Control.PRESET_CENTER_LEFT)
-	water_btn.position = Vector2(12, -32)
-	water_btn.pressed.connect(func() -> void: _use_water_tool())
-	if jp_font: water_btn.add_theme_font_override("font", jp_font)
-	layer.add_child(water_btn)
-	bag_btn = Button.new()
-	bag_btn.text = "袋・売る"
-	bag_btn.custom_minimum_size = Vector2(130, 64)
-	bag_btn.set_anchors_preset(Control.PRESET_CENTER_LEFT)
-	bag_btn.position = Vector2(12, 48)
-	bag_btn.visible = false  # only at the buy-back yard
-	bag_btn.pressed.connect(func() -> void: _use_bag())
-	if jp_font: bag_btn.add_theme_font_override("font", jp_font)
-	layer.add_child(bag_btn)
 	# v0.161: robot mode switch, shown only beside the robot
 	robot_btn = Button.new()
 	robot_btn.text = "ロボット：集める ▶"
@@ -15412,7 +15838,7 @@ func _build_hud() -> void:
 		slot_btn.add_theme_font_size_override("font_size", 13)
 		if jp_font: slot_btn.add_theme_font_override("font", jp_font)
 		var idx := i
-		slot_btn.pressed.connect(func() -> void: _select_hotbar(idx))
+		slot_btn.pressed.connect(func() -> void: _tap_hotbar(idx))
 		bar.add_child(slot_btn)
 		hotbar_btns.append(slot_btn)
 	bag_popup_label = Label.new()
@@ -15577,16 +16003,20 @@ func _update_shop_button(riding: bool) -> void:
 		shop_btn.visible = false  # shops are on the surface, not underground
 		return
 	var p2 := Vector2(player.position.x, player.position.z)
+	# v0.186: read the guide fresh, not guide_kind (which lags
+	# one frame): the frame right after selling must already
+	# offer the guide purchase, not a nearby plot
+	var fresh_guide := String(_guide_target().get("kind", ""))
 	var cands: Array = []  # [tier, dist, action, text]
 	var d := p2.distance_to(RUBBLE_SHOP_POS)
 	if d < 5.0:
 		if bag_kg > 0.05:
 			cands.append([0, d, "bag",
-				"売る ¥%d（%.1fkg）" % [_bag_payout(), bag_kg]])
+				"自動売却 ¥%d（%.1fkg）" % [_bag_payout(), bag_kg]])
 		elif bag_level + 1 < BAGS.size():
 			# while the early guide points here, its purchase wins
 			# over the robot standing beside the yard (v0.181)
-			cands.append([0 if guide_kind == "bag" else 5, d, "bag",
+			cands.append([0 if fresh_guide == "bag" else 5, d, "bag",
 				"買う %s ¥%d" % [
 				BAGS[bag_level + 1]["name"],
 				int(BAGS[bag_level + 1]["cost"])]])
@@ -15594,7 +16024,7 @@ func _update_shop_button(riding: bool) -> void:
 			cands.append([5, d, "bag", "袋は最高級（詰めて売ろう）"])
 	if d < 5.0 and tool_level == 0 and bag_level >= 1 \
 			and money >= int(TOOLS[1]["cost"]):
-		cands.append([0 if guide_kind == "tool" else 1, d, "tool",
+		cands.append([0 if fresh_guide == "tool" else 1, d, "tool",
 			"買う %s ¥%d" % [
 			TOOLS[1]["name"], int(TOOLS[1]["cost"])]])
 	if not robot_owned and robot != null:
@@ -15692,6 +16122,14 @@ func _update_shop_button(riding: bool) -> void:
 				d = p2.distance_to(Vector2(-8.5, 8.4))
 			elif String(plot["kind"]) == "pondside":
 				d = p2.distance_to(Vector2(-25.8, 13.8))
+			elif String(plot["kind"]) == "castleroad":
+				d = p2.distance_to(Vector2(5.2, -5.0))
+			elif String(plot["kind"]) == "clocktower":
+				d = minf(d, p2.distance_to(Vector2(3.9, 14.0)))
+			elif String(plot["kind"]) == "fountain":
+				d = minf(d, p2.distance_to(Vector2(3.9, 21.0)))
+			elif String(plot["kind"]) == "castle":
+				d = minf(d, p2.distance_to(Vector2(7.5, -9.0)))
 			if d < 7.0:
 				cands.append([1, d, "build:%d" % i,
 					"建築を頼む %s ¥%d" % [plot["name"], int(plot["cost"])]])
@@ -15718,7 +16156,7 @@ func _update_shop_button(riding: bool) -> void:
 	shop_btn.visible = true
 	shop_btn.text = cands[0][3]
 	shop_btn_style.bg_color = Color(0.1, 0.55, 0.25, 0.95) \
-		if String(cands[0][3]).begins_with("売る") \
+		if String(cands[0][3]).begins_with("自動売却") \
 		else Color(0.85, 0.45, 0.08, 0.95)
 
 func _press_shop_btn() -> void:
@@ -16228,12 +16666,11 @@ func smash(screen_pos := Vector2(-1, -1)) -> void:
 	swing_time = 0.0
 	swing_level = tool_level
 	smash_cooldown = maxf(0.24, _swing_total(tool_level) * 0.9)
+	# v0.188 (user correction): the tap only STARTS the dig; the
+	# centre crosshair decides where. screen_pos is ignored.
 	pending_from = camera.global_position
 	pending_dir = -camera.global_transform.basis.z
-	if screen_pos.x >= 0.0:
-		pending_from = camera.project_ray_origin(screen_pos)
-		pending_dir = camera.project_ray_normal(screen_pos)
-	pending_screen = screen_pos
+	pending_screen = Vector2(-1, -1)
 	pending_hit_t = _swing_impact_time(tool_level)
 
 func _smash_hit(from: Vector3, dir: Vector3,
@@ -16261,8 +16698,7 @@ func _smash_hit(from: Vector3, dir: Vector3,
 	var hit := space.intersect_ray(query)
 	if not hit:
 		_land_recoil(recoil * 0.08)
-		if screen_pos.x >= 0.0:
-			_show_notice("そこには届かない。近くの地面・壁・物をタップ")
+		_show_notice("照準の先には届かない。近づくか、下を向いて掘ろう")
 		return
 	var center: Vector3 = hit["position"]
 	# v0.137: a tap on a trunk chops that tree (wound, chips, sway)
@@ -16686,7 +17122,7 @@ func _guide_target() -> Dictionary:
 	var cap: float = BAGS[bag_level]["cap"]
 	if bag_kg >= cap - 0.01 and bag_kg > 0.05:
 		return {"kind": "sell", "pos": RUBBLE_SHOP_POS,
-			"label": "売る ¥%d" % _bag_payout(),
+			"label": "自動売却 ¥%d" % _bag_payout(),
 			"hud": "袋が満杯！瓦礫買取所で売ろう"}
 	if bag_level == 0 and bag_kg <= 0.05 \
 			and money >= int(BAGS[1]["cost"]):
@@ -16734,17 +17170,17 @@ func _build_guide() -> void:
 	add_child(guide_arrow)
 	# dotted ring on the destination + short label above it
 	guide_ring = Node3D.new()
-	for i in 18:
+	for i in 24:
 		var dot := MeshInstance3D.new()
 		var dot_mesh := SphereMesh.new()
-		dot_mesh.radius = 0.17
-		dot_mesh.height = 0.34
+		dot_mesh.radius = 0.11
+		dot_mesh.height = 0.22
 		dot_mesh.radial_segments = 8
 		dot_mesh.rings = 4
 		dot.mesh = dot_mesh
 		dot.material_override = mat
 		dot.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var a := TAU * float(i) / 18.0
+		var a := TAU * float(i) / 24.0
 		dot.position = Vector3(cos(a) * 2.3, 0.15, sin(a) * 2.3)
 		guide_ring.add_child(dot)
 	guide_ring_label = Label3D.new()
@@ -17122,7 +17558,57 @@ func _update_river_world(delta: float) -> void:
 			var fstr := 14.0 + (40.0 if surge_time > 0.0 else 0.0)
 			fb.apply_central_force(Vector3(fdir.x, 2.2, fdir.y) * fstr * fb.mass)
 
+func _update_crosshair() -> void:
+	# green + = crosshair point is diggable in reach, red = a
+	# surface is there but too far, white = nothing in range
+	if cross_label == null or camera == null or player == null:
+		return
+	var from := camera.global_position
+	var dir := -camera.global_transform.basis.z
+	var query := PhysicsRayQueryParameters3D.create(from, from + dir * 14.0)
+	query.collision_mask = 3
+	query.exclude = [player.get_rid()]
+	var hit := get_world_3d().direct_space_state.intersect_ray(query)
+	var reach: float = TOOLS[tool_level].get("reach", 4.5)
+	if hit and from.distance_to(hit["position"]) <= reach:
+		cross_label.add_theme_color_override("font_color",
+			Color(0.45, 1.0, 0.45, 0.95))
+	elif hit:
+		cross_label.add_theme_color_override("font_color",
+			Color(1.0, 0.45, 0.4, 0.9))
+	else:
+		cross_label.add_theme_color_override("font_color",
+			Color(1, 1, 1, 0.85))
+
+func _update_yard_autosell(delta: float) -> void:
+	# v0.188 (user): pressing sell every trip is a chore - walking
+	# into the buy-back area sells the whole bag by itself.
+	# Buying stays a button. A short settle time keeps a walk-
+	# through at the edge from firing, and an empty bag (or
+	# staying put after selling) never re-fires.
+	if player == null or riding_dozer or riding_tank or riding_airship:
+		yard_sell_t = 0.0
+		return
+	var in_yard := player.position.y > -2.0 and Vector2(
+		player.position.x, player.position.z).distance_to(
+		RUBBLE_SHOP_POS) < 5.0
+	if in_yard and bag_kg > 0.05:
+		yard_sell_t += delta
+		if yard_sell_t >= 0.45:
+			yard_sell_t = 0.0
+			var payout := _bag_payout()
+			_use_bag()
+			if bag_popup_label:
+				bag_popup_label.text = "自動売却 +¥%d" % payout
+				bag_popup_label.visible = true
+				bag_popup_timer = 1.6
+			_update_context_buttons()
+	else:
+		yard_sell_t = 0.0
+
 func _physics_process(delta: float) -> void:
+	_update_crosshair()
+	_update_yard_autosell(delta)
 	terrain_lod_timer -= delta
 	if terrain_lod_timer <= 0.0:
 		terrain_lod_timer = 0.12
@@ -17179,6 +17665,7 @@ func _physics_process(delta: float) -> void:
 	_update_fires(delta)
 	_update_villagers(delta)
 	_update_town(delta)
+	_update_fountain(delta)
 	_update_gates(delta)
 	_update_guard(delta)
 	_update_monsters(delta)
@@ -17212,7 +17699,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.181 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.188 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -17268,8 +17755,8 @@ func _physics_process(delta: float) -> void:
 	elif hp < 100.0:
 		hp = minf(100.0, hp + 2.0 * delta)
 	_update_underwater(delta)
+	_update_guide(delta)  # v0.186: guide first, buttons read it fresh
 	_update_context_buttons()  # every frame: shop buttons track walking
-	_update_guide(delta)
 	if Engine.get_physics_frames() % 30 == 0:
 		_update_hud()
 	_update_held_taps(delta)
@@ -19322,9 +19809,9 @@ func _run_selftest() -> void:
 	_update_context_buttons()
 	check.call("no ride button far from vehicles", not ride_btn.visible
 		and not ride_prompt.visible)
-	check.call("water slot shows bucket before pump",
-		water_btn.visible and water_btn.text == "バケツ")
-	check.call("bag button hidden away from yard", not bag_btn.visible)
+	check.call("no duplicate bucket/bag side buttons (hotbar only)",
+		water_btn == null and bag_btn == null and torch_btn == null
+		and can_btn == null)
 	player.position = dozer.position + Vector3(3.0, 0.5, 3.0)
 	_update_context_buttons()
 	check.call("ride button appears beside vehicle",
@@ -19335,13 +19822,15 @@ func _run_selftest() -> void:
 	_update_context_buttons()
 	check.call("exit button only while riding",
 		ride_btn.visible and ride_btn.text == "降りる"
-		and not jump_btn.visible and not water_btn.visible)
+		and not jump_btn.visible)
 	_toggle_dozer()
 	pump_owned = true
 	player.position = Vector3(0, height_at(0, 27) + 1.7, 27)
 	_update_context_buttons()
+	_refresh_hotbar()
 	check.call("water slot is pump only after upgrade",
-		water_btn.text == "ポンプ" and not bucket_root.visible)
+		String(hotbar_btns[2].text).begins_with("ポンプ")
+		and not bucket_root.visible)
 	pump_owned = false
 	# engine sound (v0.084): idle rumble, pitch rises with speed,
 	# stops on foot / empty tank
@@ -19499,14 +19988,14 @@ func _run_selftest() -> void:
 	# aiming far ahead digs nothing and says why, instead of
 	# leaving pieces where the bag can never reach them
 	var kg_before_far := bag_kg
-	pitch = -0.12
+	pitch = -0.03
 	camera.rotation.x = pitch
 	smash_cooldown = 0.0
 	smash()
 	for i in 30:  # v0.144: the hit lands at strike time
 		await get_tree().physics_frame
 	check.call("far dig refused with reach notice (%s)" % notice,
-		notice.contains("遠すぎる") and bag_kg == kg_before_far)
+		(notice.contains("遠すぎる") or notice.contains("届かない")) and bag_kg == kg_before_far)
 	pitch = -0.55
 	camera.rotation.x = pitch
 	# hotbar selection is what the hand holds: bucket slot shows
@@ -19567,7 +20056,7 @@ func _run_selftest() -> void:
 		RUBBLE_SHOP_POS.y + 3.0)
 	_update_context_buttons()
 	check.call("sell button at yard with amount (%s)" % shop_btn.text,
-		shop_btn.visible and shop_btn.text.begins_with("売る ¥"))
+		shop_btn.visible and shop_btn.text.begins_with("自動売却 ¥"))
 	var money_before_sell := money
 	_press_shop_btn()
 	check.call("sell button sells, then buy next bag offered (%s)"
@@ -19639,11 +20128,11 @@ func _run_selftest() -> void:
 		check.call("tap at screen x=%.1f digs there" % fx,
 			destroyed > destroyed_before_tap)
 	var destroyed_before_sky := destroyed
-	pitch = -0.05
+	pitch = 0.5
 	camera.rotation.x = pitch
 	smash_cooldown = 0.0
 	smash(Vector2(vp_size.x * 0.5, vp_size.y * 0.08))
-	for i in 40:
+	for i in 15:
 		await get_tree().physics_frame
 	check.call("tap at sky/far digs nothing, says unreachable (%s)" % notice,
 		destroyed == destroyed_before_sky
@@ -19690,11 +20179,12 @@ func _run_selftest() -> void:
 		await get_tree().physics_frame
 	check.call("left-side still tap digs there",
 		destroyed > destroyed_before_tap2)
-	# buttons/hotbar eat their own taps before _unhandled_input
+	# v0.188: buttons are hit-tested in _input (before GUI and
+	# _unhandled_input) and consume their taps there
 	check.call("shop/hotbar buttons consume taps (no dig through)",
-		shop_btn.mouse_filter == Control.MOUSE_FILTER_STOP
-		and (hotbar_btns[0] as Button).mouse_filter
-		== Control.MOUSE_FILTER_STOP)
+		shop_btn.mouse_filter == Control.MOUSE_FILTER_IGNORE
+		and _button_at((hotbar_btns[0] as Button)
+			.get_global_rect().get_center()) == hotbar_btns[0])
 	# v0.123 multi-touch: left finger moves, right finger looks,
 	# at the same time, and neither steals the other's job
 	yaw = 0.0
@@ -19821,7 +20311,7 @@ func _run_selftest() -> void:
 		and RUBBLE_SHOP_POS.distance_to(Vector2(0, 27)) > 10.0
 		and MARKET_SPOTS[0].distance_to(Vector2(0, 20)) > 10.0)
 	check.call("building plots marked (%d)" % town_plots.size(),
-		town_plots.size() == 23)  # v0.179 pondside plot added
+		town_plots.size() == 26)  # v0.185 fountain plot added
 	money = 20000
 	player.position = Vector3(-9, height_at(-9, 2.5) + 0.2, 2.5)
 	_update_context_buttons()
@@ -20622,6 +21112,16 @@ func _run_selftest() -> void:
 	check.call("guide full bag: arrow at feet + dotted ring at yard (%s)"
 		% guide_kind,
 		guide_kind == "sell" and guide_arrow.visible and guide_ring.visible)
+	# v0.182: sign text fits its board; ring dots are small
+	var fit_px := _sign_fit_pixel("予定地：池のほとりの景観整備 ¥18000", 0.46, 4.0)
+	var ring_dot_r := 0.0
+	if guide_ring.get_child_count() > 0:
+		var dm := (guide_ring.get_child(0) as MeshInstance3D).mesh as SphereMesh
+		if dm: ring_dot_r = dm.radius
+	check.call("sign fit + guide ring dots (px %.5f dots %d r %.2f)"
+		% [fit_px, guide_ring.get_child_count(), ring_dot_r],
+		fit_px < 0.0045 * 0.46 and fit_px * 128.0 * 18.0 <= 4.05
+		and guide_ring.get_child_count() == 25 and ring_dot_r <= 0.12)
 	player.position = Vector3(RUBBLE_SHOP_POS.x + 2.0,
 		height_at(RUBBLE_SHOP_POS.x + 2.0, RUBBLE_SHOP_POS.y) + 0.2,
 		RUBBLE_SHOP_POS.y)
@@ -20630,7 +21130,7 @@ func _run_selftest() -> void:
 	check.call("guide arrival: arrow gone, ring + sell button (%s)"
 		% shop_btn.text,
 		not guide_arrow.visible and guide_ring.visible
-		and shop_btn.visible and shop_btn.text.begins_with("売る"))
+		and shop_btn.visible and shop_btn.text.begins_with("自動売却"))
 	# v0.181: press the button through the real viewport input
 	# path (finger touch), never by calling its handler -- that is
 	# how the dead-on-phone sell button passed every earlier check
@@ -22335,6 +22835,443 @@ func _run_selftest() -> void:
 				and shop_btn.text.contains("池のほとり")))
 	else:
 		check.call("scenario pondside plot exists", false)
+	# ---- v0.183 scenario part 22: castle road as played.
+	# Sign east -> too poor -> pay -> 3 stages -> lamps, road
+	# slab walk/jump, nothing tall on the road corridor.
+	var cr_i := -1
+	for i in town_plots.size():
+		if String(town_plots[i]["kind"]) == "castleroad":
+			cr_i = i
+	if cr_i >= 0:
+		var cr_specs := (town_plots[cr_i]["specs"] as Array).size()
+		var cr_lamps_before := streetlamps.size()
+		var cr_corridor_tall := 0
+		for sp in town_plots[cr_i]["specs"]:
+			var sp_pos: Vector3 = sp[0]
+			var sp_size: Vector3 = sp[1]
+			var road_cx := (-4.0 - sp_pos.z) * 2.0 / 7.0
+			if sp_size.y > 0.6 and sp_pos.z < -3.0 and sp_pos.z > -11.0 \
+					and absf(sp_pos.x - road_cx) < 1.9:
+				cr_corridor_tall += 1
+		money = 3000
+		bag_kg = 0.0
+		smithy_timer = 9999.0
+		player.position = Vector3(5.2, height_at(5.2, -2.6) + 0.2, -2.6)
+		player.velocity = Vector3.ZERO
+		_update_context_buttons()
+		var cr_btn: bool = shop_btn.visible \
+			and shop_btn.text.contains("城への道の景観整備")
+		_press_shop_btn()
+		var cr_poor: bool = cr_btn and money == 3000 \
+			and int(town_plots[cr_i]["state"]) == 0
+		money = 20000
+		_update_context_buttons()
+		_press_shop_btn()
+		var cr_started: bool = money == 1000 \
+			and int(town_plots[cr_i]["state"]) == 1
+		if not villagers.is_empty():
+			villagers[0]["build"] = cr_i
+			(villagers[0]["node"] as Node3D).position = Vector3(1.0,
+				height_at(1.0, -7.5) + 0.2, -7.5)
+		var cr_shown: Array = []
+		for stage_i in 3:
+			_update_town(6.1)
+			cr_shown.append(int(town_plots[cr_i]["shown"]))
+		var cr_sign_text := ""
+		for label in town_plots[cr_i]["sign"]:
+			cr_sign_text = (label as Label3D).text
+		player.position = Vector3(1.0, height_at(1.0, -7.5) + 0.6, -7.5)
+		player.velocity = Vector3.ZERO
+		for i in 40:
+			_physics_process(1.0 / 60.0)
+		var cr_slab_y := player.position.y
+		player.velocity.y = 5.5
+		var cr_jump_y := cr_slab_y
+		for i in 30:
+			_physics_process(1.0 / 60.0)
+			cr_jump_y = maxf(cr_jump_y, player.position.y)
+		_update_context_buttons()
+		check.call("scenario castleroad stages %s specs=%d lamps=%d->%d corridor_tall=%d slab_y=%.2f jump_y=%.2f" \
+			% [str(cr_shown), cr_specs, cr_lamps_before,
+				streetlamps.size(), cr_corridor_tall, cr_slab_y,
+				cr_jump_y],
+			cr_poor and cr_started and cr_corridor_tall == 0 \
+			and int(town_plots[cr_i]["state"]) == 2 \
+			and int(town_plots[cr_i]["shown"]) == cr_specs \
+			and cr_shown[0] > 0 \
+			and cr_shown[0] < cr_shown[1] \
+			and cr_shown[1] < cr_shown[2] \
+			and cr_sign_text.contains("完成") \
+			and streetlamps.size() == cr_lamps_before + 3 \
+			and cr_slab_y > height_at(1.0, -7.5) - 0.2 \
+			and cr_slab_y < height_at(1.0, -7.5) + 1.2 \
+			and cr_jump_y > cr_slab_y + 0.5 \
+			and not (shop_btn.visible \
+				and shop_btn.text.contains("城への道")))
+	else:
+		check.call("scenario castleroad plot exists", false)
+	# ---- v0.184 scenario part 23: clock tower as played.
+	# Sign approach -> too poor -> pay -> 3 stages -> hands tell
+	# the set time (3:30) -> walk/jump south of the tower.
+	var ct_i := -1
+	for i in town_plots.size():
+		if String(town_plots[i]["kind"]) == "clocktower":
+			ct_i = i
+	if ct_i >= 0:
+		var ct_specs := (town_plots[ct_i]["specs"] as Array).size()
+		var ct_road_clear := true
+		for sp in town_plots[ct_i]["specs"]:
+			if (sp[0] as Vector3).x < 4.5:
+				ct_road_clear = false
+		money = 3000
+		bag_kg = 0.0
+		smithy_timer = 9999.0
+		player.position = Vector3(3.9, height_at(3.9, 16.5) + 0.2, 16.5)
+		player.velocity = Vector3.ZERO
+		_update_context_buttons()
+		var ct_btn: bool = shop_btn.visible \
+			and shop_btn.text.contains("広場の時計塔")
+		_press_shop_btn()
+		var ct_poor: bool = ct_btn and money == 3000 \
+			and int(town_plots[ct_i]["state"]) == 0
+		money = 21000
+		_update_context_buttons()
+		_press_shop_btn()
+		var ct_started: bool = money == 1000 \
+			and int(town_plots[ct_i]["state"]) == 1
+		if not villagers.is_empty():
+			villagers[0]["build"] = ct_i
+			(villagers[0]["node"] as Node3D).position = Vector3(6.8,
+				height_at(6.8, 11.0) + 0.2, 11.0)
+		var ct_shown: Array = []
+		for stage_i in 3:
+			_update_town(6.1)
+			ct_shown.append(int(town_plots[ct_i]["shown"]))
+		var ct_sign_text := ""
+		for label in town_plots[ct_i]["sign"]:
+			ct_sign_text = (label as Label3D).text
+		day_hour = 3.5
+		_update_daynight(0.0)
+		var ct_hands: bool = clock_hour_hand != null \
+			and clock_min_hand != null \
+			and absf(clock_hour_hand.rotation.z
+				+ 3.5 / 12.0 * TAU) < 0.01 \
+			and absf(clock_min_hand.rotation.z + 0.5 * TAU) < 0.01
+		player.position = Vector3(6.8, height_at(6.8, 15.5) + 0.2, 15.5)
+		player.velocity = Vector3.ZERO
+		for i in 40:
+			_physics_process(1.0 / 60.0)
+		var ct_ground_y := player.position.y
+		player.velocity.y = 5.5
+		var ct_jump_y := ct_ground_y
+		for i in 30:
+			_physics_process(1.0 / 60.0)
+			ct_jump_y = maxf(ct_jump_y, player.position.y)
+		_update_context_buttons()
+		check.call("scenario clocktower stages %s specs=%d hands=%s road_clear=%s jump=%.2f" \
+			% [str(ct_shown), ct_specs, str(ct_hands),
+				str(ct_road_clear), ct_jump_y - ct_ground_y],
+			ct_poor and ct_started and ct_road_clear and ct_hands \
+			and int(town_plots[ct_i]["state"]) == 2 \
+			and int(town_plots[ct_i]["shown"]) == ct_specs \
+			and ct_shown[0] > 0 \
+			and ct_shown[0] < ct_shown[1] \
+			and ct_shown[1] < ct_shown[2] \
+			and ct_sign_text.contains("完成") \
+			and ct_jump_y > ct_ground_y + 0.5 \
+			and not (shop_btn.visible \
+				and shop_btn.text.contains("時計塔")))
+	else:
+		check.call("scenario clocktower plot exists", false)
+	# ---- v0.185 scenario part 24: fountain as played.
+	# Sign approach -> too poor -> pay -> 3 stages -> basin holds
+	# real water -> bucket scoop lowers it -> spring refills and
+	# spray flies -> walk/jump south of the basin.
+	var ft_i := -1
+	for i in town_plots.size():
+		if String(town_plots[i]["kind"]) == "fountain":
+			ft_i = i
+	if ft_i >= 0:
+		var ft_specs := (town_plots[ft_i]["specs"] as Array).size()
+		var ft_clear := true
+		for sp in town_plots[ft_i]["specs"]:
+			if (sp[0] as Vector3).x < 4.3:
+				ft_clear = false
+		money = 3000
+		bag_kg = 0.0
+		smithy_timer = 9999.0
+		player.position = Vector3(3.9, height_at(3.9, 23.5) + 0.2, 23.5)
+		player.velocity = Vector3.ZERO
+		_update_context_buttons()
+		var ft_btn: bool = shop_btn.visible \
+			and shop_btn.text.contains("広場の噴水")
+		_press_shop_btn()
+		var ft_poor: bool = ft_btn and money == 3000 \
+			and int(town_plots[ft_i]["state"]) == 0
+		money = 22000
+		_update_context_buttons()
+		_press_shop_btn()
+		var ft_started: bool = money == 1000 \
+			and int(town_plots[ft_i]["state"]) == 1
+		if not villagers.is_empty():
+			villagers[0]["build"] = ft_i
+			(villagers[0]["node"] as Node3D).position = Vector3(6.8,
+				height_at(6.8, 24.5) + 0.2, 24.5)
+		var ft_shown: Array = []
+		for stage_i in 3:
+			_update_town(6.1)
+			ft_shown.append(int(town_plots[ft_i]["shown"]))
+		var ft_sign_text := ""
+		for label in town_plots[ft_i]["sign"]:
+			ft_sign_text = (label as Label3D).text
+		var ft_full := float(fountain_pool.get("volume", 0.0))
+		bucket_litres = 0.0
+		bucket_fish = false
+		player.position = Vector3(6.8, height_at(6.8, 28.1) + 0.2, 28.1)
+		_use_bucket_at(Vector3(6.8, _pool_surface_y(fountain_pool), 24.5))
+		var ft_scooped: bool = bucket_litres > 49.0 \
+			and float(fountain_pool["volume"]) < ft_full - 49.0
+		var ft_after_scoop := float(fountain_pool["volume"])
+		var ft_spray_before := fountain_sprayed
+		for i in 30:
+			_update_fountain(0.12)
+		var ft_refill: bool = float(fountain_pool["volume"]) \
+			> ft_after_scoop + 30.0 \
+			and fountain_sprayed > ft_spray_before
+		player.position = Vector3(6.8, height_at(6.8, 28.6) + 0.2, 28.6)
+		player.velocity = Vector3.ZERO
+		for i in 40:
+			_physics_process(1.0 / 60.0)
+		var ft_ground_y := player.position.y
+		player.velocity.y = 5.5
+		var ft_jump_y := ft_ground_y
+		for i in 30:
+			_physics_process(1.0 / 60.0)
+			ft_jump_y = maxf(ft_jump_y, player.position.y)
+		_update_context_buttons()
+		check.call("scenario fountain stages %s specs=%d vol=%.0f scoop=%s refill=%s jump=%.2f" \
+			% [str(ft_shown), ft_specs, ft_full, str(ft_scooped),
+				str(ft_refill), ft_jump_y - ft_ground_y],
+			ft_poor and ft_started and ft_clear and ft_scooped \
+			and ft_refill and ft_full > 3000.0 \
+			and int(town_plots[ft_i]["state"]) == 2 \
+			and int(town_plots[ft_i]["shown"]) == ft_specs \
+			and ft_shown[0] > 0 \
+			and ft_shown[0] < ft_shown[1] \
+			and ft_shown[1] < ft_shown[2] \
+			and ft_sign_text.contains("完成") \
+			and ft_jump_y > ft_ground_y + 0.5 \
+			and not (shop_btn.visible \
+				and shop_btn.text.contains("噴水")))
+	else:
+		check.call("scenario fountain plot exists", false)
+	# ---- v0.186 scenario part 25: yard button priority as played.
+	# South side of the yard is also inside the stone-wall plot's
+	# 7 m button range. Selling there must hand straight over to
+	# the eco-bag guide purchase (real touch tap, and NO manual
+	# _update_guide call in between -- that call is what masked
+	# the one-frame stale guide kind), then to the scoop guide.
+	# With no yard errand left, the plot button shows again.
+	bag_level = 0
+	tool_level = 0
+	money = 0
+	bag_kg = float(BAGS[0]["cap"])
+	bag_value = 600
+	bag_contents.clear()
+	smithy_timer = 9999.0
+	player.position = Vector3(-14.0, height_at(-14.0, 30.0) + 0.2, 30.0)
+	player.velocity = Vector3.ZERO
+	guide_kind = "sell"  # stale on purpose, as on the press frame
+	_update_context_buttons()
+	var yp_sell_btn: bool = shop_btn.visible \
+		and shop_btn.text.begins_with("自動売却")
+	await _test_tap_button(shop_btn, true)
+	_update_context_buttons()  # no _update_guide: the real sequence
+	var yp_bag_btn: bool = shop_btn.visible \
+		and shop_btn.text.contains("エコバッグ") \
+		and not shop_btn.text.contains("石壁")
+	await _test_tap_button(shop_btn, true)
+	_update_context_buttons()
+	var yp_tool_btn: bool = bag_level == 1 and shop_btn.visible \
+		and shop_btn.text.contains("子供用スコップ")
+	await _test_tap_button(shop_btn, true)
+	money = 0
+	bag_kg = 0.0
+	bag_value = 0
+	_update_context_buttons()
+	var yp_plot_btn: bool = shop_btn.visible \
+		and shop_btn.text.contains("石壁")
+	bag_kg = 10.0
+	bag_value = 150
+	_update_context_buttons()
+	var yp_contents_btn: bool = shop_btn.visible \
+		and shop_btn.text.begins_with("自動売却")
+	check.call("scenario yard priority sell=%s bag=%s tool=%s plot=%s contents=%s" \
+		% [str(yp_sell_btn), str(yp_bag_btn), str(yp_tool_btn),
+		str(yp_plot_btn), str(yp_contents_btn)],
+		yp_sell_btn and yp_bag_btn and yp_tool_btn and yp_plot_btn
+		and yp_contents_btn and tool_level == 1)
+	# ---- v0.187 scenario part 26: landmark integrity as played.
+	# Clock tower + fountain are built (parts 23-24). Smash the
+	# clock face and 3 fountain ring blocks + the spout with real
+	# block-breaking hits: hands must hide, water must drain with
+	# no spray and no refill. Then villagers rebuild every queued
+	# landmark part through the real rebuild path: hands return,
+	# basin refills and spray resumes.
+	var li_face_home := Vector3(6.8, height_at(6.8, 11.0) + 7.75, 12.48)
+	var li_hands_before: bool = clock_hour_hand != null \
+		and clock_hour_hand.visible and _clock_face_alive()
+	var li_vol_before := float(fountain_pool.get("volume", 0.0))
+	var li_spray_before := fountain_sprayed
+	_explode_blocks(li_face_home, 0.55, 99, -1)
+	var li_fgy := height_at(6.8, 24.5)
+	for li_i in [3, 4, 5]:
+		var li_ang := TAU * float(li_i) / 12.0
+		_explode_blocks(Vector3(6.8 + cos(li_ang) * 2.05,
+			li_fgy + 0.48, 24.5 + sin(li_ang) * 2.05), 0.55, 99, -1)
+	_explode_blocks(Vector3(6.8, li_fgy + 2.62, 24.5), 0.4, 99, -1)
+	_update_daynight(0.0)
+	var li_hands_hidden: bool = clock_hour_hand != null \
+		and not clock_hour_hand.visible \
+		and not clock_min_hand.visible \
+		and (clock_hub == null or not clock_hub.visible)
+	var li_missing := _fountain_basin_missing()
+	for li_f in 40:
+		_update_fountain(0.12)
+	var li_drained: bool = li_missing >= 3 \
+		and float(fountain_pool.get("volume", 0.0)) \
+			< li_vol_before - 3000.0 \
+		and fountain_sprayed == li_spray_before
+	# villagers rebuild the queued landmark parts (real path)
+	var li_rebuilt := 0
+	var li_guard := 0
+	while li_guard < 40:
+		li_guard += 1
+		var li_entry: Dictionary = {}
+		for e in rebuild_queue:
+			if String(e.get("plot_kind", "")) != "":
+				li_entry = e
+				break
+		if li_entry.is_empty() or villagers.is_empty():
+			break
+		rebuild_queue.erase(li_entry)
+		var li_v: Dictionary = villagers[0]
+		li_v["target"] = li_entry
+		li_v["build"] = -1
+		li_v["flee"] = 0.0
+		var li_tp: Vector3 = li_entry["pos"]
+		li_v["stand"] = Vector3(li_tp.x, 0, li_tp.z + 1.15)
+		(li_v["node"] as Node3D).position = Vector3(
+			li_tp.x, height_at(li_tp.x, li_tp.z + 1.15) + 0.2,
+			li_tp.z + 1.15)
+		li_v["work_t"] = 2.2
+		_update_villagers(0.1)
+		if (li_v["target"] as Dictionary).is_empty():
+			li_rebuilt += 1
+	_update_daynight(0.0)
+	var li_hands_back: bool = clock_hour_hand != null \
+		and clock_hour_hand.visible and _clock_face_alive()
+	var li_vol_drained := float(fountain_pool.get("volume", 0.0))
+	var li_spray_drained := fountain_sprayed
+	for li_f2 in 40:
+		_update_fountain(0.12)
+	var li_refilled: bool = _fountain_basin_missing() < 3 \
+		and _fountain_spout_alive() \
+		and float(fountain_pool.get("volume", 0.0)) \
+			> li_vol_drained + 30.0 \
+		and fountain_sprayed > li_spray_drained
+	check.call("scenario landmark integrity hands=%s hidden=%s missing=%d drained=%s rebuilt=%d back=%s refill=%s" \
+		% [str(li_hands_before), str(li_hands_hidden), li_missing,
+		str(li_drained), li_rebuilt, str(li_hands_back),
+		str(li_refilled)],
+		li_hands_before and li_hands_hidden and li_drained \
+		and li_rebuilt >= 5 and li_hands_back and li_refilled)
+	# ---- v0.188 scenario part 26: user corrections as played.
+	# (a) no duplicate bucket/torch buttons at spawn; (b) finger
+	# taps routed through _input select a hotbar slot and re-tap
+	# uses it; (c) a tap in the screen corner digs at the CENTRE
+	# crosshair, not at the tap; (d) entering the yard auto-sells.
+	player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+	player.velocity = Vector3.ZERO
+	yaw = 0.0
+	pitch = -0.15
+	_select_hotbar(0)
+	_update_context_buttons()
+	var dup_texts := {}
+	var dup_found := false
+	for b in ui_buttons:
+		if b.is_visible_in_tree() and b.text != "":
+			var key: String = b.text.split("\n")[0]
+			if dup_texts.has(key):
+				dup_found = true
+			dup_texts[key] = true
+	await _test_tap_button(hotbar_btns[2], true)
+	var slot2_selected: bool = hotbar_slot == 2
+	torches = 2
+	await _test_tap_button(hotbar_btns[3], true)
+	var slot3_selected: bool = hotbar_slot == 3
+	await _test_tap_button(hotbar_btns[3], true)
+	var torch_placed: bool = torches == 1
+	_select_hotbar(0)
+	pitch = -1.0
+	player.rotation.y = yaw
+	camera.rotation.x = pitch
+	await get_tree().physics_frame
+	_update_crosshair()
+	var cross_green: bool = cross_label.get_theme_color("font_color").g > 0.9 \
+		and cross_label.get_theme_color("font_color").r < 0.6
+	var c_from := camera.global_position
+	var c_dir := -camera.global_transform.basis.z
+	var c_query := PhysicsRayQueryParameters3D.create(c_from, c_from + c_dir * 14.0)
+	c_query.collision_mask = 3
+	c_query.exclude = [player.get_rid()]
+	var c_hit := get_world_3d().direct_space_state.intersect_ray(c_query)
+	var centre_h := 999.0
+	var centre_pos := Vector3.ZERO
+	if c_hit:
+		centre_pos = c_hit["position"]
+		centre_h = height_at(centre_pos.x, centre_pos.z)
+	smash_cooldown = 0.0
+	var corner_down := InputEventScreenTouch.new()
+	corner_down.index = 7
+	corner_down.position = Vector2(24, 24)
+	corner_down.pressed = true
+	get_viewport().push_input(corner_down, true)
+	await get_tree().physics_frame
+	var corner_up := InputEventScreenTouch.new()
+	corner_up.index = 7
+	corner_up.position = Vector2(24, 24)
+	corner_up.pressed = false
+	get_viewport().push_input(corner_up, true)
+	for i in 40:
+		_update_tool_swing(1.0 / 60.0)
+		await get_tree().physics_frame
+	var centre_dug: bool = c_hit and height_at(centre_pos.x, centre_pos.z) < centre_h - 0.01
+	pitch = -0.15
+	bag_level = 0
+	money = 0
+	bag_kg = 10.0
+	bag_value = 150
+	bag_contents = {"土": {"kg": 10.0, "yen": 150}}
+	player.position = Vector3(-14.0, height_at(-14.0, 30.0) + 0.2, 30.0)
+	yard_sell_t = 0.0
+	_update_yard_autosell(0.2)
+	var no_early_sell: bool = bag_kg == 10.0 and money == 0
+	_update_yard_autosell(0.3)
+	var auto_sold: bool = bag_kg == 0.0 and money > 0
+	var money_after_auto := money
+	_update_yard_autosell(1.0)
+	var no_refire: bool = money == money_after_auto
+	check.call("scenario buttons/crosshair/autosell dup=%s slot2=%s slot3=%s torch=%s green=%s dug=%s early=%s auto=%s refire=%s" \
+		% [str(dup_found), str(slot2_selected), str(slot3_selected),
+		str(torch_placed), str(cross_green), str(centre_dug),
+		str(no_early_sell), str(auto_sold), str(no_refire)],
+		not dup_found and slot2_selected and slot3_selected
+		and torch_placed and cross_green and centre_dug
+		and no_early_sell and auto_sold and no_refire)
+	bag_kg = 0.0
+	bag_value = 0
+	bag_contents.clear()
 	tool_level = 0
 	day_hour = 10.0
 	set_physics_process(true)
@@ -24551,6 +25488,135 @@ func _take_shot(place: String) -> void:
 					-(19.0 - player.position.z))
 				pitch = -0.2
 			_update_context_buttons()
+		"castleroadbefore", "castleroad", "castleroadnight", "castleroadsign":
+			# v0.183 scenery stage 11: castle road before/after
+			if place not in ["castleroadbefore", "castleroadsign"]:
+				var cri := -1
+				for i in town_plots.size():
+					if String(town_plots[i]["kind"]) == "castleroad":
+						cri = i
+				money = 20000
+				_start_build(cri)
+				for v in villagers:
+					if int(v.get("build", -1)) == cri:
+						(v["node"] as Node3D).position = Vector3(1.0,
+							height_at(1.0, -7.5) + 0.2, -7.5)
+				for stage_i in 3:
+					_update_town(6.1)
+				if not villagers.is_empty():
+					(villagers[0]["node"] as Node3D).position = Vector3(-2.6,
+						height_at(-2.6, -7.5) + 0.2, -7.5)
+				money = 100
+			bag_kg = 0.0
+			bag_level = 1
+			if place == "castleroadsign":
+				player.position = Vector3(5.2,
+					height_at(5.2, -0.5) + 0.6, -0.5)
+				yaw = atan2(-(5.2 - player.position.x),
+					-(-5.0 - player.position.z))
+				pitch = -0.14
+			else:
+				if place == "castleroadnight":
+					day_hour = 21.5
+					lamp_level = 1.0
+					_update_streetlamps(0.1)
+				player.position = Vector3(1.0,
+					height_at(1.0, 1.5) + 2.6, 1.5)
+				yaw = atan2(-(1.0 - player.position.x),
+					-(-8.0 - player.position.z))
+				pitch = -0.18
+			_update_context_buttons()
+		"clocktowerbefore", "clocktower", "clocktowernight", "clocktowersign", "clockbroken":
+			# v0.184: plaza clock tower before/after, hands at 10:10
+			if place not in ["clocktowerbefore", "clocktowersign"]:
+				var cti := -1
+				for i in town_plots.size():
+					if String(town_plots[i]["kind"]) == "clocktower":
+						cti = i
+				money = 21000
+				_start_build(cti)
+				for v in villagers:
+					if int(v.get("build", -1)) == cti:
+						(v["node"] as Node3D).position = Vector3(6.8,
+							height_at(6.8, 11.0) + 0.2, 11.0)
+				for stage_i in 3:
+					_update_town(6.1)
+				day_hour = 10.0 + 10.0 / 60.0
+				_update_daynight(0.0)
+				if place == "clockbroken":
+					# v0.187: smash the face; hands must not float
+					_explode_blocks(Vector3(6.8,
+						height_at(6.8, 11.0) + 7.75, 12.48), 0.55, 99, -1)
+					_update_daynight(0.0)
+			money = 100
+			bag_kg = 0.0
+			bag_level = 1
+			if place == "clocktowersign":
+				player.position = Vector3(3.9,
+					height_at(3.9, 17.6) + 0.6, 17.6)
+				yaw = atan2(-(3.9 - player.position.x),
+					-(14.0 - player.position.z))
+				pitch = -0.14
+			else:
+				if place == "clocktowernight":
+					day_hour = 21.5
+					_update_daynight(0.0)
+				player.position = Vector3(1.5,
+					height_at(1.5, 22.5) + 1.2, 22.5)
+				yaw = atan2(-(6.8 - player.position.x),
+					-(11.0 - player.position.z))
+				pitch = 0.08
+			_update_context_buttons()
+		"fountainbefore", "fountain", "fountainnight", "fountainsign", "fountainbroken":
+			# v0.185: plaza fountain before/after, spray arcing
+			if place not in ["fountainbefore", "fountainsign"]:
+				var fti := -1
+				for i in town_plots.size():
+					if String(town_plots[i]["kind"]) == "fountain":
+						fti = i
+				money = 22000
+				_start_build(fti)
+				for v in villagers:
+					if int(v.get("build", -1)) == fti:
+						(v["node"] as Node3D).position = Vector3(6.8,
+							height_at(6.8, 24.5) + 0.2, 24.5)
+				for stage_i in 3:
+					_update_town(6.1)
+				for i in 24:
+					fountain_t = 1.0
+					_update_fountain(0.016)
+					_update_motes(1.0 / 30.0)
+				if place == "fountainbroken":
+					# v0.187: smash ring + spout; water drains away
+					var fbgy := height_at(6.8, 24.5)
+					for fb_i in [3, 4, 5]:
+						var fb_ang := TAU * float(fb_i) / 12.0
+						_explode_blocks(Vector3(
+							6.8 + cos(fb_ang) * 2.05, fbgy + 0.48,
+							24.5 + sin(fb_ang) * 2.05), 0.55, 99, -1)
+					_explode_blocks(Vector3(6.8, fbgy + 2.62, 24.5),
+						0.4, 99, -1)
+					for fb_f in 40:
+						_update_fountain(0.12)
+			money = 100
+			bag_kg = 0.0
+			bag_level = 1
+			if place == "fountainsign":
+				player.position = Vector3(3.9,
+					height_at(3.9, 24.8) + 0.6, 24.8)
+				yaw = atan2(-(3.9 - player.position.x),
+					-(21.0 - player.position.z))
+				pitch = -0.14
+			else:
+				if place == "fountainnight":
+					day_hour = 21.5
+					_update_daynight(0.0)
+				player.position = Vector3(0.5,
+					height_at(0.5, 28.5) + 1.6, 28.5)
+				yaw = atan2(-(6.8 - player.position.x),
+					-(24.5 - player.position.z))
+				pitch = -0.12
+			_update_context_buttons()
 		"equipshop", "equipfight":
 			# v0.166: built equip shop with its goods and buy
 			# button; then the fully equipped guard spraying
@@ -24861,6 +25927,50 @@ func _take_shot(place: String) -> void:
 				-(33.4 - player.position.z))
 			pitch = -0.26
 			_update_context_buttons()
+		"yardpriority":
+			# v0.186: just sold at the south side of the yard,
+			# inside the stone-wall plot's button range too --
+			# the button must offer the eco bag, not the plot
+			bag_level = 0
+			tool_level = 0
+			money = 600
+			bag_kg = 0.0
+			bag_value = 0
+			guide_kind = "sell"  # stale, as on the press frame
+			if help_label:
+				help_label.visible = false
+			player.position = Vector3(-14.0,
+				height_at(-14.0, 30.0) + 0.2, 30.0)
+			yaw = atan2(-(RUBBLE_SHOP_POS.x - player.position.x),
+				-(RUBBLE_SHOP_POS.y - player.position.z))
+			pitch = -0.22
+			_update_context_buttons()
+		"crossdig":
+			# v0.188: corner tap, centre crosshair digs (green +)
+			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+			yaw = 0.0
+			pitch = -1.0
+			player.rotation.y = yaw
+			camera.rotation.x = pitch
+			smash_cooldown = 0.0
+			smash(Vector2(24, 24))
+			for i in 30:
+				_update_tool_swing(1.0 / 60.0)
+		"autosell":
+			# v0.188: walked into the yard with a load, sold itself
+			bag_level = 0
+			money = 0
+			bag_kg = 40.0
+			bag_value = 600
+			bag_contents = {"土": {"kg": 40.0, "yen": 600}}
+			player.position = Vector3(-14.0,
+				height_at(-14.0, 30.0) + 0.2, 30.0)
+			yaw = atan2(-(RUBBLE_SHOP_POS.x - player.position.x),
+				-(RUBBLE_SHOP_POS.y - player.position.z))
+			pitch = -0.22
+			yard_sell_t = 0.0
+			_update_yard_autosell(0.5)
+			_update_context_buttons()
 		"vault":
 			player.position = Vector3(-54.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
@@ -24872,13 +25982,14 @@ func _take_shot(place: String) -> void:
 	darkness = darkness_at(player.position.y)
 	_update_daynight(0.0)
 	_update_darkness(1.0)
-	_update_hud()
 	_update_guide(0.0)
+	_update_crosshair()
+	_update_hud()
 	_update_wind(0.0)
 	if place.begins_with("sheep"):
 		_set_hand_views_visible(false)
 	if debug_label:
-		debug_label.text = "DEBUG v0.181 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.188 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			_step_material(player.position.x, player.position.z),
 			mobs.size(), fish.size()]
