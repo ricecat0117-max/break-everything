@@ -1,4 +1,12 @@
 extends Node3D
+## v0.170 total-inspection round on the island (see main.gd);
+## planet version marker only.
+## v0.166 equipment shop on the island (see main.gd); planet
+## version marker only.
+## v0.165 defence robot on the island; planet version only.
+## v0.164 west-road scenery on the island; planet version only.
+## v0.162 plaza scenery upgrade on the island (see main.gd); planet
+## unchanged except version marker.
 ## v0.157 planet tree fire (realism pillar, island v0.040/v0.042
 ## ported): lightning that lands by a tree on dry-enough ground
 ## sets it alight - layered emissive flames flicker and lean
@@ -4315,7 +4323,7 @@ func _update_hud() -> void:
 			shop_btn.text = "建築を頼む 家 ¥8,000"
 		else:
 			shop_btn.visible = false
-	debug_label.text = "DEBUG v0.160 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s 足元:%s" % [
+	debug_label.text = "DEBUG v0.170 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s 足元:%s" % [
 		int(radius), player_pos.length(), dir.x, dir.y, dir.z, LAYERS[lay]["name"], foot_material]
 	var open_n := 0
 	for cave in caves:

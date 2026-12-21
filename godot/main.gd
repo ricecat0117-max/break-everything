@@ -1,4 +1,85 @@
 extends Node3D
+## v0.170 total-inspection round (user 2026-12-21, every 0.010
+## before the batched push): full island+planet scenario suites
+## and a 405x720 shot set (spawn/spoon/wallhole/blocktop/
+## downdig/guide/sheep/underwater/cavern/raid/plaza). Found and
+## fixed: fragment cull timers captured the piece node itself,
+## so every piece collected into the bag (freed) made its
+## 24-36s/90s timer lambda error when it fired - 701 errors in
+## one selftest run. Timers now capture a WeakRef. Known from
+## shots: guide destination shots sit inside the yard sign
+## (ring not legible in that framing), sheep wool still
+## straw-like up close, spoon fragments read as flat plates.
+## v0.169 east-front defence (user proposal 2026-12-21): the
+## equipment shop sells a third guard upgrade, the east-gate
+## sensor + patrol expansion (\u00a512,000, visible sensor mast and
+## dish). The guard then also answers goblins coming from the
+## east: it drives the inside route along the south fence and
+## up the east side to the east gate, sprays through/over the
+## fence line, and routes back to the south patrol afterwards.
+## South monsters still win by distance; water/battery limits
+## and dock refills are unchanged, so the east trip can leave
+## the south thin - walls and the player still matter.
+## v0.168 helper robot upgrade (user proposal 2026-12-21):
+## beside the owned robot a context shop button sells the
+## large hopper + solar panel for \u00a59,000 - capacity
+## 600 -> 1,200 kg, battery drain halved while driving and
+## picking up, visible side hopper boxes, taller rear wall
+## and a tilted solar panel over the hopper. Label and HUD
+## show the new capacity; full-load return uses it too.
+## v0.167 scenery stage 4: the north road from the plaza to the
+## houses/ruins is a purchasable upgrade (\u00a512,000) - stone
+## paving, hedges, flower beds, benches, planter trees and
+## three real street lamps on completion. All real blocks;
+## the road stays walkable and digging beside it still works.
+## v0.166 equipment shop (user proposal 2026-12-21): a new
+## building plot in the SE machine district (\u00a518,000, villager-built
+## in 3 stages, real breakable blocks). Once built it sells
+## guard equipment in order: Lv1 high-pressure nozzle
+## (\u00a59,000, twin visible barrels, faster/stronger/longer
+## spray) then Lv2 big tank + armour (\u00a514,000, visible side
+## tanks and plates, half water use, longer patrols). Buying
+## needs the guard itself; parts appear on the machine.
+## v0.165 defence robot mk1 (user proposal 2026-12-21): a
+## \u00a515,000 guard unit displayed by the south gate. Bought, it
+## patrols inside the south fence line, drives to slimes/goblins
+## approaching from the south and pushes them back with a water
+## gun (real knockback + 1 damage per 0.9 s shot, blue spray).
+## Water tank and battery are finite: low on either it returns
+## to its dock to refill/charge, so walls and the player still
+## matter. East/north fronts and the equipment shop are next.
+## Also fixes the island DEBUG label stuck at v0.162.
+## v0.164 scenery stage 3: the west road to the market/pond
+## district is a purchasable upgrade (\u00a511,000) - stone paving
+## square to the road, hedges and flower beds, benches and
+## planter trees, and three real street lamps (waterwheel-fed,
+## breakable poles) added on completion so the road is lit at
+## night. All real blocks; the road stays walkable.
+## v0.163 scenery stage 2: the east road from the plaza toward
+## the koban is a purchasable shopping-street upgrade (¥10,000).
+## A villager lays checkerboard stone paving rotated to follow
+## the road (rotation survives break/rebuild), then flower beds
+## and benches on the south side, then planter street trees on
+## the north side. All real blocks; the road stays walkable.
+## v0.162 plaza scenery upgrade stage 1 (user report 2026-12-21:
+## the village looks rough). The open plaza in front of spawn is
+## now a purchasable town plot (¥8,000, sign on its east edge):
+## a villager builds it in three stages - checkerboard stone
+## paving with a terracotta border, then flower beds and benches,
+## then planter street trees and a low south fence. Everything is
+## real blocks: breakable, rubble-sellable, villager-rebuilt
+## (tree canopies ride on their trunk block and return on rebuild).
+## Roads through the plaza stay open; spawn view stays clear.
+## v0.161 helper robot (user proposal + price plan 2026-12-21):
+## a ¥12,000 tracked partner at the buy-back yard. It drives to
+## nearby rubble, picks pieces into its 600 kg hopper with its
+## arm, hauls a full load back to the yard dock, dumps and sells
+## it (money + popup), charges there and goes out again. Modes
+## collect / follow / wait cycle from a context button shown
+## only beside it; overhead label shows load, battery and mode.
+## It steers around walls, steep steps, holes and water, slows
+## under load, and heads home on low battery. Island only;
+## planet version marker only.
 ## v0.160 total-inspection round (user 2026-12-21): scenario
 ## part 3 chains tree felling, town building, night defence and
 ## cave rope climb end to end before the batched push; parts 1-2
@@ -692,6 +773,77 @@ var bag_btn: Button
 var shop_btn: Button          # v0.103: one big sell/buy button at shops
 var shop_btn_style: StyleBoxFlat
 var shop_action := ""         # bag/pump/can/vehicle/build (nearest shop)
+# helper robot (v0.161): see _build_robot / _update_robot below
+const ROBOT_COST := 12000
+const ROBOT_CAP := 600.0
+const ROBOT_CAP2 := 1200.0  # v0.168 large-hopper upgrade
+const ROBOT_UP_COST := 9000
+const ROBOT_HOME := Vector2(-12.2, 28.6)  # display + charging dock by the yard
+var robot: Node3D
+var robot_body: Node3D
+var robot_owned := false
+var robot_level := 0  # v0.168: 1 = large hopper + solar
+var robot_mode := "collect"   # collect / follow / wait
+var robot_state := "display"  # display/seek/pickup/to_yard/dumping/charging/follow/wait/idle/dead
+var robot_kg := 0.0
+var robot_contents := {}      # material -> {"kg": float, "yen": int}
+var robot_battery := 100.0
+var robot_target: RigidBody3D
+var robot_pick_t := 0.0
+var robot_pick_from := Vector3.ZERO
+var robot_pick_material := "石"
+var robot_dump_t := 0.0
+var robot_dump_kg0 := 0.0
+var robot_charge_from := 100.0
+var robot_yaw := -PI / 2.0
+var robot_speed_now := 0.0
+var robot_stuck_t := 0.0
+var robot_search_t := 0.0
+var robot_label_t := 0.0
+var robot_blink_t := 0.0
+var robot_low_warned := false
+var robot_wheels: Array = []
+var robot_eyes: Array = []
+var robot_batt_bars: Array = []
+var robot_arm_r: Node3D
+var robot_arm_l: Node3D
+var robot_head: Node3D
+var robot_hopper: Node3D
+var robot_up_parts: Node3D  # v0.168 upgrade parts, hidden till bought
+var robot_heap: Node3D
+var robot_lamp_mat: StandardMaterial3D
+var robot_eye_mat: StandardMaterial3D
+var robot_label: Label3D
+var robot_btn: Button
+var robot_picked := 0         # pieces picked up, selftest
+var robot_sold_yen := 0       # lifetime robot sale income, selftest
+var robot_trips := 0          # completed sell trips, selftest
+# defence robot (v0.165): see _build_guard / _update_guard below
+const GUARD_COST := 15000
+const GUARD_HOME := Vector2(5.2, 31.2)  # display + dock inside south gate
+var guard: Node3D
+var guard_body: Node3D
+var guard_head: Node3D
+var guard_nozzle: Node3D
+var guard_tank: MeshInstance3D
+var guard_owned := false
+var guard_state := "display"  # display/patrol/to_dock/refill
+var guard_battery := 100.0
+var guard_water := 100.0
+var guard_yaw := PI  # face south, toward the gate
+var guard_wp := 0
+var guard_fire_t := 0.0
+var guard_shots := 0          # water-gun shots, selftest
+var guard_kills := 0          # monsters finished by the guard
+var guard_speed_now := 0.0
+var guard_label_t := 0.0
+var guard_wheels: Array = []
+var guard_lamp_mat: StandardMaterial3D
+var guard_label: Label3D
+var guard_equip := 0          # v0.166: 0 none, 1 nozzle, 2 tank+armour, 3 east sensor
+var guard_equip_parts: Array = []  # [lv1 parts..., lv2 parts...] toggled
+const GUARD_EQUIP_POS := Vector2(28.0, 25.0)  # SE machine district
+const GUARD_EQUIP_COSTS := [9000, 14000, 12000]  # v0.169 +east sensor
 var tap_touches := {}         # index -> {pos, moved, t, role} v0.103
 var mouse_tap_pos := Vector2.ZERO
 var mouse_tap_moved := 0.0
@@ -789,6 +941,8 @@ func _ready() -> void:
 	_build_dam_lake()
 	_build_pump_sale()
 	_build_rubble_shop()
+	_build_robot()
+	_build_guard()
 	_build_waterwheel()
 	_build_streetlamps()
 	_build_night_market()
@@ -2822,6 +2976,7 @@ func _register_rebuild(body: RigidBody3D, pos: Vector3, size: Vector3, color: Co
 	elif body.has_meta("jerrycan"): kind = "jerrycan"
 	elif body.has_meta("streetlamp"): kind = "streetlamp"
 	elif body.has_meta("mortar"): kind = "mortar"
+	elif body.has_meta("plaza_tree"): kind = "plaza_tree"
 	body.set_meta("rebuild", {"pos": pos, "size": size, "color": color,
 		"hardness": int(body.get_meta("hardness", 2)),
 		"wood": body.has_meta("wood"), "kind": kind,
@@ -4382,6 +4537,7 @@ func _build_town() -> void:
 	_road(Vector2(-24, 36), Vector2(-27, 32))        # SW: watchtower plot
 	_road(Vector2(8, 39.4), Vector2(14, 42))         # SE: moat plot sign
 	_road(Vector2(18, 16), Vector2(36, 14))          # east gate road (v0.117)
+	_road(Vector2(17, 28), Vector2(28, 25))          # SE: equip shop (v0.166)
 	var gy := height_at(4.6, 22.0)
 	_static_box(Vector3(4.6, gy + 1.0, 22.0), Vector3(0.16, 2.0, 0.16),
 		Color(0.42, 0.32, 0.2))
@@ -4466,12 +4622,350 @@ func _build_town() -> void:
 	# of the castle plot. Same real blocks / gate door as south.
 	_add_plot(Vector2(0, -24), "northfence", "北の木の柵と門", 7000,
 		"北から来る魔物を塞ぐ（門は真ん中）")
+	# v0.162 scenery stage 1 (user: the village looks rough):
+	# the spawn plaza itself is a purchasable upgrade - paving,
+	# flower beds, benches, street trees, low fence. Sign stands
+	# on the east edge so the spawn view stays open.
+	_add_plot(Vector2(0, 17.5), "plaza", "広場の景観整備", 8000,
+		"石畳・花壇・ベンチ・街路樹")
+	# v0.163 scenery stage 2: east road becomes a shopping street
+	_add_plot(Vector2(9.5, 17.9), "street", "商店街の景観整備", 10000,
+		"石畳の道・花壇・ベンチ・街路樹")
+	# v0.164 scenery stage 3: west road paving + hedges + lamps
+	_add_plot(Vector2(-9.0, 16.0), "westroad", "西の道の景観整備", 11000,
+		"石畳・生け垣・花壇・街灯3本")
+	# v0.166 equipment shop in the SE machine district: sells the
+	# defence robot's nozzle / tank / armour upgrades once built
+	_add_plot(GUARD_EQUIP_POS, "equipshop", "装備屋", 18000,
+		"防衛ロボットの装備を買える")
+	# v0.167 scenery stage 4: north road paving + hedges + lamps
+	_add_plot(Vector2(0.0, 4.0), "northroad", "北の道の景観整備", 12000,
+		"石畳・生け垣・花壇・街灯3本")
 
 func _plot_specs(kind: String, c: Vector2) -> Array:
 	# [pos, size, color, hardness, wood] in build order; revealed
 	# in thirds as the villager works (foundation -> walls -> roof)
 	var specs: Array = []
 	var gy := height_at(c.x, c.y)
+	if kind == "plaza":
+		# v0.162 scenery: stage 1 checkerboard stone paving with a
+		# terracotta border (real slabs the player walks on and can
+		# break), stage 2 flower beds + benches, stage 3 planter
+		# street trees (canopy rides on the trunk block) + a low
+		# south fence with the road gap kept open.
+		var pave_a := Color(0.71, 0.69, 0.65)
+		var pave_b := Color(0.6, 0.61, 0.6)
+		var border := Color(0.56, 0.39, 0.33)
+		for ix in 7:
+			for iz in 6:
+				var px := c.x - 6.0 + float(ix) * 2.0
+				var pz := c.y - 5.0 + float(iz) * 2.0
+				var edge := ix in [0, 6] or iz in [0, 5]
+				var col := border if edge else (pave_a if (ix + iz) % 2 == 0 else pave_b)
+				specs.append([Vector3(px, height_at(px, pz) + 0.07, pz),
+					Vector3(1.92, 0.14, 1.92), col, 2, false])
+		var stone_e := Color(0.55, 0.52, 0.48)
+		var soil := Color(0.32, 0.23, 0.15)
+		var flower_cols := [Color(0.9, 0.35, 0.45), Color(0.95, 0.75, 0.25),
+			Color(0.85, 0.3, 0.3), Color(0.92, 0.9, 0.85),
+			Color(0.65, 0.45, 0.85), Color(0.95, 0.55, 0.3)]
+		var fi := 0
+		for bed in [Vector2(-4.5, 13.6), Vector2(4.5, 13.6),
+				Vector2(-4.5, 21.4), Vector2(4.5, 21.4)]:
+			var bgy := height_at(bed.x, bed.y)
+			for sz in [-0.62, 0.62]:
+				specs.append([Vector3(bed.x, bgy + 0.32, bed.y + sz),
+					Vector3(3.0, 0.5, 0.24), stone_e, 2, false])
+			for sx in [-1.5, 1.5]:
+				specs.append([Vector3(bed.x + sx, bgy + 0.32, bed.y),
+					Vector3(0.24, 0.5, 1.45), stone_e, 2, false])
+			specs.append([Vector3(bed.x, bgy + 0.42, bed.y),
+				Vector3(2.8, 0.3, 1.05), soil, 1, false])
+			for fx in 6:
+				var fz: float = bed.y + (0.24 if fx % 2 == 0 else -0.24)
+				specs.append([Vector3(bed.x - 1.15 + float(fx) * 0.46,
+					bgy + 0.62, fz), Vector3(0.36, 0.2, 0.36),
+					Color(0.3, 0.52, 0.28), 1, true])
+				specs.append([Vector3(bed.x - 1.15 + float(fx) * 0.46,
+					bgy + 0.82, fz), Vector3(0.22, 0.22, 0.22),
+					flower_cols[fi % flower_cols.size()], 1, true])
+				fi += 1
+		var bench_w := Color(0.58, 0.42, 0.25)
+		for side in [-1.0, 1.0]:
+			var bx: float = c.x + float(side) * 3.4
+			var bgy2 := height_at(bx, c.y)
+			specs.append([Vector3(bx, bgy2 + 0.52, c.y),
+				Vector3(0.55, 0.12, 1.9), bench_w, 1, true])
+			specs.append([Vector3(bx + side * 0.3, bgy2 + 0.95, c.y),
+				Vector3(0.1, 0.75, 1.9), bench_w.darkened(0.12), 1, true])
+			for lz in [-0.75, 0.75]:
+				specs.append([Vector3(bx, bgy2 + 0.26, c.y + lz),
+					Vector3(0.45, 0.52, 0.14), stone_e, 2, false])
+		for tree_at in [Vector2(-7.6, 13.6), Vector2(7.6, 13.6),
+				Vector2(-7.6, 21.4), Vector2(7.6, 21.4)]:
+			var tgy := height_at(tree_at.x, tree_at.y)
+			for sz in [-0.75, 0.75]:
+				specs.append([Vector3(tree_at.x, tgy + 0.3, tree_at.y + sz),
+					Vector3(1.7, 0.6, 0.24), stone_e, 2, false])
+			for sx in [-0.75, 0.75]:
+				specs.append([Vector3(tree_at.x + sx, tgy + 0.3, tree_at.y),
+					Vector3(0.24, 0.6, 1.7), stone_e, 2, false])
+			specs.append([Vector3(tree_at.x, tgy + 0.45, tree_at.y),
+				Vector3(1.35, 0.35, 1.35), soil, 1, false])
+			# trunk carries the canopy (6th spec field); breaking it
+			# drops the whole tree, rebuild brings the canopy back
+			specs.append([Vector3(tree_at.x, tgy + 1.7, tree_at.y),
+				Vector3(0.42, 2.6, 0.42), Color(0.45, 0.32, 0.2),
+				2, true, "plaza_tree"])
+		var fence_w := Color(0.6, 0.45, 0.28)
+		for fx2 in [-6.0, -4.0, -2.2, 2.2, 4.0, 6.0]:
+			specs.append([Vector3(c.x + fx2, height_at(c.x + fx2, 23.6) + 0.45, 23.6),
+				Vector3(0.16, 0.9, 0.16), fence_w, 1, true])
+		for seg_x in [-4.1, 4.1]:
+			for ry in [0.42, 0.78]:
+				specs.append([Vector3(c.x + seg_x, height_at(c.x + seg_x, 23.6) + ry, 23.6),
+					Vector3(3.9, 0.1, 0.08), fence_w.darkened(0.08), 1, true])
+		return specs
+	if kind == "street":
+		# v0.163: paving follows the east road (0,20)->(18,16);
+		# specs carry a 6th numeric field = rot_y so slabs, beds
+		# and benches sit square to the road, not to the world.
+		var a := Vector2(2.0, 19.56)
+		var b := Vector2(17.0, 16.22)
+		var dir := (b - a).normalized()
+		var perp := Vector2(-dir.y, dir.x)  # south side of the road
+		var yaw := atan2(dir.x, dir.y)
+		var pave_a2 := Color(0.72, 0.68, 0.62)
+		var pave_b2 := Color(0.6, 0.6, 0.59)
+		var border2 := Color(0.56, 0.39, 0.33)
+		for i in 11:
+			var base := a + dir * (float(i) * 1.5)
+			for k in [-1.55, 0.0, 1.55]:
+				var pp: Vector2 = base + perp * float(k)
+				var col2 := pave_b2.darkened(0.08) if float(k) != 0.0 else \
+					(border2 if i % 4 == 2 else \
+					(pave_a2 if i % 2 == 0 else pave_b2))
+				specs.append([Vector3(pp.x, height_at(pp.x, pp.y) + 0.07, pp.y),
+					Vector3(1.46, 0.14, 1.46), col2, 2, false, yaw])
+		var stone_s := Color(0.55, 0.52, 0.48)
+		var soil_s := Color(0.32, 0.23, 0.15)
+		var flower_s := [Color(0.9, 0.35, 0.45), Color(0.95, 0.75, 0.25),
+			Color(0.85, 0.3, 0.3), Color(0.65, 0.45, 0.85)]
+		var fi2 := 0
+		for along in [2.2, 7.5, 12.8]:
+			var bed2: Vector2 = a + dir * float(along) + perp * 3.1
+			var bgy3 := height_at(bed2.x, bed2.y)
+			for sz2 in [-0.62, 0.62]:
+				var ep: Vector2 = bed2 + perp * float(sz2)
+				specs.append([Vector3(ep.x, bgy3 + 0.32, ep.y),
+					Vector3(3.0, 0.5, 0.24), stone_s, 2, false, yaw])
+			for sx2 in [-1.5, 1.5]:
+				var ep2: Vector2 = bed2 + dir * float(sx2)
+				specs.append([Vector3(ep2.x, bgy3 + 0.32, ep2.y),
+					Vector3(0.24, 0.5, 1.45), stone_s, 2, false, yaw])
+			specs.append([Vector3(bed2.x, bgy3 + 0.42, bed2.y),
+				Vector3(2.8, 0.3, 1.05), soil_s, 1, false, yaw])
+			for fx3 in 6:
+				var fp: Vector2 = bed2 + dir * (-1.15 + float(fx3) * 0.46) \
+					+ perp * (0.24 if fx3 % 2 == 0 else -0.24)
+				specs.append([Vector3(fp.x, bgy3 + 0.62, fp.y),
+					Vector3(0.36, 0.2, 0.36), Color(0.3, 0.52, 0.28),
+					1, true, yaw])
+				specs.append([Vector3(fp.x, bgy3 + 0.82, fp.y),
+					Vector3(0.22, 0.22, 0.22),
+					flower_s[fi2 % flower_s.size()], 1, true, yaw])
+				fi2 += 1
+		var bench_s := Color(0.58, 0.42, 0.25)
+		for along2 in [4.8, 10.2]:
+			var bp2: Vector2 = a + dir * float(along2) + perp * 3.0
+			var pgy := height_at(bp2.x, bp2.y)
+			specs.append([Vector3(bp2.x, pgy + 0.52, bp2.y),
+				Vector3(1.9, 0.12, 0.55), bench_s, 1, true, yaw])
+			var back_p: Vector2 = bp2 + perp * 0.3
+			specs.append([Vector3(back_p.x, pgy + 0.95, back_p.y),
+				Vector3(1.9, 0.75, 0.1), bench_s.darkened(0.12),
+				1, true, yaw])
+			for lx2 in [-0.75, 0.75]:
+				var lp: Vector2 = bp2 + dir * float(lx2)
+				specs.append([Vector3(lp.x, pgy + 0.26, lp.y),
+					Vector3(0.14, 0.52, 0.45), stone_s, 2, false, yaw])
+		for along3 in [1.2, 5.2, 9.2, 13.2]:
+			var tp3: Vector2 = a + dir * float(along3) - perp * 3.1
+			var tgy2 := height_at(tp3.x, tp3.y)
+			for sz3 in [-0.75, 0.75]:
+				var ep3: Vector2 = tp3 + perp * float(sz3)
+				specs.append([Vector3(ep3.x, tgy2 + 0.3, ep3.y),
+					Vector3(1.7, 0.6, 0.24), stone_s, 2, false, yaw])
+			for sx3 in [-0.75, 0.75]:
+				var ep4: Vector2 = tp3 + dir * float(sx3)
+				specs.append([Vector3(ep4.x, tgy2 + 0.3, ep4.y),
+					Vector3(0.24, 0.6, 1.7), stone_s, 2, false, yaw])
+			specs.append([Vector3(tp3.x, tgy2 + 0.45, tp3.y),
+				Vector3(1.35, 0.35, 1.35), soil_s, 1, false, yaw])
+			specs.append([Vector3(tp3.x, tgy2 + 1.7, tp3.y),
+				Vector3(0.42, 2.6, 0.42), Color(0.45, 0.32, 0.2),
+				2, true, "plaza_tree"])
+		return specs
+	if kind == "westroad":
+		# v0.164: paving follows the west road (0,20)->(-17,12);
+		# hedges on the south side, flower beds on the north,
+		# benches + planter trees last. Lamps are added as real
+		# streetlamps on completion (see _update_town).
+		var wa := Vector2(-2.5, 18.82)
+		var wb := Vector2(-16.0, 12.47)
+		var wdir := (wb - wa).normalized()
+		var wperp := Vector2(-wdir.y, wdir.x)  # north side
+		var wyaw := atan2(wdir.x, wdir.y)
+		var wpave_a := Color(0.7, 0.68, 0.64)
+		var wpave_b := Color(0.58, 0.57, 0.55)
+		var wborder := Color(0.5, 0.42, 0.36)
+		for i in 10:
+			var wbase := wa + wdir * (float(i) * 1.5)
+			for k in [-1.55, 0.0, 1.55]:
+				var wpp: Vector2 = wbase + wperp * float(k)
+				var wcol := wpave_b.darkened(0.08) if float(k) != 0.0 else \
+					(wborder if i % 4 == 2 else \
+					(wpave_a if i % 2 == 0 else wpave_b))
+				specs.append([Vector3(wpp.x, height_at(wpp.x, wpp.y) + 0.07, wpp.y),
+					Vector3(1.46, 0.14, 1.46), wcol, 2, false, wyaw])
+		var wstone := Color(0.55, 0.52, 0.48)
+		var wsoil := Color(0.32, 0.23, 0.15)
+		# south hedges: trimmed green blocks with gaps to step through
+		for along in [1.5, 3.1, 6.3, 7.9, 11.1, 12.7]:
+			var hp3: Vector2 = wa + wdir * float(along) - wperp * 2.9
+			specs.append([Vector3(hp3.x, height_at(hp3.x, hp3.y) + 0.45, hp3.y),
+				Vector3(1.5, 0.9, 0.8), Color(0.2, 0.4, 0.22),
+				1, true, wyaw])
+		var wflower := [Color(0.9, 0.35, 0.45), Color(0.95, 0.75, 0.25),
+			Color(0.92, 0.9, 0.85), Color(0.65, 0.45, 0.85)]
+		var wfi := 0
+		for along2 in [4.7, 9.5]:
+			var bed3: Vector2 = wa + wdir * float(along2) + wperp * 3.1
+			var wgy := height_at(bed3.x, bed3.y)
+			for sz4 in [-0.62, 0.62]:
+				var wep: Vector2 = bed3 + wperp * float(sz4)
+				specs.append([Vector3(wep.x, wgy + 0.32, wep.y),
+					Vector3(3.0, 0.5, 0.24), wstone, 2, false, wyaw])
+			for sx4 in [-1.5, 1.5]:
+				var wep2: Vector2 = bed3 + wdir * float(sx4)
+				specs.append([Vector3(wep2.x, wgy + 0.32, wep2.y),
+					Vector3(0.24, 0.5, 1.45), wstone, 2, false, wyaw])
+			specs.append([Vector3(bed3.x, wgy + 0.42, bed3.y),
+				Vector3(2.8, 0.3, 1.05), wsoil, 1, false, wyaw])
+			for fx4 in 6:
+				var wfp: Vector2 = bed3 + wdir * (-1.15 + float(fx4) * 0.46) \
+					+ wperp * (0.24 if fx4 % 2 == 0 else -0.24)
+				specs.append([Vector3(wfp.x, wgy + 0.62, wfp.y),
+					Vector3(0.36, 0.2, 0.36), Color(0.3, 0.52, 0.28),
+					1, true, wyaw])
+				specs.append([Vector3(wfp.x, wgy + 0.82, wfp.y),
+					Vector3(0.22, 0.22, 0.22),
+					wflower[wfi % wflower.size()], 1, true, wyaw])
+				wfi += 1
+		var wbench := Color(0.58, 0.42, 0.25)
+		for along3 in [4.7, 9.5]:
+			var bp3: Vector2 = wa + wdir * float(along3) - wperp * 3.0
+			var wpgy := height_at(bp3.x, bp3.y)
+			specs.append([Vector3(bp3.x, wpgy + 0.52, bp3.y),
+				Vector3(1.9, 0.12, 0.55), wbench, 1, true, wyaw])
+			var wback: Vector2 = bp3 - wperp * 0.3
+			specs.append([Vector3(wback.x, wpgy + 0.95, wback.y),
+				Vector3(1.9, 0.75, 0.1), wbench.darkened(0.12),
+				1, true, wyaw])
+			for lx3 in [-0.75, 0.75]:
+				var wlp: Vector2 = bp3 + wdir * float(lx3)
+				specs.append([Vector3(wlp.x, wpgy + 0.26, wlp.y),
+					Vector3(0.14, 0.52, 0.45), wstone, 2, false, wyaw])
+		for along4 in [0.6, 13.6]:
+			var tp4: Vector2 = wa + wdir * float(along4) + wperp * 3.2
+			var wtgy := height_at(tp4.x, tp4.y)
+			for sz5 in [-0.75, 0.75]:
+				var wep3: Vector2 = tp4 + wperp * float(sz5)
+				specs.append([Vector3(wep3.x, wtgy + 0.3, wep3.y),
+					Vector3(1.7, 0.6, 0.24), wstone, 2, false, wyaw])
+			for sx5 in [-0.75, 0.75]:
+				var wep4: Vector2 = tp4 + wdir * float(sx5)
+				specs.append([Vector3(wep4.x, wtgy + 0.3, wep4.y),
+					Vector3(0.24, 0.6, 1.7), wstone, 2, false, wyaw])
+			specs.append([Vector3(tp4.x, wtgy + 0.45, tp4.y),
+				Vector3(1.35, 0.35, 1.35), wsoil, 1, false, wyaw])
+			specs.append([Vector3(tp4.x, wtgy + 1.7, tp4.y),
+				Vector3(0.42, 2.6, 0.42), Color(0.45, 0.32, 0.2),
+				2, true, "plaza_tree"])
+		return specs
+	if kind == "northroad":
+		# v0.167: paving follows the north road (0,11)->(0,-3.5);
+		# hedges west (clear of the house at (-4,10)), flower beds
+		# and benches east/west, planter trees last. Lamps are
+		# added as real streetlamps on completion (_update_town).
+		var npave_a := Color(0.7, 0.68, 0.63)
+		var npave_b := Color(0.58, 0.58, 0.56)
+		var nborder := Color(0.52, 0.4, 0.34)
+		for i in 10:
+			var pz := 11.0 - float(i) * 1.5
+			for k in [-1.55, 0.0, 1.55]:
+				var ncol := npave_b.darkened(0.08) if float(k) != 0.0 else \
+					(nborder if i % 4 == 2 else \
+					(npave_a if i % 2 == 0 else npave_b))
+				specs.append([Vector3(float(k),
+					height_at(float(k), pz) + 0.07, pz),
+					Vector3(1.46, 0.14, 1.46), ncol, 2, false])
+		var nstone := Color(0.55, 0.52, 0.48)
+		var nsoil := Color(0.32, 0.23, 0.15)
+		for hz in [-2.5, -0.7, 1.1, 2.9, 4.7]:
+			specs.append([Vector3(-2.75, height_at(-2.75, hz) + 0.45, hz),
+				Vector3(0.8, 0.9, 1.6), Color(0.2, 0.4, 0.22), 1, true])
+		for hz2 in [6.2, 8.0, 9.8]:
+			specs.append([Vector3(2.75, height_at(2.75, hz2) + 0.45, hz2),
+				Vector3(0.8, 0.9, 1.6), Color(0.22, 0.42, 0.24), 1, true])
+		var nflower := [Color(0.9, 0.35, 0.45), Color(0.95, 0.75, 0.25),
+			Color(0.92, 0.9, 0.85), Color(0.65, 0.45, 0.85)]
+		var nfi := 0
+		for bed4 in [Vector2(3.3, 3.6), Vector2(-3.3, -3.4)]:
+			var ngy := height_at(bed4.x, bed4.y)
+			for sx6 in [-0.62, 0.62]:
+				specs.append([Vector3(bed4.x + sx6, ngy + 0.32, bed4.y),
+					Vector3(0.24, 0.5, 3.0), nstone, 2, false])
+			for sz6 in [-1.5, 1.5]:
+				specs.append([Vector3(bed4.x, ngy + 0.32, bed4.y + sz6),
+					Vector3(1.45, 0.5, 0.24), nstone, 2, false])
+			specs.append([Vector3(bed4.x, ngy + 0.42, bed4.y),
+				Vector3(1.05, 0.3, 2.8), nsoil, 1, false])
+			for fz4 in 6:
+				var fx5: float = bed4.x + (0.24 if fz4 % 2 == 0 else -0.24)
+				var fzz: float = bed4.y - 1.15 + float(fz4) * 0.46
+				specs.append([Vector3(fx5, ngy + 0.62, fzz),
+					Vector3(0.36, 0.2, 0.36), Color(0.3, 0.52, 0.28),
+					1, true])
+				specs.append([Vector3(fx5, ngy + 0.82, fzz),
+					Vector3(0.22, 0.22, 0.22),
+					nflower[nfi % nflower.size()], 1, true])
+				nfi += 1
+		var nbench := Color(0.58, 0.42, 0.25)
+		for bp4 in [Vector2(-2.9, 6.4), Vector2(2.9, 0.6)]:
+			var nbgy := height_at(bp4.x, bp4.y)
+			var facing := 1.0 if bp4.x < 0.0 else -1.0
+			specs.append([Vector3(bp4.x, nbgy + 0.52, bp4.y),
+				Vector3(0.55, 0.12, 1.9), nbench, 1, true])
+			specs.append([Vector3(bp4.x - facing * 0.3, nbgy + 0.95, bp4.y),
+				Vector3(0.1, 0.75, 1.9), nbench.darkened(0.12), 1, true])
+			for lz4 in [-0.75, 0.75]:
+				specs.append([Vector3(bp4.x, nbgy + 0.26, bp4.y + lz4),
+					Vector3(0.45, 0.52, 0.14), nstone, 2, false])
+		for tp5 in [Vector2(-3.1, 11.0), Vector2(3.1, -3.2)]:
+			var ntgy := height_at(tp5.x, tp5.y)
+			for sz7 in [-0.75, 0.75]:
+				specs.append([Vector3(tp5.x, ntgy + 0.3, tp5.y + sz7),
+					Vector3(1.7, 0.6, 0.24), nstone, 2, false])
+			for sx7 in [-0.75, 0.75]:
+				specs.append([Vector3(tp5.x + sx7, ntgy + 0.3, tp5.y),
+					Vector3(0.24, 0.6, 1.7), nstone, 2, false])
+			specs.append([Vector3(tp5.x, ntgy + 0.45, tp5.y),
+				Vector3(1.35, 0.35, 1.35), nsoil, 1, false])
+			specs.append([Vector3(tp5.x, ntgy + 1.7, tp5.y),
+				Vector3(0.42, 2.6, 0.42), Color(0.45, 0.32, 0.2),
+				2, true, "plaza_tree"])
+		return specs
 	if kind == "moat":
 		# stone edging along both banks + a wooden bridge at the
 		# gate gap; the trench itself is dug and filled on completion
@@ -4623,6 +5117,7 @@ func _plot_specs(kind: String, c: Vector2) -> Array:
 		"smithy": wall = Color(0.72, 0.62, 0.52); roof = Color(0.45, 0.3, 0.28)
 		"inn": wall = Color(0.94, 0.78, 0.58); roof = Color(0.62, 0.3, 0.22)
 		"warehouse": wall = Color(0.62, 0.52, 0.4); roof = Color(0.38, 0.42, 0.46)
+		"equipshop": wall = Color(0.78, 0.8, 0.84); roof = Color(0.14, 0.32, 0.55)
 	var stone := Color(0.5, 0.49, 0.46)
 	for i in 6:
 		var fx := c.x - 2.5 + float(i)
@@ -4712,6 +5207,23 @@ func _plot_specs(kind: String, c: Vector2) -> Array:
 			specs.append([Vector3(c.x - 2.0 + float(ci % 3) * 1.1,
 				gy + 0.5 + float(ci / 3) * 1.0, c.y + 3.3),
 				Vector3(1.0, 0.95, 1.0), Color(0.66, 0.52, 0.34), 1, true])
+	if kind == "equipshop":
+		# goods out front read as robot equipment: spare blue
+		# tanks, a nozzle rack and stacked armour plates
+		for tx in [-1.9, -1.15]:
+			specs.append([Vector3(c.x + tx, gy + 0.65, c.y + 3.3),
+				Vector3(0.62, 1.3, 0.62), Color(0.3, 0.62, 1.0), 2, false])
+			specs.append([Vector3(c.x + tx, gy + 1.42, c.y + 3.3),
+				Vector3(0.3, 0.24, 0.3), Color(0.2, 0.22, 0.28), 2, false])
+		for nx in [0.1, 0.55, 1.0]:
+			specs.append([Vector3(c.x + nx, gy + 0.75, c.y + 3.3),
+				Vector3(0.16, 1.1, 0.16), Color(0.75, 0.6, 0.25), 2, false])
+		specs.append([Vector3(c.x + 0.55, gy + 1.25, c.y + 3.3),
+			Vector3(1.3, 0.14, 0.3), Color(0.42, 0.3, 0.18), 1, true])
+		for pi in 3:
+			specs.append([Vector3(c.x + 2.0, gy + 0.28 + float(pi) * 0.34,
+				c.y + 3.3), Vector3(1.1, 0.3, 0.85),
+				Color(0.58, 0.62, 0.68).darkened(0.08 * pi), 3, false])
 	if kind == "smithy":
 		# chimney + anvil block out front: reads as a smithy
 		for row in 5:
@@ -4727,9 +5239,9 @@ func _add_plot(c: Vector2, kind: String, plot_name: String,
 	# marked ground: pale gravel pad + corner stakes + rope line
 	var pad := BoxMesh.new()
 	pad.size = Vector3.ONE
-	var w := 33.0 if kind in ["moat", "northfence"] else (2.4 if kind in ["eastfence", "eastwall"] else (17.0 if kind in ["fence", "stonewall"] else (13.0 if kind == "castle" else 7.0)))
-	var d := 3.2 if kind == "moat" else (34.0 if kind in ["eastfence", "eastwall"] else (2.4 if kind in ["fence", "stonewall"] else (10.0 if kind == "castle" else 6.0)))
-	if kind != "moat":
+	var w := 33.0 if kind in ["moat", "northfence"] else (2.4 if kind in ["eastfence", "eastwall"] else (17.0 if kind in ["fence", "stonewall", "street", "westroad"] else (14.0 if kind == "plaza" else (13.0 if kind == "castle" else 7.0))))
+	var d := 3.2 if kind == "moat" else (34.0 if kind in ["eastfence", "eastwall"] else (2.4 if kind in ["fence", "stonewall"] else (11.0 if kind == "plaza" else (10.0 if kind == "castle" else (7.5 if kind in ["street", "westroad"] else 6.0)))))
+	if kind not in ["moat", "plaza", "street", "westroad", "northroad"]:  # no sheet over roads/digging
 		# no gravel pad over the moat: it would sheet over the trench
 		var pm := _part(self, pad, Vector3(c.x, gy + 0.04, c.y),
 			Color(0.74, 0.68, 0.55), Vector3(w, 0.08, d))
@@ -4744,15 +5256,20 @@ func _add_plot(c: Vector2, kind: String, plot_name: String,
 	pile.height = 0.9
 	pile.radial_segments = 10
 	pile.rings = 6
-	_part(self, pile, Vector3(c.x - w / 2 - 1.0, gy + 0.25, c.y + 1.0),
-		Color(0.55, 0.42, 0.28), Vector3(1.3, 0.8, 1.3))
-	_part(self, pile, Vector3(c.x - w / 2 - 1.0, gy + 0.25, c.y - 0.6),
-		Color(0.52, 0.5, 0.47), Vector3(1.1, 0.7, 1.1))
+	if kind not in ["plaza", "street", "westroad", "northroad"]:  # piles would sit on the road
+		_part(self, pile, Vector3(c.x - w / 2 - 1.0, gy + 0.25, c.y + 1.0),
+			Color(0.55, 0.42, 0.28), Vector3(1.3, 0.8, 1.3))
+		_part(self, pile, Vector3(c.x - w / 2 - 1.0, gy + 0.25, c.y - 0.6),
+			Color(0.52, 0.5, 0.47), Vector3(1.1, 0.7, 1.1))
 	# east fence sign stands west of its gate, facing the village,
 	# so the build button (7 m from the plot centre) is in reach
 	var sign_xz := Vector2(c.x - 2.6, c.y + 3.4) if kind == "eastfence" \
 		else (Vector2(c.x - 2.6, c.y - 3.4) if kind == "eastwall" \
-		else Vector2(c.x, c.y + d / 2 + 1.6))
+		else (Vector2(8.8, 19.8) if kind == "plaza" \
+		else (Vector2(13.5, 21.8) if kind == "street"
+		else (Vector2(-9.0, 20.6) if kind == "westroad" \
+		else (Vector2(2.9, 11.4) if kind == "northroad" \
+		else Vector2(c.x, c.y + d / 2 + 1.6))))))
 	var sgy := height_at(sign_xz.x, sign_xz.y)
 	_static_box(Vector3(sign_xz.x, sgy + 0.8, sign_xz.y),
 		Vector3(0.16, 1.6, 0.16), Color(0.4, 0.3, 0.2))
@@ -4850,6 +5367,37 @@ func _start_build(i: int) -> void:
 	_refresh_plot_sign(i)
 	_update_hud()
 
+func _attach_plaza_canopy(trunk: RigidBody3D) -> void:
+	# v0.162 street tree: round trunk + overlapping green puffs
+	# (not cubes) as children of the trunk block, so smashing the
+	# trunk drops the whole tree and a villager rebuild restores it
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.16
+	cyl.bottom_radius = 0.24
+	cyl.height = 2.6
+	cyl.radial_segments = 9
+	(trunk.get_child(1) as MeshInstance3D).mesh = cyl
+	var greens := [Color(0.3, 0.55, 0.28), Color(0.38, 0.62, 0.3),
+		Color(0.25, 0.48, 0.26)]
+	var puffs := [[Vector3(0, 2.15, 0), 1.25], [Vector3(0.75, 1.75, 0.3), 0.85],
+		[Vector3(-0.7, 1.85, -0.35), 0.9], [Vector3(0.15, 1.7, 0.8), 0.8],
+		[Vector3(-0.2, 1.8, -0.8), 0.78]]
+	for i in puffs.size():
+		var sm := SphereMesh.new()
+		sm.radius = float(puffs[i][1])
+		sm.height = float(puffs[i][1]) * 1.8
+		sm.radial_segments = 12
+		sm.rings = 8
+		var mi := MeshInstance3D.new()
+		mi.mesh = sm
+		mi.position = puffs[i][0]
+		var mat := _mat()
+		mat.albedo_color = greens[i % greens.size()]
+		mat.roughness = 0.95
+		mi.material_override = mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		trunk.add_child(mi)
+
 func _reveal_plot_stage(i: int) -> void:
 	var plot: Dictionary = town_plots[i]
 	var specs: Array = plot["specs"]
@@ -4862,6 +5410,12 @@ func _reveal_plot_stage(i: int) -> void:
 		b.set_meta("value", 70)
 		if bool(spec[4]):
 			b.set_meta("wood", true)
+		if spec.size() > 5 and spec[5] is float:
+			b.rotation.y = float(spec[5])  # v0.163 street: square to road
+		if spec.size() > 5 and spec[5] is String \
+				and String(spec[5]) == "plaza_tree":
+			b.set_meta("plaza_tree", true)
+			_attach_plaza_canopy(b)
 		_register_rebuild(b, spec[0], spec[1], spec[2])
 		plot["shown"] = int(plot["shown"]) + 1
 
@@ -4917,6 +5471,22 @@ func _update_town(delta: float) -> void:
 			elif String(plot["kind"]) == "fence":
 				_make_gate_door("fence")
 				_show_notice("木の柵と門が完成！門扉は昼開いて夜閉まる")
+			elif String(plot["kind"]) == "plaza":
+				_show_notice("広場の景観整備が完成！石畳・花壇・ベンチ・街路樹で村の顔が整った")
+			elif String(plot["kind"]) == "street":
+				_show_notice("商店街の景観整備が完成！東の道が石畳・花壇・街路樹の通りになった")
+			elif String(plot["kind"]) == "westroad":
+				for lamp_xz in [Vector2(-4.3, 15.1), Vector2(-8.4, 13.2),
+						Vector2(-12.4, 11.3)]:
+					_add_streetlamp(lamp_xz)
+				_show_notice("西の道の景観整備が完成！石畳・生け垣・花壇と街灯3本で夜も明るい")
+			elif String(plot["kind"]) == "northroad":
+				for lamp_xz2 in [Vector2(-2.3, 9.2), Vector2(2.3, 4.6),
+						Vector2(-2.3, -0.6)]:
+					_add_streetlamp(lamp_xz2)
+				_show_notice("北の道の景観整備が完成！石畳・生け垣・花壇と街灯3本で家並みまで明るい")
+			elif String(plot["kind"]) == "equipshop":
+				_show_notice("装備屋が完成！防衛ロボットの高圧ノズル・大型タンク＋装甲を買える")
 			elif String(plot["kind"]) == "northfence":
 				_make_gate_door("northfence")
 				_show_notice("北の木の柵が完成！門扉は夜閉まる。北の魔物は叩いて破るしかない")
@@ -5924,6 +6494,8 @@ func _update_rubble_bag(delta: float) -> void:
 		# let fresh fracture fly and land before the bag grabs it
 		if now - int(piece.get_meta("rubble_born_frame", 0)) < 27:
 			continue
+		if piece.has_meta("robot_claim"):
+			continue  # v0.161: the robot is fetching this one
 		var to_mouth: Vector3 = mouth - piece.global_position
 		var dist := to_mouth.length()
 		if dist > reach:
@@ -6113,6 +6685,1339 @@ func _use_bag() -> void:
 	else:
 		_show_notice("袋は最高級「%s」。瓦礫を詰めて売ろう" % bag["name"])
 	_update_hud()
+
+
+# ---------- helper robot (v0.161, user proposal + price plan) ----------
+# Mid-game partner bought at the buy-back yard for ¥12,000. It
+# drives on its tracks to nearby rubble, picks pieces into its
+# 600 kg hopper with its arm, hauls a full load back to the yard
+# dock, dumps and sells it (money + popup), charges there, then
+# goes out again. Modes collect / follow / wait cycle from a
+# context button that only shows beside it. A soil-only load
+# pays ~¥1,200, so about ten trips to break even; it is slower
+# than the player on foot and does not replace the early bag
+# trips. It steers around walls, steep steps, holes and water
+# with simple heading tries - no pathfinding, no wall clipping
+# through buildings, no sinking in the pond or sea.
+func _robot_mode_jp() -> String:
+	match robot_mode:
+		"follow": return "ついてくる"
+		"wait": return "待つ"
+		_: return "集める"
+
+func _robot_state_jp() -> String:
+	match robot_state:
+		"display": return "販売中"
+		"seek": return "瓦礫を探し中"
+		"pickup": return "拾い中"
+		"to_yard": return "買取所へ運搬中"
+		"dumping": return "売却中"
+		"charging": return "充電中"
+		"follow": return "ついてくる"
+		"wait": return "待機中"
+		"idle": return "待機中"
+		"dead": return "電池切れ"
+		_: return robot_state
+
+func _refresh_robot_label() -> void:
+	if robot_label == null:
+		return
+	if not robot_owned:
+		robot_label.text = "お手伝いロボット ¥12,000\n容量600kg・集めて売ってくる"
+	else:
+		robot_label.text = "ロボット%s %s %.0f/%.0fkg\n電池%d%%・%s" % [
+			"改良型" if robot_level >= 1 else "",
+			_robot_mode_jp(), robot_kg, _robot_cap(),
+			int(round(robot_battery)), _robot_state_jp()]
+
+func _build_robot() -> void:
+	var home := ROBOT_HOME
+	var gy := height_at(home.x, home.y)
+	# charging dock: pad with orange edge stripes, charger post
+	# with a plug, and the price board. This is a real purchasable
+	# machine, so its name/price text is allowed (v0.140 rule).
+	_static_box(Vector3(home.x, gy + 0.05, home.y),
+		Vector3(2.1, 0.1, 2.5), Color(0.32, 0.34, 0.38))
+	var unit := BoxMesh.new()
+	unit.size = Vector3.ONE
+	for side in [-1.0, 1.0]:
+		_part(self, unit, Vector3(home.x + side * 0.98, gy + 0.11, home.y),
+			Color(0.95, 0.55, 0.12), Vector3(0.12, 0.03, 2.5))
+	var post := Vector2(home.x - 1.35, home.y - 0.85)
+	var pgy := height_at(post.x, post.y)
+	_static_box(Vector3(post.x, pgy + 0.55, post.y),
+		Vector3(0.16, 1.1, 0.16), Color(0.35, 0.37, 0.4))
+	_static_box(Vector3(post.x, pgy + 1.25, post.y),
+		Vector3(0.55, 0.5, 0.3), Color(0.12, 0.45, 0.42))
+	_part(self, unit, Vector3(post.x + 0.12, pgy + 1.25, post.y + 0.18),
+		Color(0.2, 0.95, 0.55), Vector3(0.1, 0.1, 0.04))
+	var cable := _part(self, unit,
+		Vector3(post.x + 0.55, pgy + 0.75, post.y + 0.45),
+		Color(0.12, 0.12, 0.14), Vector3(0.07, 0.07, 1.35))
+	cable.rotation = Vector3(0.65, -0.7, 0.0)
+	var sign_at := Vector2(home.x + 0.15, home.y - 1.8)
+	var sgy := height_at(sign_at.x, sign_at.y)
+	for side in [-1.0, 1.0]:
+		_static_box(Vector3(sign_at.x + side * 1.05, sgy + 0.7, sign_at.y),
+			Vector3(0.12, 1.4, 0.12), Color(0.4, 0.3, 0.2))
+	_static_box(Vector3(sign_at.x, sgy + 1.55, sign_at.y),
+		Vector3(2.5, 1.1, 0.1), Color(0.1, 0.4, 0.38))
+	_sign("お手伝いロボット ¥12,000\n容量600kg・集めて売ってくる\n改良¥9,000→1200kg・太陽光",
+		Vector3(sign_at.x, sgy + 1.55, sign_at.y + 0.06), 0.0, 0.42)
+	# the machine itself: tracked base, cream torso with a face
+	# screen, arms with claws, suction funnel at the front (-z)
+	# and an open hopper at the rear where collected rubble piles
+	# up where you can see it. Front is -z like the vehicles.
+	robot = Node3D.new()
+	robot.position = Vector3(home.x, gy + 0.12, home.y)
+	robot_yaw = -PI / 2.0  # face east, toward arriving players
+	robot.rotation.y = robot_yaw
+	add_child(robot)
+	robot_body = Node3D.new()
+	robot.add_child(robot_body)
+	var cream := Color(0.93, 0.9, 0.82)
+	var orange := Color(0.95, 0.55, 0.12)
+	var teal := Color(0.12, 0.5, 0.47)
+	var dark := Color(0.16, 0.17, 0.2)
+	var steel := Color(0.58, 0.6, 0.64)
+	var wheel_mesh := CylinderMesh.new()
+	wheel_mesh.top_radius = 0.5
+	wheel_mesh.bottom_radius = 0.5
+	wheel_mesh.height = 1.0
+	wheel_mesh.radial_segments = 14
+	for side in [-1.0, 1.0]:
+		# track belt + tread pads + road wheels with hubs
+		_part(robot_body, unit, Vector3(side * 0.47, 0.24, 0.0),
+			dark, Vector3(0.34, 0.44, 1.55))
+		for i in 6:
+			_part(robot_body, unit,
+				Vector3(side * 0.47, 0.475, -0.65 + float(i) * 0.26),
+				Color(0.3, 0.31, 0.34), Vector3(0.38, 0.05, 0.18))
+		for i in 3:
+			var w := _part(robot_body, wheel_mesh,
+				Vector3(side * 0.66, 0.24, -0.52 + float(i) * 0.52),
+				steel, Vector3(0.42, 0.1, 0.42))
+			w.rotation.z = PI / 2.0
+			robot_wheels.append(w)
+			var hub := _part(robot_body, wheel_mesh,
+				Vector3(side * 0.72, 0.24, -0.52 + float(i) * 0.52),
+				orange, Vector3(0.16, 0.06, 0.16))
+			hub.rotation.z = PI / 2.0
+			robot_wheels.append(hub)
+		_part(robot_body, unit, Vector3(side * 0.47, 0.52, 0.0),
+			teal, Vector3(0.42, 0.1, 1.6))
+	# chassis + belly plate
+	_part(robot_body, unit, Vector3(0, 0.62, 0.0),
+		teal.darkened(0.12), Vector3(1.02, 0.24, 1.42))
+	_part(robot_body, unit, Vector3(0, 0.5, -0.62),
+		dark, Vector3(0.8, 0.16, 0.2))
+	# suction funnel low at the front: tapered cone, torus rim,
+	# dark throat so it reads as an intake, not a solid disc
+	var funnel_mesh := CylinderMesh.new()
+	funnel_mesh.top_radius = 0.16
+	funnel_mesh.bottom_radius = 0.34
+	funnel_mesh.height = 0.38
+	funnel_mesh.radial_segments = 14
+	var funnel := _part(robot_body, funnel_mesh, Vector3(0, 0.34, -0.82),
+		dark)
+	funnel.rotation.x = -PI / 2.0
+	var rim_mesh := TorusMesh.new()
+	rim_mesh.inner_radius = 0.27
+	rim_mesh.outer_radius = 0.37
+	rim_mesh.rings = 14
+	rim_mesh.ring_segments = 8
+	var rim := _part(robot_body, rim_mesh, Vector3(0, 0.34, -1.0),
+		orange)
+	_part(robot_body, wheel_mesh, Vector3(0, 0.34, -0.99),
+		Color(0.05, 0.06, 0.08), Vector3(0.5, 0.04, 0.5)).rotation.x = PI / 2.0
+	# torso with face screen, glowing eyes, mouth line, vents
+	_part(robot_body, unit, Vector3(0, 1.08, -0.34),
+		cream, Vector3(0.82, 0.68, 0.58))
+	_part(robot_body, unit, Vector3(0, 0.82, -0.34),
+		orange, Vector3(0.86, 0.14, 0.62))
+	robot_head = Node3D.new()
+	robot_head.position = Vector3(0, 1.16, -0.34)
+	robot_body.add_child(robot_head)
+	_part(robot_head, unit, Vector3(0, 0.02, -0.3),
+		Color(0.08, 0.12, 0.18), Vector3(0.64, 0.44, 0.06))
+	robot_eye_mat = _mat()
+	robot_eye_mat.albedo_color = Color(0.35, 0.95, 1.0)
+	robot_eye_mat.emission_enabled = true
+	robot_eye_mat.emission = Color(0.35, 0.95, 1.0)
+	robot_eye_mat.emission_energy_multiplier = 1.8
+	for side in [-1.0, 1.0]:
+		var eye := MeshInstance3D.new()
+		eye.mesh = unit
+		eye.position = Vector3(side * 0.16, 0.08, -0.345)
+		eye.scale = Vector3(0.11, 0.16, 0.03)
+		eye.material_override = robot_eye_mat
+		eye.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		robot_head.add_child(eye)
+		robot_eyes.append(eye)
+		_part(robot_head, unit, Vector3(side * 0.45, 0.02, -0.1),
+			teal, Vector3(0.08, 0.3, 0.3))  # ear pods
+	_part(robot_head, unit, Vector3(0, -0.13, -0.345),
+		Color(0.35, 0.95, 1.0), Vector3(0.24, 0.035, 0.03))
+	# antenna with state lamp
+	var ant := _part(robot_head, wheel_mesh, Vector3(0.24, 0.48, 0.05),
+		steel, Vector3(0.045, 0.42, 0.045))
+	ant.rotation.z = -0.18
+	robot_lamp_mat = _mat()
+	robot_lamp_mat.albedo_color = Color(1.0, 0.7, 0.2)
+	robot_lamp_mat.emission_enabled = true
+	robot_lamp_mat.emission = Color(1.0, 0.7, 0.2)
+	robot_lamp_mat.emission_energy_multiplier = 1.6
+	var lamp_mesh := SphereMesh.new()
+	lamp_mesh.radius = 0.09
+	lamp_mesh.height = 0.18
+	lamp_mesh.radial_segments = 10
+	lamp_mesh.rings = 6
+	var lamp := MeshInstance3D.new()
+	lamp.mesh = lamp_mesh
+	lamp.position = Vector3(0.32, 0.72, 0.05)
+	lamp.material_override = robot_lamp_mat
+	lamp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	robot_head.add_child(lamp)
+	# chest vents + battery gauge bars on the right flank
+	for i in 3:
+		_part(robot_body, unit, Vector3(-0.24 + float(i) * 0.24, 0.95, -0.645),
+			dark, Vector3(0.14, 0.05, 0.03))
+	for i in 4:
+		var bar := MeshInstance3D.new()
+		bar.mesh = unit
+		bar.position = Vector3(0.53, 0.78 + float(i) * 0.17, -0.34)
+		bar.scale = Vector3(0.04, 0.12, 0.34)
+		var bm := _mat()
+		bm.albedo_color = Color(0.25, 0.9, 0.4)
+		bm.emission_enabled = true
+		bm.emission = Color(0.25, 0.9, 0.4)
+		bm.emission_energy_multiplier = 1.2
+		bar.material_override = bm
+		bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		robot_body.add_child(bar)
+		robot_batt_bars.append(bar)
+	# arms: shoulder pivots, upper arm, forearm, two-prong claw.
+	# The right arm does the picking and visibly reaches pieces.
+	for side in [-1.0, 1.0]:
+		var shoulder := Node3D.new()
+		shoulder.position = Vector3(side * 0.5, 1.28, -0.34)
+		robot_body.add_child(shoulder)
+		var ball := _part(shoulder, lamp_mesh, Vector3.ZERO,
+			orange, Vector3(1.5, 1.5, 1.5))
+		ball.scale = Vector3.ONE * 1.5
+		_part(shoulder, unit, Vector3(side * 0.07, -0.26, 0.0),
+			cream, Vector3(0.17, 0.52, 0.2))
+		_part(shoulder, unit, Vector3(side * 0.09, -0.55, -0.1),
+			teal, Vector3(0.15, 0.42, 0.17)).rotation.x = 0.5
+		for prong in [-1.0, 1.0]:
+			var claw := _part(shoulder, unit,
+				Vector3(side * 0.09 + prong * 0.07, -0.78, -0.3),
+				steel, Vector3(0.05, 0.3, 0.07))
+			claw.rotation.x = 0.9
+		if side > 0.0:
+			robot_arm_r = shoulder
+		else:
+			robot_arm_l = shoulder
+	# open hopper at the rear; rubble heap inside grows with load
+	robot_hopper = Node3D.new()
+	robot_hopper.position = Vector3(0, 0.74, 0.42)
+	robot_body.add_child(robot_hopper)
+	_part(robot_hopper, unit, Vector3(0, 0.0, 0.0),
+		orange.darkened(0.1), Vector3(0.98, 0.1, 0.85))
+	_part(robot_hopper, unit, Vector3(0, 0.24, 0.4),
+		orange, Vector3(0.98, 0.52, 0.08))
+	_part(robot_hopper, unit, Vector3(0, 0.24, -0.4),
+		orange, Vector3(0.98, 0.52, 0.08))
+	for side in [-1.0, 1.0]:
+		_part(robot_hopper, unit, Vector3(side * 0.47, 0.24, 0.0),
+			orange, Vector3(0.08, 0.52, 0.85))
+		_part(robot_hopper, unit, Vector3(side * 0.47, 0.52, 0.0),
+			teal, Vector3(0.12, 0.07, 0.9))
+	robot_heap = Node3D.new()
+	robot_heap.position = Vector3(0, 0.14, 0)
+	robot_hopper.add_child(robot_heap)
+	var heap_cols := [Color(0.52, 0.42, 0.3), Color(0.6, 0.55, 0.48),
+		Color(0.45, 0.36, 0.26), Color(0.55, 0.48, 0.4)]
+	for i in 9:
+		var chunk := _part(robot_heap, unit,
+			Vector3(-0.3 + float(i % 3) * 0.3, 0.1 + float(i / 3) * 0.13,
+				-0.24 + float((i * 7) % 3) * 0.24),
+			heap_cols[i % heap_cols.size()],
+			Vector3(0.3, 0.2, 0.3))
+		chunk.rotation = Vector3(0.3 * float(i % 3), 0.7 * float(i), 0.2)
+	robot_heap.visible = false
+	# v0.168 upgrade parts (hidden until bought): side hopper
+	# boxes widen the bin, a taller rear wall holds the bigger
+	# heap, and a tilted solar panel on posts shades it. They
+	# ride on the hopper so the dump tilt carries them too.
+	robot_up_parts = Node3D.new()
+	robot_hopper.add_child(robot_up_parts)
+	for side in [-1.0, 1.0]:
+		_part(robot_up_parts, unit, Vector3(side * 0.62, 0.24, 0.0),
+			teal, Vector3(0.22, 0.52, 0.85))
+		_part(robot_up_parts, unit, Vector3(side * 0.62, 0.52, 0.0),
+			orange, Vector3(0.26, 0.07, 0.9))
+		_part(robot_up_parts, unit, Vector3(side * 0.55, 0.78, 0.3),
+			steel, Vector3(0.07, 0.62, 0.07))
+	_part(robot_up_parts, unit, Vector3(0, 0.62, 0.44),
+		orange.darkened(0.05), Vector3(1.46, 0.34, 0.08))
+	var panel := Node3D.new()
+	panel.position = Vector3(0, 1.12, 0.18)
+	panel.rotation.x = -0.38
+	robot_up_parts.add_child(panel)
+	_part(panel, unit, Vector3.ZERO, Color(0.08, 0.16, 0.42),
+		Vector3(1.3, 0.05, 0.78))
+	for gx in [-0.43, 0.0, 0.43]:
+		_part(panel, unit, Vector3(gx, 0.035, 0.0),
+			Color(0.45, 0.65, 0.95), Vector3(0.03, 0.02, 0.74))
+	_part(panel, unit, Vector3(0, 0.035, 0.0),
+		Color(0.45, 0.65, 0.95), Vector3(1.26, 0.02, 0.03))
+	robot_up_parts.visible = robot_level >= 1
+	# overhead status: capacity / current load / battery / mode
+	robot_label = Label3D.new()
+	robot_label.font_size = 96
+	robot_label.pixel_size = 0.0019
+	robot_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	robot_label.no_depth_test = true
+	robot_label.modulate = Color(1.0, 0.95, 0.75)
+	robot_label.outline_size = 16
+	robot_label.outline_modulate = Color(0.08, 0.1, 0.08)
+	robot_label.position = Vector3(0, 2.15, 0)
+	if jp_font:
+		robot_label.font = jp_font
+	robot.add_child(robot_label)
+	_refresh_robot_label()
+	_pose_robot(0.0)
+
+func _robot_payout() -> int:
+	var total := 0
+	for mat_name in robot_contents:
+		total += int(round(float(robot_contents[mat_name]["yen"])
+			* _market_mult(mat_name)))
+	return total
+
+func _robot_release_claim() -> void:
+	if robot_target != null and is_instance_valid(robot_target) \
+			and robot_target.has_meta("robot_claim"):
+		robot_target.remove_meta("robot_claim")
+	robot_target = null
+
+func _robot_cap() -> float:
+	return ROBOT_CAP2 if robot_level >= 1 else ROBOT_CAP
+
+func _robot_drain_mult() -> float:
+	# v0.168 solar panel: driving/pickup drain is halved
+	return 0.5 if robot_level >= 1 else 1.0
+
+func _buy_robot_upgrade() -> void:
+	if not robot_owned or robot_level >= 1 or robot == null \
+			or player == null:
+		return
+	if player.position.distance_to(robot.position) > 4.5:
+		_show_notice("ロボット改良はロボットのそばで買える（¥9,000・容量1200kg・太陽光）")
+		return
+	if money < ROBOT_UP_COST:
+		_show_notice("ロボット改良は¥9,000（大型ホッパー1200kg＋太陽光で電池長持ち）。あと¥%d"
+			% (ROBOT_UP_COST - money))
+		return
+	money -= ROBOT_UP_COST
+	robot_level = 1
+	if robot_up_parts:
+		robot_up_parts.visible = true
+	_show_notice("ロボット改良完了！大型ホッパーで容量1200kg、太陽光パネルで電池の減りが半分")
+	_refresh_robot_label()
+	_update_hud()
+	_update_context_buttons()
+
+func _buy_robot() -> void:
+	if robot_owned or robot == null or player == null:
+		return
+	if player.position.distance_to(robot.position) > 4.5:
+		_show_notice("お手伝いロボットは瓦礫買取所の横にいる（¥12,000・容量600kg）")
+		return
+	if money < ROBOT_COST:
+		_show_notice("お手伝いロボットは¥12,000（容量600kg・自動で集めて売る）。あと¥%d、瓦礫を売って稼ごう"
+			% (ROBOT_COST - money))
+		return
+	money -= ROBOT_COST
+	robot_owned = true
+	robot_mode = "collect"
+	robot_state = "seek"
+	robot_battery = 100.0
+	_show_notice("お手伝いロボットを買った！近くの瓦礫を集めて、満杯で買取所へ売りに行く。そばのボタンで「集める／ついてくる／待つ」切替")
+	_refresh_robot_label()
+	_update_hud()
+	_update_context_buttons()
+
+func _cycle_robot_mode() -> void:
+	if not robot_owned:
+		return
+	robot_mode = "follow" if robot_mode == "collect" \
+		else ("wait" if robot_mode == "follow" else "collect")
+	if robot_mode != "collect":
+		_robot_release_claim()
+	if robot_state in ["seek", "idle", "follow", "wait"]:
+		robot_state = "seek" if robot_mode == "collect" else robot_mode
+	var desc := "近くの瓦礫を集めて満杯で売りに行く" if robot_mode == "collect" \
+		else ("プレイヤーの後をついてくる" if robot_mode == "follow"
+		else "その場で待つ")
+	_show_notice("ロボット指示：%s（%s）" % [_robot_mode_jp(), desc])
+	_refresh_robot_label()
+	_update_context_buttons()
+
+func _robot_ground_ok(p: Vector2) -> bool:
+	var h := height_at(p.x, p.y)
+	if h < SEA_Y + 0.1 and p.length() > 50.0:
+		return false  # sea bed: it does not swim
+	return not _in_water(Vector3(p.x, h + 0.1, p.y))
+
+func _robot_blocked(dir: Vector2) -> bool:
+	# wall / building / tree trunk ahead at body height. Terrain
+	# slope is judged separately, so the rays sit above the pad.
+	var space := get_world_3d().direct_space_state
+	for spec in [[0.38, 0.95], [0.85, 1.3]]:
+		var from := robot.position + Vector3(0, float(spec[0]), 0)
+		var query := PhysicsRayQueryParameters3D.create(from,
+			from + Vector3(dir.x, 0, dir.y) * float(spec[1]))
+		query.collision_mask = 3  # blocks + terrain, not rubble (layer 4)
+		if player != null:
+			query.exclude = [player.get_rid()]
+		if space.intersect_ray(query):
+			return true
+	return false
+
+func _robot_drive(delta: float, target: Vector2,
+		arrive := 0.6, speed_scale := 1.0) -> bool:
+	# Drive on the ground toward target, trying detour headings
+	# around walls, steep steps, hole edges and water. Returns
+	# true once within arrive metres. Never floats or sinks:
+	# y always settles on height_at.
+	var p2 := Vector2(robot.position.x, robot.position.z)
+	var to := target - p2
+	var dist := to.length()
+	if dist < arrive:
+		robot_speed_now = 0.0
+		return true
+	var dir := to / dist
+	var cur_h := height_at(p2.x, p2.y)
+	var flip := 1.0 if int(robot_stuck_t / 2.0) % 2 == 0 else -1.0
+	var chosen := dir
+	var chosen_ang := 0.0
+	var found := false
+	for ang in [0.0, 0.6, -0.6, 1.2, -1.2, 1.9, -1.9, 2.6, -2.6]:
+		var cand := dir.rotated(float(ang) * flip)
+		var ahead := p2 + cand * 1.05
+		if not _robot_ground_ok(ahead):
+			continue
+		var ah := height_at(ahead.x, ahead.y)
+		if ah - cur_h > 0.55:
+			continue  # step / bank too tall for tracks
+		if cur_h - ah > 0.95:
+			continue  # hole or cliff edge: stop, do not drop in
+		if _robot_blocked(cand):
+			continue
+		chosen = cand
+		chosen_ang = float(ang)
+		found = true
+		break
+	if not found:
+		robot_speed_now = 0.0
+		robot_stuck_t += delta
+		return false
+	robot_stuck_t = maxf(0.0, robot_stuck_t - delta * 2.0)
+	var fill := clampf(robot_kg / _robot_cap(), 0.0, 1.0)
+	var speed := (2.6 - 0.5 * fill) * speed_scale
+	if dist < 1.8 and chosen_ang == 0.0:
+		speed *= clampf(dist / 1.8, 0.35, 1.0)
+	var step := minf(speed * delta, dist if chosen_ang == 0.0 else speed * delta)
+	robot.position.x += chosen.x * step
+	robot.position.z += chosen.y * step
+	var ground_y := height_at(robot.position.x, robot.position.z) + 0.03
+	robot.position.y = move_toward(robot.position.y, ground_y, delta * 3.5)
+	var want_yaw := atan2(-chosen.x, -chosen.y)
+	robot_yaw = lerp_angle(robot_yaw, want_yaw,
+		clampf(delta * 3.2, 0.0, 1.0))
+	robot.rotation.y = robot_yaw
+	for w in robot_wheels:
+		(w as MeshInstance3D).rotation.x -= step / 0.21
+	robot_speed_now = speed
+	robot_battery = maxf(0.0, robot_battery - delta * 0.30 * _robot_drain_mult())
+	return chosen_ang == 0.0 and dist - step < arrive
+
+func _robot_find_piece() -> RigidBody3D:
+	var best: RigidBody3D = null
+	var best_d := 45.0
+	var now := Engine.get_physics_frames()
+	var p2 := Vector2(robot.position.x, robot.position.z)
+	for piece in fragments:
+		if not is_instance_valid(piece) or not piece.has_meta("rubble_kg"):
+			continue
+		if piece.has_meta("sucking"):
+			continue  # the player's bag already has it
+		if now - int(piece.get_meta("rubble_born_frame", 0)) < 27:
+			continue  # let it fly and land first
+		if now < int(piece.get_meta("robot_skip_until", 0)):
+			continue
+		if piece.global_position.y < -2.0:
+			continue  # surface machine; underground is the player's
+		var pp := Vector2(piece.global_position.x, piece.global_position.z)
+		var d := p2.distance_to(pp)
+		if d >= best_d:
+			continue
+		if not _robot_ground_ok(pp):
+			continue  # in the pond / river / sea: leave it
+		if piece.global_position.y - height_at(pp.x, pp.y) > 2.5:
+			continue  # on a roof: cannot reach
+		best = piece
+		best_d = d
+	return best
+
+func _robot_take_piece(piece: RigidBody3D) -> void:
+	# Split like the bag (v0.160): what fits goes in the hopper,
+	# the rest stays on the ground as a smaller piece.
+	var kg: float = float(piece.get_meta("rubble_kg"))
+	var take_kg: float = minf(kg, _robot_cap() - robot_kg)
+	if take_kg <= 0.01:
+		return
+	robot_pick_material = String(piece.get_meta("rubble_material", "石"))
+	var yen_total := int(piece.get_meta("rubble_yen", 1))
+	var yen := yen_total
+	if take_kg < kg - 0.001:
+		yen = int(round(float(yen_total) * take_kg / kg))
+		var left_kg := kg - take_kg
+		piece.set_meta("rubble_kg", left_kg)
+		piece.set_meta("rubble_yen", maxi(0, yen_total - yen))
+		piece.scale *= pow(left_kg / kg, 1.0 / 3.0)
+		piece.remove_meta("robot_claim")
+		piece.set_meta("robot_skip_until",
+			Engine.get_physics_frames() + 240)
+		piece.gravity_scale = 1.0
+		piece.collision_mask = 3
+		piece.freeze = false
+		piece.sleeping = false
+		var away := piece.global_position - robot.position
+		away.y = 0.0
+		piece.linear_velocity = away.normalized() * 1.0 + Vector3.UP * 0.7
+	else:
+		fragments.erase(piece)
+		piece.queue_free()
+	robot_kg += take_kg
+	var mat_name: String = robot_pick_material
+	var entry: Dictionary = robot_contents.get(mat_name,
+		{"kg": 0.0, "yen": 0})
+	entry["kg"] = float(entry["kg"]) + take_kg
+	entry["yen"] = int(entry["yen"]) + yen
+	robot_contents[mat_name] = entry
+	robot_picked += 1
+	robot_target = null
+
+func _update_robot(delta: float) -> void:
+	if robot == null:
+		return
+	robot_label_t -= delta
+	if robot_label_t <= 0.0:
+		robot_label_t = 0.5
+		_refresh_robot_label()
+	if not robot_owned:
+		robot_speed_now = 0.0
+		_pose_robot(delta)
+		return
+	# full load or low battery always wins over the mode order
+	if robot_kg >= _robot_cap() - 0.01 and robot_state not in \
+			["to_yard", "dumping", "charging"]:
+		_robot_release_claim()
+		robot_state = "to_yard"
+		_show_notice("ロボット満杯（%.0fkg）！買取所へ売りに行く" % robot_kg)
+	elif robot_battery <= 18.0 and robot_state not in \
+			["to_yard", "dumping", "charging", "dead"]:
+		_robot_release_claim()
+		robot_state = "to_yard"
+		if not robot_low_warned:
+			robot_low_warned = true
+			_show_notice("ロボット電池わずか（%d%%）、買取所へ戻って充電する"
+				% int(round(robot_battery)))
+	if robot_battery <= 0.0 and robot_state not in \
+			["charging", "dumping"]:
+		var dock_d := Vector2(robot.position.x, robot.position.z) \
+			.distance_to(ROBOT_HOME)
+		if dock_d > 1.2 and robot_state != "dead":
+			robot_state = "dead"
+			_robot_release_claim()
+			_show_notice("ロボット電池切れで停止。太陽光で少し充電してから戻る")
+	if robot_mode == "wait" and robot_state in ["seek", "idle"]:
+		robot_state = "wait"
+	elif robot_mode == "follow" and robot_state in ["seek", "idle"]:
+		robot_state = "follow"
+	match robot_state:
+		"dead":
+			robot_speed_now = 0.0
+			robot_battery = minf(100.0, robot_battery + delta * 1.2)
+			if robot_battery >= 12.0:
+				robot_state = "to_yard"
+		"to_yard":
+			if _robot_drive(delta, ROBOT_HOME, 0.35, 1.15):
+				robot_charge_from = robot_battery
+				if robot_kg > 0.05:
+					robot_state = "dumping"
+					robot_dump_t = 0.0
+					robot_dump_kg0 = robot_kg
+				else:
+					robot_state = "charging"
+		"dumping":
+			robot_speed_now = 0.0
+			robot_dump_t += delta / 1.6
+			robot_kg = robot_dump_kg0 * clampf(1.0 - robot_dump_t, 0.0, 1.0)
+			if robot_dump_t >= 1.0:
+				var payout := _robot_payout()
+				var sold_kg := robot_dump_kg0
+				money += payout
+				rubble_sold_yen += payout
+				robot_sold_yen += payout
+				robot_trips += 1
+				robot_kg = 0.0
+				robot_contents.clear()
+				_show_notice("ロボットが瓦礫%.0fkgを売って¥%d！（%d回目・合計¥%d）"
+					% [sold_kg, payout, robot_trips, robot_sold_yen])
+				if bag_popup_label:
+					bag_popup_label.text = "ロボット売却 +¥%d" % payout
+					bag_popup_label.visible = true
+					bag_popup_timer = 2.2
+				robot_state = "charging"
+				_update_hud()
+		"charging":
+			robot_speed_now = 0.0
+			robot_battery = minf(100.0, robot_battery + delta * 9.0)
+			if robot_battery >= 92.0:
+				if robot_charge_from < 30.0:
+					_show_notice("ロボット充電完了（%d%%）、また働く"
+						% int(round(robot_battery)))
+				robot_low_warned = false
+				robot_state = "seek" if robot_mode == "collect" else robot_mode
+		"wait":
+			robot_speed_now = 0.0
+		"follow":
+			if player != null and player.position.y > -2.0:
+				var pp := Vector2(player.position.x, player.position.z)
+				var d := Vector2(robot.position.x, robot.position.z) \
+					.distance_to(pp)
+				if d > 3.2:
+					_robot_drive(delta, pp, 3.0,
+						1.7 if d > 11.0 else 1.0)
+				else:
+					robot_speed_now = 0.0
+			else:
+				robot_speed_now = 0.0
+		"pickup":
+			robot_speed_now = 0.0
+			if robot_target == null or not is_instance_valid(robot_target):
+				robot_target = null
+				robot_state = "seek"
+			else:
+				robot_pick_t += delta / 0.55
+				robot_battery = maxf(0.0, robot_battery - delta * 0.12 * _robot_drain_mult())
+				var t := clampf(robot_pick_t, 0.0, 1.0)
+				var rear := Vector3(sin(robot_yaw), 0, cos(robot_yaw))
+				var mouth := robot.position + rear * 0.42 \
+					+ Vector3(0, 1.25, 0)
+				var pos := robot_pick_from.lerp(mouth, t)
+				pos.y += sin(t * PI) * 0.45
+				robot_target.global_position = pos
+				robot_target.rotation.y += delta * 2.0
+				if robot_pick_t >= 1.0:
+					var piece := robot_target
+					robot_state = "seek" if robot_mode == "collect" else robot_mode
+					_robot_take_piece(piece)
+		_:  # seek / idle: collect nearby rubble
+			if robot_target != null and (not is_instance_valid(robot_target)
+					or not robot_target.has_meta("rubble_kg")):
+				robot_target = null
+			if robot_target == null:
+				robot_search_t -= delta
+				if robot_search_t <= 0.0:
+					robot_search_t = 0.4
+					robot_target = _robot_find_piece()
+					if robot_target != null:
+						robot_target.set_meta("robot_claim", true)
+						robot_stuck_t = 0.0
+			if robot_target != null:
+				robot_state = "seek"
+				var pp := Vector2(robot_target.global_position.x,
+					robot_target.global_position.z)
+				var d := Vector2(robot.position.x, robot.position.z) \
+					.distance_to(pp)
+				if d <= 1.3:
+					robot_state = "pickup"
+					robot_pick_t = 0.0
+					robot_pick_from = robot_target.global_position
+					robot_target.freeze = false
+					robot_target.sleeping = false
+					robot_target.gravity_scale = 0.0
+					robot_target.collision_mask = 0
+					robot_target.linear_velocity = Vector3.ZERO
+					robot_target.angular_velocity = Vector3.ZERO
+					var want := atan2(-(pp.x - robot.position.x),
+						-(pp.y - robot.position.z))
+					robot_yaw = want
+					robot.rotation.y = robot_yaw
+				else:
+					_robot_drive(delta, pp, 1.2)
+					if robot_stuck_t > 4.0:
+						# cannot reach it (wall/hole/water): leave
+						# this piece and look for another
+						robot_target.set_meta("robot_skip_until",
+							Engine.get_physics_frames() + 900)
+						_robot_release_claim()
+						robot_stuck_t = 0.0
+			else:
+				# nothing nearby: stay near the player's work area
+				robot_state = "idle"
+				if player != null and player.position.y > -2.0:
+					var pp := Vector2(player.position.x, player.position.z)
+					var d := Vector2(robot.position.x, robot.position.z) \
+						.distance_to(pp)
+					if d > 6.0:
+						_robot_drive(delta, pp, 5.0,
+							1.5 if d > 14.0 else 1.0)
+					else:
+						robot_speed_now = 0.0
+				else:
+					robot_speed_now = 0.0
+	_pose_robot(delta)
+
+func _pose_robot(delta: float) -> void:
+	if robot == null or robot_body == null:
+		return
+	var t := Time.get_ticks_msec() / 1000.0
+	var moving := clampf(robot_speed_now / 2.6, 0.0, 1.0)
+	# body rides the slope and bobs a little with the tracks
+	var fwd := Vector2(-sin(robot_yaw), -cos(robot_yaw))
+	var p2 := Vector2(robot.position.x, robot.position.z)
+	var h_front := height_at(p2.x + fwd.x * 0.6, p2.y + fwd.y * 0.6)
+	var h_back := height_at(p2.x - fwd.x * 0.6, p2.y - fwd.y * 0.6)
+	robot_body.rotation.x = clampf(
+		atan2(h_front - h_back, 1.2) * 0.75, -0.4, 0.4)
+	robot_body.position.y = sin(t * 11.0) * 0.018 * moving
+	# arms: right arm reaches for the piece while picking up,
+	# both sway while driving, rest while waiting/charging
+	var reach := 0.0
+	if robot_state == "pickup":
+		reach = sin(clampf(robot_pick_t, 0.0, 1.0) * PI)
+	if robot_arm_r:
+		robot_arm_r.rotation.x = reach * 1.05 \
+			+ sin(t * 5.0) * 0.1 * moving + 0.08
+	if robot_arm_l:
+		robot_arm_l.rotation.x = -reach * 0.35 \
+			+ sin(t * 5.0 + PI) * 0.1 * moving + 0.08
+	# head looks at the piece / player, scans while idle
+	var look_yaw := 0.0
+	var look_at := Vector2.ZERO
+	var has_look := false
+	if robot_target != null and is_instance_valid(robot_target):
+		look_at = Vector2(robot_target.global_position.x,
+			robot_target.global_position.z)
+		has_look = true
+	elif player != null and robot.position.distance_to(player.position) < 9.0:
+		look_at = Vector2(player.position.x, player.position.z)
+		has_look = true
+	if has_look:
+		var want := atan2(-(look_at.x - robot.position.x),
+			-(look_at.y - robot.position.z))
+		look_yaw = clampf(wrapf(want - robot_yaw, -PI, PI), -0.75, 0.75)
+	elif robot_state in ["idle", "wait", "display"]:
+		look_yaw = sin(t * 0.7) * 0.45
+	if robot_head:
+		robot_head.rotation.y = lerpf(robot_head.rotation.y, look_yaw,
+			clampf(delta * 6.0 + 0.2, 0.0, 1.0))
+	# blink
+	robot_blink_t += delta
+	var blink := 0.12 if fmod(robot_blink_t, 3.7) < 0.13 else 1.0
+	for eye in robot_eyes:
+		(eye as MeshInstance3D).scale.y = 0.16 * blink
+	# hopper tilts back to dump; heap grows with the load
+	if robot_hopper:
+		robot_hopper.rotation.x = 0.85 * sin(
+			clampf(robot_dump_t, 0.0, 1.0) * PI) \
+			if robot_state == "dumping" else 0.0
+	if robot_heap:
+		var fill := clampf(robot_kg / _robot_cap(), 0.0, 1.0)
+		robot_heap.visible = robot_kg > 1.0
+		robot_heap.scale = Vector3(0.55 + fill * 0.45,
+			0.4 + fill * 1.5, 0.55 + fill * 0.45)
+	# state lamp + battery gauge
+	var lamp_col := Color(1.0, 0.7, 0.2)
+	if robot_owned:
+		match robot_state:
+			"seek", "pickup", "idle": lamp_col = Color(0.3, 0.95, 0.45)
+			"follow": lamp_col = Color(0.35, 0.85, 1.0)
+			"to_yard", "dumping": lamp_col = Color(1.0, 0.55, 0.15)
+			"charging": lamp_col = Color(1.0, 0.85, 0.25)
+			"dead": lamp_col = Color(1.0, 0.2, 0.15)
+	if robot_lamp_mat:
+		robot_lamp_mat.albedo_color = lamp_col
+		robot_lamp_mat.emission = lamp_col
+		robot_lamp_mat.emission_energy_multiplier = \
+			1.3 + sin(t * 4.0) * 0.7
+	var lit := int(ceil(robot_battery / 25.0)) if robot_owned else 4
+	for i in robot_batt_bars.size():
+		var bm := (robot_batt_bars[i] as MeshInstance3D) \
+			.material_override as StandardMaterial3D
+		if bm == null:
+			continue
+		if i < lit:
+			var c := Color(0.25, 0.9, 0.4) if robot_battery > 35.0 \
+				else (Color(1.0, 0.75, 0.2) if robot_battery > 18.0
+				else Color(1.0, 0.25, 0.2))
+			bm.albedo_color = c
+			bm.emission = c
+			bm.emission_energy_multiplier = 1.2
+		else:
+			bm.albedo_color = Color(0.18, 0.2, 0.2)
+			bm.emission = Color(0.18, 0.2, 0.2)
+			bm.emission_energy_multiplier = 0.15
+
+
+# ---------- defence robot (v0.165, user proposal) ----------
+# South-gate guard: patrols inside the fence, water-gun pushes
+# southern monsters back. Finite water/battery force dock trips.
+const GUARD_WAYPOINTS := [Vector2(-6.0, 33.2), Vector2(0.0, 32.6),
+	Vector2(6.0, 33.2), Vector2(0.0, 32.6)]
+
+func _guard_state_jp() -> String:
+	match guard_state:
+		"display": return "販売中"
+		"patrol": return "南門・東門を巡回中" if guard_equip >= 3 else "南門を巡回中"
+		"to_dock": return "補給へ帰還中"
+		"refill": return "充電・給水中"
+		_: return guard_state
+
+func _refresh_guard_label() -> void:
+	if guard_label == null:
+		return
+	if not guard_owned:
+		guard_label.text = "防衛ロボット ¥15,000\n水鉄砲で南門を守る"
+	else:
+		var eq := "" if guard_equip == 0 else \
+			("・高圧ノズル" if guard_equip == 1 else \
+			("・高圧ノズル＋大型タンク装甲" if guard_equip == 2 else \
+			"・東門センサー"))
+		guard_label.text = "防衛ロボット %s%s\n水%d%%・電池%d%%" % [
+			_guard_state_jp(), eq, int(round(guard_water)),
+			int(round(guard_battery))]
+
+func _build_guard() -> void:
+	var home := GUARD_HOME
+	var gy := height_at(home.x, home.y)
+	_static_box(Vector3(home.x, gy + 0.05, home.y),
+		Vector3(2.1, 0.1, 2.5), Color(0.3, 0.34, 0.42))
+	var unit := BoxMesh.new()
+	unit.size = Vector3.ONE
+	for side in [-1.0, 1.0]:
+		_part(self, unit, Vector3(home.x + side * 0.98, gy + 0.11, home.y),
+			Color(0.25, 0.55, 0.95), Vector3(0.12, 0.03, 2.5))
+	# refill post with a blue water tank + charger light
+	var post := Vector2(home.x + 1.45, home.y - 0.8)
+	var pgy := height_at(post.x, post.y)
+	_static_box(Vector3(post.x, pgy + 0.55, post.y),
+		Vector3(0.16, 1.1, 0.16), Color(0.35, 0.37, 0.42))
+	var tank_mesh := CylinderMesh.new()
+	tank_mesh.top_radius = 0.34
+	tank_mesh.bottom_radius = 0.34
+	tank_mesh.height = 0.95
+	tank_mesh.radial_segments = 12
+	_part(self, tank_mesh, Vector3(post.x, pgy + 1.45, post.y),
+		Color(0.3, 0.65, 1.0, 0.75))
+	_part(self, unit, Vector3(post.x, pgy + 1.0, post.y + 0.2),
+		Color(0.2, 0.95, 0.55), Vector3(0.1, 0.1, 0.04))
+	var sign_at := Vector2(home.x - 0.2, home.y - 1.9)
+	var sgy := height_at(sign_at.x, sign_at.y)
+	for side in [-1.0, 1.0]:
+		_static_box(Vector3(sign_at.x + side * 1.05, sgy + 0.7, sign_at.y),
+			Vector3(0.12, 1.4, 0.12), Color(0.4, 0.3, 0.2))
+	_static_box(Vector3(sign_at.x, sgy + 1.55, sign_at.y),
+		Vector3(2.5, 0.85, 0.1), Color(0.14, 0.25, 0.5))
+	_sign("防衛ロボット ¥15,000\n水鉄砲で南門を守る",
+		Vector3(sign_at.x, sgy + 1.55, sign_at.y + 0.06), 0.0, 0.42)
+	# the machine: tracks, navy torso, front shield plate, sensor
+	# head with red eye, translucent water tank on its back and a
+	# nozzle arm. Front is -z like the helper robot.
+	guard = Node3D.new()
+	guard.position = Vector3(home.x, gy + 0.12, home.y)
+	guard.rotation.y = guard_yaw
+	add_child(guard)
+	guard_body = Node3D.new()
+	guard.add_child(guard_body)
+	var navy := Color(0.16, 0.28, 0.52)
+	var steel := Color(0.58, 0.62, 0.68)
+	var dark := Color(0.15, 0.16, 0.2)
+	var wheel_mesh := CylinderMesh.new()
+	wheel_mesh.top_radius = 0.5
+	wheel_mesh.bottom_radius = 0.5
+	wheel_mesh.height = 1.0
+	wheel_mesh.radial_segments = 14
+	for side in [-1.0, 1.0]:
+		_part(guard_body, unit, Vector3(side * 0.47, 0.24, 0.0),
+			dark, Vector3(0.34, 0.48, 1.5))
+		for wz in [-0.5, 0.0, 0.5]:
+			var w := _part(guard_body, wheel_mesh,
+				Vector3(side * 0.47, 0.24, wz), steel,
+				Vector3(0.36, 0.42, 0.42))
+			w.rotation.z = PI / 2.0
+			guard_wheels.append(w)
+		_part(guard_body, unit, Vector3(side * 0.47, 0.52, 0.0),
+			navy, Vector3(0.4, 0.1, 1.55))
+	_part(guard_body, unit, Vector3(0, 0.85, 0.05),
+		navy, Vector3(0.85, 0.62, 0.7))
+	# front shield plate with a white stripe (reads as defence)
+	_part(guard_body, unit, Vector3(0, 0.78, -0.48),
+		steel, Vector3(0.82, 0.95, 0.1))
+	_part(guard_body, unit, Vector3(0, 0.95, -0.54),
+		Color(0.92, 0.94, 0.96), Vector3(0.82, 0.16, 0.03))
+	_part(guard_body, unit, Vector3(0, 0.62, -0.54),
+		Color(0.85, 0.25, 0.2), Vector3(0.82, 0.12, 0.03))
+	# water tank on the back; level scales with guard_water
+	var btank := CylinderMesh.new()
+	btank.top_radius = 0.36
+	btank.bottom_radius = 0.36
+	btank.height = 1.0
+	btank.radial_segments = 14
+	guard_tank = _part(guard_body, btank, Vector3(0, 1.05, 0.52),
+		Color(0.3, 0.65, 1.0, 0.7))
+	_part(guard_body, unit, Vector3(0, 1.6, 0.52),
+		dark, Vector3(0.3, 0.12, 0.3))
+	# sensor head: dark visor, red eye, antenna lamp
+	guard_head = Node3D.new()
+	guard_head.position = Vector3(0, 1.38, -0.05)
+	guard_body.add_child(guard_head)
+	_part(guard_head, unit, Vector3(0, 0.05, 0),
+		navy.darkened(0.15), Vector3(0.62, 0.42, 0.55))
+	_part(guard_head, unit, Vector3(0, 0.08, -0.29),
+		dark, Vector3(0.5, 0.2, 0.04))
+	var eye_mat := _mat()
+	eye_mat.albedo_color = Color(1.0, 0.25, 0.2)
+	eye_mat.emission_enabled = true
+	eye_mat.emission = Color(1.0, 0.25, 0.2)
+	eye_mat.emission_energy_multiplier = 2.0
+	var eye := MeshInstance3D.new()
+	var eye_mesh := SphereMesh.new()
+	eye_mesh.radius = 0.09
+	eye_mesh.height = 0.18
+	eye_mesh.radial_segments = 10
+	eye_mesh.rings = 6
+	eye.mesh = eye_mesh
+	eye.position = Vector3(0, 0.08, -0.32)
+	eye.material_override = eye_mat
+	guard_head.add_child(eye)
+	var ant := _part(guard_head, wheel_mesh, Vector3(-0.24, 0.45, 0.05),
+		dark, Vector3(0.05, 0.5, 0.05))
+	ant.rotation.z = 0.15
+	guard_lamp_mat = _mat()
+	guard_lamp_mat.albedo_color = Color(1.0, 0.3, 0.2)
+	guard_lamp_mat.emission_enabled = true
+	guard_lamp_mat.emission = Color(1.0, 0.3, 0.2)
+	guard_lamp_mat.emission_energy_multiplier = 1.6
+	var lamp := MeshInstance3D.new()
+	lamp.mesh = eye_mesh
+	lamp.position = Vector3(-0.32, 0.72, 0.05)
+	lamp.scale = Vector3.ONE * 0.8
+	lamp.material_override = guard_lamp_mat
+	guard_head.add_child(lamp)
+	# nozzle arm (right): shoulder, hose from tank, brass nozzle
+	guard_nozzle = Node3D.new()
+	guard_nozzle.position = Vector3(0.68, 1.05, -0.3)
+	guard_body.add_child(guard_nozzle)
+	_part(guard_nozzle, unit, Vector3(0.08, -0.1, -0.15),
+		navy, Vector3(0.24, 0.5, 0.24))
+	var barrel := CylinderMesh.new()
+	barrel.top_radius = 0.07
+	barrel.bottom_radius = 0.1
+	barrel.height = 0.85
+	barrel.radial_segments = 10
+	var bm := _part(guard_nozzle, barrel, Vector3(0.08, 0.05, -0.55),
+		Color(0.75, 0.6, 0.25))
+	bm.rotation.x = PI / 2.0
+	var hose := _part(guard_body, unit, Vector3(0.42, 1.25, 0.25),
+		dark, Vector3(0.09, 0.09, 0.75))
+	hose.rotation.x = 0.35
+	# left arm carries a small round shield
+	var shield := CylinderMesh.new()
+	shield.top_radius = 0.42
+	shield.bottom_radius = 0.42
+	shield.height = 0.08
+	shield.radial_segments = 16
+	var sm := _part(guard_body, shield, Vector3(-0.62, 0.9, -0.3),
+		steel)
+	sm.rotation.x = PI / 2.0
+	# v0.166 equipment, hidden until bought at the equip shop:
+	# Lv1 twin brass barrels beside the stock nozzle; Lv2 side
+	# tanks + armour plates on the torso and tracks
+	guard_equip_parts.clear()
+	for dy in [-0.16, 0.16]:
+		var tb := _part(guard_nozzle, barrel,
+			Vector3(0.08, 0.05 + dy, -0.62), Color(0.85, 0.68, 0.28))
+		tb.rotation.x = PI / 2.0
+		tb.visible = false
+		guard_equip_parts.append(tb)
+	for side in [-1.0, 1.0]:
+		var st := _part(guard_body, btank,
+			Vector3(side * 0.58, 1.0, 0.42), Color(0.3, 0.65, 1.0, 0.75),
+			Vector3(0.62, 0.9, 0.62))
+		st.visible = false
+		guard_equip_parts.append(st)
+		var ap := _part(guard_body, unit,
+			Vector3(side * 0.5, 0.85, -0.1), steel,
+			Vector3(0.1, 0.72, 0.9))
+		ap.visible = false
+		guard_equip_parts.append(ap)
+	# v0.169 Lv3 east sensor: mast + dish on the head, twin
+	# antennae; hidden until bought at the equip shop
+	var mast := _part(guard_head, unit, Vector3(0.22, 0.55, 0.12),
+		dark, Vector3(0.06, 0.62, 0.06))
+	mast.visible = false
+	guard_equip_parts.append(mast)
+	var dish_mesh := CylinderMesh.new()
+	dish_mesh.top_radius = 0.34
+	dish_mesh.bottom_radius = 0.1
+	dish_mesh.height = 0.16
+	dish_mesh.radial_segments = 14
+	var dish := _part(guard_head, dish_mesh,
+		Vector3(0.22, 0.92, 0.12), Color(0.9, 0.92, 0.95))
+	dish.rotation.x = -0.7
+	dish.visible = false
+	guard_equip_parts.append(dish)
+	var sensor_eye := _part(guard_head, unit,
+		Vector3(0.22, 0.92, -0.02), Color(0.3, 0.85, 1.0),
+		Vector3(0.1, 0.1, 0.1))
+	sensor_eye.visible = false
+	guard_equip_parts.append(sensor_eye)
+	guard_label = Label3D.new()
+	guard_label.font_size = 96
+	guard_label.pixel_size = 0.0019
+	guard_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	guard_label.no_depth_test = true
+	guard_label.modulate = Color(0.85, 0.92, 1.0)
+	guard_label.outline_size = 16
+	guard_label.outline_modulate = Color(0.06, 0.08, 0.14)
+	guard_label.position = Vector3(0, 2.45, 0)
+	if jp_font:
+		guard_label.font = jp_font
+	guard.add_child(guard_label)
+	_refresh_guard_label()
+	_pose_guard(0.0)
+
+func _buy_guard() -> void:
+	if guard_owned or guard == null or player == null:
+		return
+	if player.position.distance_to(guard.position) > 4.5:
+		_show_notice("防衛ロボットは南門の内側にいる（¥15,000・水鉄砲）")
+		return
+	if money < GUARD_COST:
+		_show_notice("防衛ロボットは¥15,000（南門を巡回して水鉄砲で魔物を押し返す）。あと¥%d" % (GUARD_COST - money))
+		return
+	money -= GUARD_COST
+	guard_owned = true
+	guard_state = "patrol"
+	guard_battery = 100.0
+	guard_water = 100.0
+	_show_notice("防衛ロボットを買った！南門の内側を巡回し、水鉄砲で魔物を押し返す。水や電池が減るとドックへ補給に戻る")
+	_refresh_guard_label()
+	_update_hud()
+	_update_context_buttons()
+
+func _apply_guard_equip() -> void:
+	for i in guard_equip_parts.size():
+		(guard_equip_parts[i] as Node3D).visible = \
+			guard_equip >= (1 if i < 2 else (2 if i < 6 else 3))
+	_refresh_guard_label()
+
+func _buy_guard_equip() -> void:
+	# v0.166: equipment is sold at the built equip shop, in
+	# order, and only fits a guard the player actually owns
+	if not _plot_built("equipshop"):
+		_show_notice("装備屋はまだ建っていない（予定地で建築を頼もう ¥18,000）")
+		return
+	if not guard_owned:
+		_show_notice("装備は防衛ロボット用。先に南門の防衛ロボットを買おう（¥15,000）")
+		return
+	if guard_equip >= 3:
+		_show_notice("防衛ロボットの装備は最高級（東門センサーまで装備済み）")
+		return
+	var cost := int(GUARD_EQUIP_COSTS[guard_equip])
+	var item: String = ["高圧ノズル", "大型タンク＋装甲",
+		"東門センサー＋巡回拡張"][guard_equip]
+	if money < cost:
+		_show_notice("%sは¥%d。あと¥%d" % [item, cost, cost - money])
+		return
+	money -= cost
+	guard_equip += 1
+	_apply_guard_equip()
+	_show_notice("防衛ロボットに%sを付けた！%s" % [item,
+		"水鉄砲が速く・強く・遠くまで届く" if guard_equip == 1
+		else ("水の減りが半分になり、補給なしで長く巡回できる"
+		if guard_equip == 2 else
+		"東から来るゴブリンにも駆けつけて東門を守る")])
+	_update_hud()
+	_update_context_buttons()
+
+func _guard_blocked(dir: Vector2) -> bool:
+	var space := get_world_3d().direct_space_state
+	for spec in [[0.38, 0.95], [0.85, 1.3]]:
+		var from := guard.position + Vector3(0, float(spec[0]), 0)
+		var query := PhysicsRayQueryParameters3D.create(from,
+			from + Vector3(dir.x, 0, dir.y) * float(spec[1]))
+		query.collision_mask = 3
+		if player != null:
+			query.exclude = [player.get_rid()]
+		if space.intersect_ray(query):
+			return true
+	return false
+
+func _guard_drive(delta: float, target: Vector2,
+		arrive := 0.6, speed := 2.4) -> bool:
+	var p2 := Vector2(guard.position.x, guard.position.z)
+	var to := target - p2
+	var dist := to.length()
+	if dist < arrive:
+		guard_speed_now = 0.0
+		return true
+	var dir := to / dist
+	var cur_h := height_at(p2.x, p2.y)
+	var chosen := dir
+	var found := false
+	for ang in [0.0, 0.6, -0.6, 1.2, -1.2, 1.9, -1.9]:
+		var cand := dir.rotated(float(ang))
+		var ahead := p2 + cand * 1.05
+		if not _robot_ground_ok(ahead):
+			continue
+		var ah := height_at(ahead.x, ahead.y)
+		if ah - cur_h > 0.55 or cur_h - ah > 0.95:
+			continue
+		if _guard_blocked(cand):
+			continue
+		chosen = cand
+		found = true
+		break
+	if not found:
+		# tracked recovery: climb a steeper dug edge at half
+		# speed rather than sitting in a hole forever
+		for ang in [0.0, 0.6, -0.6, 1.2, -1.2, 1.9, -1.9]:
+			var cand := dir.rotated(float(ang))
+			var ahead := p2 + cand * 1.05
+			if not _robot_ground_ok(ahead):
+				continue
+			var ah := height_at(ahead.x, ahead.y)
+			if ah - cur_h > 1.15 or ah - cur_h < 0.4:
+				continue  # only a real dug edge, never a wall
+			chosen = cand
+			found = true
+			speed *= 0.5
+			break
+	if not found:
+		guard_speed_now = 0.0
+		return false
+	var step := minf(speed * delta, dist)
+	guard.position.x += chosen.x * step
+	guard.position.z += chosen.y * step
+	guard.position.y = move_toward(guard.position.y,
+		height_at(guard.position.x, guard.position.z) + 0.03,
+		delta * 3.5)
+	guard_yaw = lerp_angle(guard_yaw, atan2(-chosen.x, -chosen.y),
+		clampf(delta * 3.4, 0.0, 1.0))
+	guard.rotation.y = guard_yaw
+	for w in guard_wheels:
+		(w as MeshInstance3D).rotation.x -= step / 0.21
+	guard_speed_now = speed
+	guard_battery = maxf(0.0, guard_battery - delta * 0.12)
+	return dist - step < arrive
+
+# v0.169 inside route to the east gate: along the south fence
+# line, then north up the east side inside the east fence.
+# south leg runs at z=34.5, clear of the gas-station pad and
+# its jerrycan row (z<=33.3); east leg inside the east fence
+const GUARD_EAST_ROUTE := [Vector2(10.0, 34.5), Vector2(17.0, 34.5),
+	Vector2(24.0, 34.5),
+	Vector2(32.5, 31.0), Vector2(32.5, 20.0), Vector2(32.5, 14.0)]
+
+func _guard_drive_routed(delta: float, dest: Vector2,
+		arrive := 0.6, speed := 2.4) -> bool:
+	# Cross-town trips follow the east route instead of cutting
+	# through the SE machine district; short hops drive direct.
+	var g2 := Vector2(guard.position.x, guard.position.z)
+	var eastbound := dest.x > 28.0 and g2.x < 31.0
+	var westbound := dest.x < 20.0 and g2.x > 20.0
+	if not eastbound and not westbound:
+		return _guard_drive(delta, dest, arrive, speed)
+	var route: Array = GUARD_EAST_ROUTE.duplicate()
+	if westbound:
+		route.reverse()
+	for pt in route:
+		var p: Vector2 = pt
+		if g2.distance_to(p) < 1.1:
+			continue
+		# skip route points already behind us on this leg
+		if eastbound and p.x < g2.x - 1.0:
+			continue
+		if eastbound and p.x >= 32.5 and g2.x > 30.0 \
+			and p.y > g2.y + 1.0:
+			continue
+		if westbound and p.x > g2.x + 1.0:
+			continue
+		if westbound and p.x >= 32.5 and g2.x > 30.0 \
+			and p.y < g2.y - 1.0:
+			continue
+		return _guard_drive(delta, p, 0.9, speed)
+	return _guard_drive(delta, dest, arrive, speed)
+
+func _guard_target() -> Dictionary:
+	# nearest monster this unit answers: the south front, plus
+	# the east front once the Lv3 sensor is fitted (v0.169).
+	# North is still not this unit's post.
+	var best: Dictionary = {}
+	var best_d := 85.0 if guard_equip >= 3 else 20.0
+	var g2 := Vector2(guard.position.x, guard.position.z)
+	for m in monsters:
+		var n: Node3D = m["node"]
+		var south := n.position.z >= 26.0
+		var east := guard_equip >= 3 \
+			and String(m.get("from", "south")) == "east"
+		if not south and not east:
+			continue
+		var d := g2.distance_to(Vector2(n.position.x, n.position.z))
+		if d < best_d:
+			best_d = d
+			best = m
+	return best
+
+func _guard_fire(m: Dictionary) -> void:
+	var n: Node3D = m["node"]
+	var dir := n.position - guard.position
+	dir.y = 0.0
+	dir = dir.normalized()
+	guard_yaw = atan2(-dir.x, -dir.z)
+	guard.rotation.y = guard_yaw
+	guard_fire_t = 0.55 if guard_equip >= 1 else 0.9
+	guard_shots += 1
+	guard_water = maxf(0.0, guard_water
+		- (2.0 if guard_equip >= 2 else (4.0 if guard_equip == 1 else 5.0)))
+	guard_battery = maxf(0.0, guard_battery
+		- (0.25 if guard_equip >= 2 else 0.4))
+	var muzzle := guard.position + dir * 1.0 + Vector3(0, 1.15, 0)
+	for k in (9 if guard_equip >= 1 else 5):  # spray flies to it
+		_spawn_fragment(muzzle + Vector3(rng.randf_range(-0.12, 0.12),
+			rng.randf_range(-0.08, 0.12), rng.randf_range(-0.12, 0.12)),
+			Color(0.35, 0.7, 1.0),
+			dir * rng.randf_range(6.0, 8.5) + Vector3.UP * 1.6, 0.35)
+	_play_sfx("burst", 1.7)  # spray hiss
+	var defeated_before := monsters_defeated
+	_damage_monsters_at(n.position - dir * 0.4, 0.7,
+		2 if guard_equip >= 1 else 1)
+	guard_kills += monsters_defeated - defeated_before
+
+func _update_guard(delta: float) -> void:
+	if guard == null:
+		return
+	guard_label_t -= delta
+	if guard_label_t <= 0.0:
+		guard_label_t = 0.5
+		_refresh_guard_label()
+	guard_fire_t = maxf(0.0, guard_fire_t - delta)
+	if not guard_owned:
+		guard_speed_now = 0.0
+		_pose_guard(delta)
+		return
+	if guard_state == "patrol" and (guard_water <= 15.0 \
+			or guard_battery <= 18.0):
+		guard_state = "to_dock"
+		_show_notice("防衛ロボット補給へ（水%d%%・電池%d%%）南門は少し手薄になる"
+			% [int(round(guard_water)), int(round(guard_battery))])
+	match guard_state:
+		"to_dock":
+			if _guard_drive(delta, GUARD_HOME, 0.35, 2.8):
+				guard_state = "refill"
+		"refill":
+			guard_speed_now = 0.0
+			guard_battery = minf(100.0, guard_battery + delta * 9.0)
+			guard_water = minf(100.0, guard_water + delta * 14.0)
+			if guard_battery >= 92.0 and guard_water >= 92.0:
+				guard_state = "patrol"
+				_show_notice("防衛ロボット補給完了、南門の巡回へ戻る")
+		"patrol":
+			var m := _guard_target()
+			if not m.is_empty():
+				var n: Node3D = m["node"]
+				var stand := Vector2(clampf(n.position.x, -9.0, 9.0),
+					minf(n.position.z - 4.6, 34.4))
+				if String(m.get("from", "south")) == "east" \
+						and n.position.z < 26.0:
+					# east front: stand inside the east fence
+					stand = Vector2(minf(n.position.x - 4.6, 34.2),
+						clampf(n.position.z, 0.0, 28.0))
+				var d := Vector2(guard.position.x, guard.position.z) \
+					.distance_to(Vector2(n.position.x, n.position.z))
+				if d > (8.6 if guard_equip >= 1 else 6.8):
+					_guard_drive_routed(delta, stand, 0.5, 3.0)
+				else:
+					guard_speed_now = 0.0
+					var dir := n.position - guard.position
+					guard_yaw = lerp_angle(guard_yaw,
+						atan2(-dir.x, -dir.z), clampf(delta * 6.0, 0.0, 1.0))
+					guard.rotation.y = guard_yaw
+				if d <= (9.5 if guard_equip >= 1 else 7.5) \
+						and guard_fire_t <= 0.0 \
+						and guard_water > 0.0:
+					_guard_fire(m)
+			else:
+				if _guard_drive_routed(delta,
+						GUARD_WAYPOINTS[guard_wp], 0.7, 2.4):
+					guard_wp = (guard_wp + 1) % GUARD_WAYPOINTS.size()
+	_pose_guard(delta)
+
+func _pose_guard(delta: float) -> void:
+	if guard == null or guard_body == null:
+		return
+	var t := Time.get_ticks_msec() / 1000.0
+	var moving := clampf(guard_speed_now / 2.6, 0.0, 1.0)
+	var fwd := Vector2(-sin(guard_yaw), -cos(guard_yaw))
+	var p2 := Vector2(guard.position.x, guard.position.z)
+	var h_front := height_at(p2.x + fwd.x * 0.6, p2.y + fwd.y * 0.6)
+	var h_back := height_at(p2.x - fwd.x * 0.6, p2.y - fwd.y * 0.6)
+	guard_body.rotation.x = clampf(
+		atan2(h_front - h_back, 1.2) * 0.75, -0.4, 0.4)
+	guard_body.position.y = sin(t * 11.0) * 0.018 * moving
+	# nozzle kicks back right after a shot, then settles
+	if guard_nozzle:
+		var kick := clampf(guard_fire_t - 0.72, 0.0, 0.18) / 0.18
+		guard_nozzle.position.z = -0.3 + kick * 0.14
+		guard_nozzle.rotation.x = -kick * 0.12
+	# tank level is the real water amount
+	if guard_tank:
+		var fill := clampf(guard_water / 100.0, 0.03, 1.0)
+		guard_tank.scale.y = fill
+		guard_tank.position.y = 0.55 + 0.5 * fill
+	# head tracks a southern monster, else scans the gate
+	var look_yaw := sin(t * 0.8) * 0.5
+	if guard_owned:
+		var m := _guard_target()
+		if not m.is_empty():
+			var n: Node3D = m["node"]
+			var want := atan2(-(n.position.x - guard.position.x),
+				-(n.position.z - guard.position.z))
+			look_yaw = clampf(wrapf(want - guard_yaw, -PI, PI),
+				-0.8, 0.8)
+	if guard_head:
+		guard_head.rotation.y = lerpf(guard_head.rotation.y, look_yaw,
+			clampf(delta * 6.0 + 0.2, 0.0, 1.0))
+	var lamp_col := Color(1.0, 0.3, 0.2)
+	if guard_owned:
+		match guard_state:
+			"patrol": lamp_col = Color(0.3, 0.95, 0.45) \
+				if _guard_target().is_empty() else Color(1.0, 0.3, 0.2)
+			"to_dock": lamp_col = Color(1.0, 0.6, 0.15)
+			"refill": lamp_col = Color(1.0, 0.85, 0.25)
+	if guard_lamp_mat:
+		guard_lamp_mat.albedo_color = lamp_col
+		guard_lamp_mat.emission = lamp_col
+		guard_lamp_mat.emission_energy_multiplier = \
+			1.4 + sin(t * 5.0) * 0.8
 
 
 func _aim_target() -> Vector3:
@@ -7607,10 +9512,15 @@ func _wood_chip(pos: Vector3, color: Color, impulse: Vector3,
 	fragments.append(piece)
 	if fragments.size() > 420:
 		fragments = fragments.slice(fragments.size() - 420)
+	# weakref: the piece is usually collected into the bag and
+	# freed long before this timer fires; capturing the node
+	# itself made the lambda error on every collected piece
+	var piece_ref: WeakRef = weakref(piece)
 	get_tree().create_timer(rng.randf_range(24.0, 36.0)).timeout.connect(
 		func() -> void:
-			if is_instance_valid(piece):
-				piece.queue_free())
+			var p: Node = piece_ref.get_ref()
+			if p != null:
+				p.queue_free())
 
 func _tree_wound(rec: Dictionary, hit_pos: Vector3) -> void:
 	# the notch: pale fresh wood wedged into the bark on the side
@@ -8808,6 +10718,14 @@ func _scatter(count: int, min_h := SEA_Y + 0.7) -> Array:
 			continue  # keep the river channel clear of vegetation
 		if Vector2(x, z).distance_to(Vector2(0, 27)) < 3.2:
 			continue  # nothing giant in the spawn foreground
+		if absf(x) < 8.2 and z > 11.0 and z < 24.2:
+			continue  # v0.162 plaza: no grass through the paving
+		if x > 0.5 and x < 18.5 and absf(z - (20.0 - x * 0.222)) < 2.6:
+			continue  # v0.163 street paving stays clear
+		if x < -0.5 and x > -17.5 and absf(z - (20.0 + x * 0.471)) < 2.6:
+			continue  # v0.164 west road paving stays clear
+		if absf(x) < 2.6 and z > -4.6 and z < 12.2:
+			continue  # v0.167 north road paving stays clear
 		if Vector2(x, z).distance_to(PORT_POS) < 13.0:
 			continue  # keep the harbour pad clear of vegetation
 		var slope := absf(height_at(x + 1.5, z) - h) + absf(height_at(x, z + 1.5) - h)
@@ -8974,6 +10892,14 @@ func _build_vegetation() -> void:
 			clear = false
 		if Vector2(x, z).distance_to(Vector2(0, 27)) < 2.8:
 			clear = false  # keep the spawn foreground free of giant blobs
+		if absf(x) < 8.2 and z > 11.0 and z < 24.2:
+			clear = false  # v0.162 plaza paving stays clear
+		if x > 0.5 and x < 18.5 and absf(z - (20.0 - x * 0.222)) < 2.6:
+			clear = false  # v0.163 street paving stays clear
+		if x < -0.5 and x > -17.5 and absf(z - (20.0 + x * 0.471)) < 2.6:
+			clear = false  # v0.164 west road paving stays clear
+		if absf(x) < 2.6 and z > -4.6 and z < 12.2:
+			clear = false  # v0.167 north road paving stays clear
 		if clear:
 			meadow.append(Vector3(x, height_at(x, z), z))
 	var mgrass: Array = []
@@ -11809,6 +13735,10 @@ func _update_villagers(delta: float) -> void:
 							if lamp_pole_mesh:
 								(nb.get_child(1) as MeshInstance3D).mesh = lamp_pole_mesh
 							_restore_streetlamp(li2)
+						elif kind == "plaza_tree":
+							nb.set_meta("plaza_tree", true)
+							_attach_plaza_canopy(nb)
+							_show_notice("村人が街路樹を植え直した")
 						elif kind == "mortar":
 							var mi2 := int(target.get("mortar", -1))
 							nb.set_meta("mortar", mi2)
@@ -12178,7 +14108,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.160 起動中…"
+	debug_label.text = "DEBUG v0.170 起動中…"
 	layer.add_child(debug_label)
 	# crosshair is only an aid (v0.103): tap/click anywhere digs there
 	var cross := Label.new()
@@ -12287,6 +14217,17 @@ func _build_hud() -> void:
 	bag_btn.pressed.connect(func() -> void: _use_bag())
 	if jp_font: bag_btn.add_theme_font_override("font", jp_font)
 	layer.add_child(bag_btn)
+	# v0.161: robot mode switch, shown only beside the robot
+	robot_btn = Button.new()
+	robot_btn.text = "ロボット：集める ▶"
+	robot_btn.custom_minimum_size = Vector2(190, 64)
+	robot_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	robot_btn.position = Vector2(-230, -450)
+	robot_btn.add_theme_font_size_override("font_size", 20)
+	robot_btn.pressed.connect(func() -> void: _cycle_robot_mode())
+	if jp_font: robot_btn.add_theme_font_override("font", jp_font)
+	robot_btn.visible = false
+	layer.add_child(robot_btn)
 	# v0.103 (user report: no sell/buy button at shops): one big
 	# button, centre-bottom above the hotbar, that appears the moment
 	# you walk up to any shop/sell spot and vanishes when you leave.
@@ -12494,6 +14435,13 @@ func _update_context_buttons() -> void:
 		water_btn.text = "ポンプ" if pump_owned else "バケツ"
 	if bag_btn:
 		bag_btn.visible = false  # v0.103: shop_btn is the sell button
+	if robot_btn:
+		# v0.161: mode switch only beside the robot, never always-on
+		robot_btn.visible = robot_owned and not riding and robot != null \
+			and player.position.y > -2.0 \
+			and player.position.distance_to(robot.position) < 6.0
+		if robot_btn.visible:
+			robot_btn.text = "ロボット：%s ▶" % _robot_mode_jp()
 	_update_shop_button(riding)
 	# jerrycan button also refreshes every frame now (it used to wait
 	# for the slower HUD update, so it lagged behind walking)
@@ -12540,11 +14488,59 @@ func _update_shop_button(riding: bool) -> void:
 			and money >= int(TOOLS[1]["cost"]):
 		cands.append([1, d, "tool", "買う %s ¥%d" % [
 			TOOLS[1]["name"], int(TOOLS[1]["cost"])]])
+	if not robot_owned and robot != null:
+		var rd := p2.distance_to(Vector2(robot.position.x, robot.position.z))
+		if rd < 3.8:
+			# same tier as buying the next bag: whichever the
+			# player is standing closer to wins, so the early
+			# guide purchases at the container are not hijacked
+			cands.append([5, rd, "robot",
+				"お手伝いロボットを買う ¥%d" % ROBOT_COST
+				if money >= ROBOT_COST else
+				"お手伝いロボット ¥%d（あと¥%d）" % [ROBOT_COST,
+					ROBOT_COST - money]])
+	if robot_owned and robot_level < 1 and robot != null:
+		var ud := p2.distance_to(Vector2(robot.position.x, robot.position.z))
+		if ud < 3.8:
+			cands.append([5, ud, "robot_up",
+				"ロボット改良 大型ホッパー+太陽光 ¥%d" % ROBOT_UP_COST
+				if money >= ROBOT_UP_COST else
+				"ロボット改良 ¥%d（あと¥%d）" % [ROBOT_UP_COST,
+					ROBOT_UP_COST - money]])
+	if not guard_owned and guard != null:
+		var gd := p2.distance_to(Vector2(guard.position.x, guard.position.z))
+		if gd < 3.8:
+			cands.append([5, gd, "guard",
+				"防衛ロボットを買う ¥%d" % GUARD_COST
+				if money >= GUARD_COST else
+				"防衛ロボット ¥%d（あと¥%d）" % [GUARD_COST,
+					GUARD_COST - money]])
+	if _plot_built("equipshop") and guard_equip < 3:
+		var ed := p2.distance_to(GUARD_EQUIP_POS)
+		if ed < 7.0:  # same reach as building plots
+			var ecost := int(GUARD_EQUIP_COSTS[guard_equip])
+			var ename: String = ["高圧ノズル", "大型タンク＋装甲",
+				"東門センサー＋巡回拡張"][guard_equip]
+			cands.append([5, ed, "guard_equip",
+				"装備を買う %s ¥%d" % [ename, ecost]
+				if guard_owned and money >= ecost else
+				("装備屋 %s ¥%d（先に防衛ロボット）" % [ename, ecost]
+				if not guard_owned else
+				"装備屋 %s ¥%d（あと¥%d）" % [ename, ecost,
+					ecost - money])])
 	shop_plot = -1
 	for i in town_plots.size():
 		var plot: Dictionary = town_plots[i]
 		if int(plot["state"]) == 0:
 			d = p2.distance_to(plot["pos"])
+			if String(plot["kind"]) == "plaza":
+				d = minf(d, p2.distance_to(Vector2(8.8, 19.8)))
+			elif String(plot["kind"]) == "street":
+				d = minf(d, p2.distance_to(Vector2(13.5, 21.8)))
+			elif String(plot["kind"]) == "westroad":
+				d = minf(d, p2.distance_to(Vector2(-9.0, 20.6)))
+			elif String(plot["kind"]) == "northroad":
+				d = minf(d, p2.distance_to(Vector2(2.9, 11.4)))
 			if d < 7.0:
 				cands.append([1, d, "build:%d" % i,
 					"建築を頼む %s ¥%d" % [plot["name"], int(plot["cost"])]])
@@ -12585,6 +14581,10 @@ func _press_shop_btn() -> void:
 		"pump": _use_pump()
 		"can": _use_jerrycan()
 		"vehicle": _toggle_vehicle()
+		"robot": _buy_robot()
+		"robot_up": _buy_robot_upgrade()
+		"guard": _buy_guard()
+		"guard_equip": _buy_guard_equip()
 	_update_context_buttons()
 
 func _update_hud() -> void:
@@ -12616,6 +14616,11 @@ func _update_hud() -> void:
 	hud_label.text += "\n袋 %s %.1f/%.0fkg ¥%d %s%s" % [
 		bag_now["name"], bag_kg, bag_now["cap"], _bag_payout(),
 		_bag_breakdown_text(), heavy]
+	if robot_owned:
+		hud_label.text += "\nロボット%s%s %.0f/%.0fkg 電池%d%%" % [
+			"改良型" if robot_level >= 1 else "",
+			_robot_mode_jp(), robot_kg, _robot_cap(),
+			int(round(robot_battery))]
 	if eye_underwater or oxygen < 99.0:
 		var bars := int(round(oxygen / 10.0))
 		hud_label.text += "\n酸素 %s%s %d%%（Space浮上・C潜行）" % [
@@ -12836,9 +14841,11 @@ func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3,
 	body.apply_central_impulse(impulse)
 	body.apply_torque_impulse(Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)) * 0.08)
 	# fragments stay and pile up; only cull far-away sleepers eventually
+	var body_ref: WeakRef = weakref(body)
 	get_tree().create_timer(90.0).timeout.connect(func() -> void:
-		if is_instance_valid(body) and body.sleeping:
-			body.queue_free())
+		var b: RigidBody3D = body_ref.get_ref()
+		if b != null and b.sleeping:
+			b.queue_free())
 	return body
 
 func _fracture_block(body: RigidBody3D, center: Vector3,
@@ -12923,9 +14930,11 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 				fragments.append(piece)
 				if fragments.size() > 420:
 					fragments = fragments.slice(fragments.size() - 420)
+				var piece_ref: WeakRef = weakref(piece)
 				get_tree().create_timer(rng.randf_range(24.0, 36.0)).timeout.connect(func() -> void:
-					if is_instance_valid(piece):
-						piece.queue_free())
+					var p: Node = piece_ref.get_ref()
+					if p != null:
+						p.queue_free())
 	# v0.142: the fracture sheds its fine fraction as dust of the
 	# block's own colour (throttled by the mote cap)
 	_spawn_motes(xf.origin, color.lightened(0.05),
@@ -13707,6 +15716,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		_toggle_blade()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_H:
 		_toggle_headlamp()
+	if event is InputEventKey and event.pressed and event.keycode == KEY_X:
+		if robot_owned and robot != null and player != null \
+				and player.position.distance_to(robot.position) < 6.0:
+			_cycle_robot_mode()
+		elif robot_owned:
+			_show_notice("ロボットに近づくと指示（集める／ついてくる／待つ）を切り替えられる")
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	if event is InputEventScreenTouch:
@@ -14004,10 +16019,12 @@ func _physics_process(delta: float) -> void:
 	market_phase += delta * TAU / 240.0  # full price cycle ~4 min
 	_update_market_sign(delta)
 	_update_rubble_bag(delta)
+	_update_robot(delta)
 	_update_fires(delta)
 	_update_villagers(delta)
 	_update_town(delta)
 	_update_gates(delta)
+	_update_guard(delta)
 	_update_monsters(delta)
 	_update_police(delta)
 	_update_lighthouse(delta)
@@ -14039,7 +16056,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.160 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.170 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -16606,7 +18623,7 @@ func _run_selftest() -> void:
 		and RUBBLE_SHOP_POS.distance_to(Vector2(0, 27)) > 10.0
 		and MARKET_SPOTS[0].distance_to(Vector2(0, 20)) > 10.0)
 	check.call("building plots marked (%d)" % town_plots.size(),
-		town_plots.size() == 12)
+		town_plots.size() == 17)  # v0.167 north road plot added
 	money = 20000
 	player.position = Vector3(-9, height_at(-9, 2.5) + 0.2, 2.5)
 	_update_context_buttons()
@@ -17632,14 +19649,15 @@ func _run_selftest() -> void:
 	if plot_i >= 0:
 		plot_name = String(town_plots[plot_i]["name"])
 		money = int(town_plots[plot_i]["cost"]) + 1000
+		smithy_timer = 9999.0  # town income must not skew the price check
 		var money_before_plot := money
 		_start_build(plot_i)
-		for v in villagers:
-			if int(v.get("build", -1)) == plot_i:
-				var vnode: Node3D = v["node"]
-				var ppos: Vector2 = town_plots[plot_i]["pos"]
-				vnode.position = Vector3(ppos.x + 2.0,
-					height_at(ppos.x + 2.0, ppos.y) + 0.2, ppos.y)
+		if not villagers.is_empty():
+			villagers[0]["build"] = plot_i  # deterministic builder
+			var vnode: Node3D = villagers[0]["node"]
+			var ppos: Vector2 = town_plots[plot_i]["pos"]
+			vnode.position = Vector3(ppos.x + 2.0,
+				height_at(ppos.x + 2.0, ppos.y) + 0.2, ppos.y)
 		for stage_i in 3:
 			_update_town(6.1)
 		plot_ok = int(town_plots[plot_i]["state"]) == 2 \
@@ -17678,6 +19696,708 @@ func _run_selftest() -> void:
 			and _climb_velocity(true, false) > 3.0 \
 			and rp.y > float(cave_ropes[0]["bottom_y"]) + 3.0
 	check.call("scenario cave rope climb out (rim to floor)", rope_ok)
+	# ---- v0.161 scenario part 4: helper robot end to end.
+	# Buy at the yard (too poor first), dig rubble, robot picks
+	# it up, wait/follow orders, full load hauled back and sold,
+	# low battery returns to charge. Input to result, as played.
+	robot_owned = false
+	robot_mode = "collect"
+	robot_state = "display"
+	robot_kg = 0.0
+	robot_contents.clear()
+	robot_battery = 100.0
+	robot_target = null
+	robot.position = Vector3(ROBOT_HOME.x,
+		height_at(ROBOT_HOME.x, ROBOT_HOME.y) + 0.12, ROBOT_HOME.y)
+	robot_yaw = -PI / 2.0
+	robot.rotation.y = robot_yaw
+	bag_level = 0
+	bag_kg = 0.0
+	bag_value = 0
+	bag_contents.clear()
+	tool_level = 0
+	money = 5000
+	player.position = Vector3(ROBOT_HOME.x + 2.6,
+		height_at(ROBOT_HOME.x + 2.6, ROBOT_HOME.y) + 0.2, ROBOT_HOME.y)
+	player.velocity = Vector3.ZERO
+	_update_context_buttons()
+	var robot_poor_btn: bool = shop_btn.visible \
+		and shop_action == "robot" \
+		and shop_btn.text.contains("あと¥7000")
+	_press_shop_btn()
+	check.call("scenario robot: too poor shows shortfall, no sale (%s)"
+		% shop_btn.text,
+		robot_poor_btn and not robot_owned and money == 5000)
+	money = ROBOT_COST + 3000
+	_update_context_buttons()
+	var robot_buy_btn: bool = shop_btn.visible \
+		and shop_btn.text.contains("お手伝いロボットを買う")
+	_press_shop_btn()
+	_update_context_buttons()
+	check.call("scenario robot: bought for ¥12,000, mode button beside it",
+		robot_buy_btn and robot_owned and money == 3000
+		and robot_mode == "collect" and robot_btn.visible)
+	# dig fresh rubble near the yard with the iron shovel, then
+	# step away so the player's bag does not take it all
+	tool_level = 2
+	player.position = Vector3(-8.0, height_at(-8.0, 34.0) + 0.2, 34.0)
+	player.velocity = Vector3.ZERO
+	yaw = 0.0
+	pitch = -0.7
+	player.rotation.y = yaw
+	camera.rotation.x = pitch
+	for i in 10:
+		_walk(1.0 / 60.0, Vector2.ZERO)
+		await get_tree().physics_frame
+	for hit_i in 5:
+		smash_cooldown = 0.0
+		smash()
+		for i in 45:
+			_update_tool_swing(1.0 / 60.0)
+			await get_tree().physics_frame
+	player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+	player.velocity = Vector3.ZERO
+	var robot_batt0 := robot_battery
+	for i in 1800:
+		_update_robot(1.0 / 30.0)
+		await get_tree().physics_frame
+		if robot_kg > 3.0 and robot_picked >= 2:
+			break
+	check.call("scenario robot drives out and picks up dug rubble (%.1fkg, %d pieces, batt %.1f->%.1f)"
+		% [robot_kg, robot_picked, robot_batt0, robot_battery],
+		robot_kg > 3.0 and robot_picked >= 2
+		and robot_battery < robot_batt0
+		and absf(robot.position.y
+			- height_at(robot.position.x, robot.position.z)) < 0.4)
+	# wait order: it stops where it is
+	_cycle_robot_mode()  # collect -> follow
+	_cycle_robot_mode()  # follow -> wait
+	var wait_pos := robot.position
+	for i in 90:
+		_update_robot(1.0 / 30.0)
+		await get_tree().physics_frame
+	check.call("scenario robot wait order holds position (%s)"
+		% robot_mode,
+		robot_mode == "wait"
+		and robot.position.distance_to(wait_pos) < 0.05)
+	# follow order: it comes back to the player at spawn
+	_cycle_robot_mode()  # wait -> collect
+	_cycle_robot_mode()  # collect -> follow
+	var follow_d0 := robot.position.distance_to(player.position)
+	for i in 1800:
+		_update_robot(1.0 / 30.0)
+		await get_tree().physics_frame
+		if robot.position.distance_to(player.position) < 4.0:
+			break
+	check.call("scenario robot follow order comes to player (%.1fm -> %.1fm)"
+		% [follow_d0, robot.position.distance_to(player.position)],
+		robot_mode == "follow"
+		and robot.position.distance_to(player.position) < 4.5
+		and robot.position.distance_to(player.position) < follow_d0)
+	# near-full hopper + one more piece: tops up (splitting the
+	# piece), hauls it to the dock, dumps, sells, charges
+	_cycle_robot_mode()  # follow -> wait
+	_cycle_robot_mode()  # wait -> collect
+	robot_kg = ROBOT_CAP - 5.0
+	robot_contents = {"土": {"kg": ROBOT_CAP - 5.0, "yen": 1190}}
+	robot_battery = 40.0
+	var big_piece := _spawn_fragment(
+		robot.position + Vector3(1.6, 0.35, 0.0),
+		Color(0.52, 0.42, 0.3), Vector3.ZERO, 1.4)
+	big_piece.set_meta("rubble_kg", 20.0)
+	big_piece.set_meta("rubble_yen", 40)
+	big_piece.set_meta("rubble_material", "土")
+	big_piece.set_meta("rubble_born_frame",
+		Engine.get_physics_frames() - 100)
+	var money_before_sale := money
+	var trips_before := robot_trips
+	var dock_min := 1e9
+	var saw_full := false
+	for i in 3600:
+		_update_robot(1.0 / 30.0)
+		await get_tree().physics_frame
+		dock_min = minf(dock_min,
+			Vector2(robot.position.x, robot.position.z)
+				.distance_to(ROBOT_HOME))
+		if robot_kg >= ROBOT_CAP - 0.05:
+			saw_full = true
+		if robot_trips > trips_before and robot_battery >= 90.0:
+			break
+	check.call("scenario robot full load sold at dock, charged (¥%d -> ¥%d, dock %.1fm, batt %.0f%%)"
+		% [money_before_sale, money, dock_min, robot_battery],
+		saw_full and robot_trips == trips_before + 1
+		and money > money_before_sale + 500
+		and robot_kg <= 0.05 and dock_min < 1.2
+		and robot_battery >= 90.0
+		and is_instance_valid(big_piece)
+		and float(big_piece.get_meta("rubble_kg")) > 10.0)
+	# low battery away from the yard: heads home and charges
+	robot.position = Vector3(2.0, height_at(2.0, 34.0) + 0.03, 34.0)
+	robot_state = "seek"
+	robot_battery = 10.0
+	robot_low_warned = false
+	for i in 3600:
+		_update_robot(1.0 / 30.0)
+		await get_tree().physics_frame
+		if robot_battery >= 90.0 and Vector2(robot.position.x,
+				robot.position.z).distance_to(ROBOT_HOME) < 2.0:
+			break
+	check.call("scenario robot low battery returns to dock and charges (batt %.0f%%)"
+		% robot_battery,
+		robot_battery >= 90.0
+		and Vector2(robot.position.x, robot.position.z)
+			.distance_to(ROBOT_HOME) < 2.0)
+	# ground rules: pond/sea are refused, dock ground is fine
+	check.call("scenario robot refuses water, accepts dock ground",
+		not _robot_ground_ok(POND_POS)
+		and _robot_ground_ok(ROBOT_HOME)
+		and not _robot_ground_ok(Vector2(84.0, 0.0)))
+	# ---- v0.162 scenario part 5: plaza scenery as played.
+	# Walk into the plaza -> build button -> too poor first ->
+	# pay -> villager builds 3 stages -> paving/flowerbed/tree
+	# stand, sign says complete, button gone afterwards.
+	var plaza_i := -1
+	for i in town_plots.size():
+		if String(town_plots[i]["kind"]) == "plaza":
+			plaza_i = i
+	var plaza_ok := plaza_i >= 0
+	var plaza_specs := 0
+	if plaza_i >= 0:
+		plaza_specs = (town_plots[plaza_i]["specs"] as Array).size()
+		money = 3000
+		bag_kg = 0.0
+		player.position = Vector3(8.8, height_at(8.8, 22.3) + 0.2, 22.3)
+		player.velocity = Vector3.ZERO
+		_update_context_buttons()
+		var plaza_btn: bool = shop_btn.visible \
+			and shop_btn.text.contains("広場の景観整備")
+		_press_shop_btn()  # too poor: nothing starts, money intact
+		var plaza_poor: bool = plaza_btn and money == 3000 \
+			and int(town_plots[plaza_i]["state"]) == 0
+		money = 9000
+		_update_context_buttons()
+		_press_shop_btn()
+		var plaza_started: bool = money == 1000 \
+			and int(town_plots[plaza_i]["state"]) == 1
+		for v in villagers:
+			if int(v.get("build", -1)) == plaza_i:
+				var vnode2: Node3D = v["node"]
+				vnode2.position = Vector3(2.0, height_at(2.0, 21.7) + 0.2, 21.7)
+		var stage_shown: Array = []
+		for stage_i in 3:
+			_update_town(6.1)
+			stage_shown.append(int(town_plots[plaza_i]["shown"]))
+		var plaza_sign_text := ""
+		for label in town_plots[plaza_i]["sign"]:
+			plaza_sign_text = (label as Label3D).text
+		_update_context_buttons()
+		plaza_ok = plaza_poor and plaza_started \
+			and int(town_plots[plaza_i]["state"]) == 2 \
+			and int(town_plots[plaza_i]["shown"]) == plaza_specs \
+			and stage_shown[0] > 0 and stage_shown[0] < stage_shown[1] \
+			and stage_shown[1] < stage_shown[2] \
+			and plaza_sign_text.contains("完成") \
+			and not (shop_btn.visible and shop_btn.text.contains("広場の景観整備"))
+		check.call("scenario plaza stages %s specs=%d" % [str(stage_shown), plaza_specs], plaza_ok)
+	else:
+		check.call("scenario plaza plot exists", false)
+	# ---- v0.163 scenario part 6: shopping street as played.
+	# Sign -> too poor -> pay -> 3 stages -> paving slabs are
+	# rotated to the road, trees stand, button gone afterwards.
+	var street_i := -1
+	for i in town_plots.size():
+		if String(town_plots[i]["kind"]) == "street":
+			street_i = i
+	if street_i >= 0:
+		var street_specs := (town_plots[street_i]["specs"] as Array).size()
+		money = 3000
+		bag_kg = 0.0
+		player.position = Vector3(13.5, height_at(13.5, 20.6) + 0.2, 20.6)
+		player.velocity = Vector3.ZERO
+		_update_context_buttons()
+		var street_btn: bool = shop_btn.visible \
+			and shop_btn.text.contains("商店街の景観整備")
+		_press_shop_btn()
+		var street_poor: bool = street_btn and money == 3000 \
+			and int(town_plots[street_i]["state"]) == 0
+		money = 11000
+		_update_context_buttons()
+		_press_shop_btn()
+		var street_started: bool = money == 1000 \
+			and int(town_plots[street_i]["state"]) == 1
+		for v in villagers:
+			if int(v.get("build", -1)) == street_i:
+				(v["node"] as Node3D).position = Vector3(9.5,
+					height_at(9.5, 20.5) + 0.2, 20.5)
+		var street_shown: Array = []
+		for stage_i in 3:
+			_update_town(6.1)
+			street_shown.append(int(town_plots[street_i]["shown"]))
+		var street_sign_text := ""
+		for label in town_plots[street_i]["sign"]:
+			street_sign_text = (label as Label3D).text
+		_update_context_buttons()
+		# a paving slab near the road centre must carry road yaw
+		var slab_rot := 0.0
+		var slab_found := false
+		for body in get_children():
+			if not (body is RigidBody3D) \
+					or not body.has_meta("destructible"):
+				continue
+			var bp3: Vector3 = (body as Node3D).position
+			if absf(bp3.x - 9.5) < 1.6 and absf(bp3.z - 17.9) < 1.6 \
+					and bp3.y < height_at(bp3.x, bp3.z) + 0.5:
+				slab_rot = (body as Node3D).rotation.y
+				slab_found = true
+		check.call("scenario street stages %s specs=%d slab_yaw=%.2f" \
+			% [str(street_shown), street_specs, slab_rot],
+			street_poor and street_started \
+			and int(town_plots[street_i]["state"]) == 2 \
+			and int(town_plots[street_i]["shown"]) == street_specs \
+			and street_shown[0] > 0 \
+			and street_shown[0] < street_shown[1] \
+			and street_shown[1] < street_shown[2] \
+			and street_sign_text.contains("完成") \
+			and slab_found and absf(slab_rot) > 0.5 \
+			and not (shop_btn.visible \
+				and shop_btn.text.contains("商店街")))
+	else:
+		check.call("scenario street plot exists", false)
+	# ---- v0.164 scenario part 7: west road scenery as played.
+	# Sign -> too poor -> pay -> 3 stages -> paving rotated to
+	# the road, 3 real street lamps added, button gone.
+	var west_i := -1
+	for i in town_plots.size():
+		if String(town_plots[i]["kind"]) == "westroad":
+			west_i = i
+	if west_i >= 0:
+		var west_specs := (town_plots[west_i]["specs"] as Array).size()
+		var lamps_before := streetlamps.size()
+		money = 3000
+		bag_kg = 0.0
+		player.position = Vector3(-9.0, height_at(-9.0, 19.6) + 0.2, 19.6)
+		player.velocity = Vector3.ZERO
+		_update_context_buttons()
+		var west_btn: bool = shop_btn.visible \
+			and shop_btn.text.contains("西の道の景観整備")
+		_press_shop_btn()
+		var west_poor: bool = west_btn and money == 3000 \
+			and int(town_plots[west_i]["state"]) == 0
+		money = 12000
+		_update_context_buttons()
+		_press_shop_btn()
+		var west_started: bool = money == 1000 \
+			and int(town_plots[west_i]["state"]) == 1
+		for v in villagers:
+			if int(v.get("build", -1)) == west_i:
+				(v["node"] as Node3D).position = Vector3(-9.0,
+					height_at(-9.0, 18.5) + 0.2, 18.5)
+		var west_shown: Array = []
+		for stage_i in 3:
+			_update_town(6.1)
+			west_shown.append(int(town_plots[west_i]["shown"]))
+		var west_sign_text := ""
+		for label in town_plots[west_i]["sign"]:
+			west_sign_text = (label as Label3D).text
+		_update_context_buttons()
+		var wslab_rot := 0.0
+		var wslab_found := false
+		for body in get_children():
+			if not (body is RigidBody3D) \
+					or not body.has_meta("destructible"):
+				continue
+			var wbp: Vector3 = (body as Node3D).position
+			if absf(wbp.x + 9.0) < 1.8 and absf(wbp.z - 15.8) < 1.8 \
+					and wbp.y < height_at(wbp.x, wbp.z) + 0.5:
+				wslab_rot = (body as Node3D).rotation.y
+				wslab_found = true
+		check.call("scenario westroad stages %s specs=%d slab_yaw=%.2f lamps=%d->%d" \
+			% [str(west_shown), west_specs, wslab_rot, lamps_before,
+			streetlamps.size()],
+			west_poor and west_started \
+			and int(town_plots[west_i]["state"]) == 2 \
+			and int(town_plots[west_i]["shown"]) == west_specs \
+			and west_shown[0] > 0 \
+			and west_shown[0] < west_shown[1] \
+			and west_shown[1] < west_shown[2] \
+			and west_sign_text.contains("完成") \
+			and streetlamps.size() == lamps_before + 3 \
+			and wslab_found and absf(wslab_rot) > 0.5 \
+			and not (shop_btn.visible \
+				and shop_btn.text.contains("西の道")))
+	else:
+		check.call("scenario westroad plot exists", false)
+	# ---- v0.165 scenario part 8: defence robot as played.
+	# Too poor at the dock -> buy -> patrols the south line ->
+	# water-gun pushes a slime back -> low water sends it home
+	# to refill -> back on patrol, buy button gone.
+	day_hour = 10.0
+	raid_night_done = true
+	for m in monsters:
+		(m["node"] as Node3D).queue_free()
+	monsters.clear()
+	raid_active = false
+	money = 5000
+	bag_kg = 0.0
+	player.position = Vector3(GUARD_HOME.x + 2.2,
+		height_at(GUARD_HOME.x + 2.2, GUARD_HOME.y + 0.8) + 0.2,
+		GUARD_HOME.y + 0.8)
+	player.velocity = Vector3.ZERO
+	_update_context_buttons()
+	var guard_poor_btn: bool = shop_btn.visible \
+		and shop_action == "guard" \
+		and shop_btn.text.contains("あと¥10000")
+	_press_shop_btn()
+	var guard_poor: bool = guard_poor_btn and money == 5000 \
+		and not guard_owned
+	money = 16000
+	_update_context_buttons()
+	_press_shop_btn()
+	var guard_bought: bool = guard_owned and money == 1000 \
+		and guard_state == "patrol"
+	guard.position = Vector3(-6.0, height_at(-6.0, 33.2) + 0.03, 33.2)
+	guard_wp = 2
+	var guard_x0 := guard.position.x
+	for i in 90:
+		_update_guard(1.0 / 30.0)
+	var guard_patrolled: bool = guard.position.x > guard_x0 + 4.0
+	_update_context_buttons()
+	check.call("scenario guard buy+patrol poor=%s x=%.1f->%.1f btn=%s"
+		% [str(guard_poor), guard_x0, guard.position.x, shop_action],
+		guard_poor and guard_bought and guard_patrolled
+		and shop_action != "guard")
+	day_hour = 21.0  # night: by day the slime would flee (dawn rule)
+	raid_night_done = true
+	_spawn_monster(Vector2(2.0, 38.5), "slime", "south")
+	guard.position = Vector3(2.0, height_at(2.0, 33.4) + 0.03, 33.4)
+	guard_state = "patrol"
+	guard_water = 100.0
+	guard_battery = 100.0
+	guard_fire_t = 0.0
+	var guard_shots0 := guard_shots
+	for i in 240:
+		_update_guard(1.0 / 30.0)
+		_update_monsters(1.0 / 30.0)
+		if monsters.is_empty():
+			break
+	var slime_hp := 0 if monsters.is_empty() \
+		else int(monsters[0]["hp"])
+	var guard_fought: bool = guard_shots >= guard_shots0 + 2 \
+		and slime_hp < 6 and guard_water < 100.0
+	for m in monsters:
+		(m["node"] as Node3D).queue_free()
+	monsters.clear()
+	raid_active = false
+	day_hour = 10.0
+	guard_water = 10.0
+	guard_battery = 50.0
+	guard_state = "patrol"
+	guard.position = Vector3(0.0, height_at(0.0, 33.0) + 0.03, 33.0)
+	for i in 900:
+		_update_guard(1.0 / 30.0)
+		if guard_state == "patrol" and guard_water >= 90.0:
+			break
+	check.call("scenario guard fight+refill shots=%d slime_hp=%d water=%.0f batt=%.0f state=%s"
+		% [guard_shots - guard_shots0, slime_hp, guard_water,
+			guard_battery, guard_state],
+		guard_fought and guard_state == "patrol" \
+		and guard_water >= 90.0 and guard_battery >= 90.0)
+	# ---- v0.166 scenario part 9: equipment shop as played.
+	# Build the shop -> too poor -> Lv1 nozzle (parts show,
+	# spray hits harder/faster) -> Lv2 tank+armour (parts
+	# show, water use halves) -> button gone at max.
+	var eq_i := -1
+	for i in town_plots.size():
+		if String(town_plots[i]["kind"]) == "equipshop":
+			eq_i = i
+	var eq_ok := eq_i >= 0
+	if eq_ok:
+		money = 20000
+		smithy_timer = 9999.0
+		_start_build(eq_i)
+		if not villagers.is_empty():
+			villagers[0]["build"] = eq_i  # deterministic builder
+			(villagers[0]["node"] as Node3D).position = Vector3(
+				GUARD_EQUIP_POS.x,
+				height_at(GUARD_EQUIP_POS.x,
+					GUARD_EQUIP_POS.y + 4.5) + 0.2,
+				GUARD_EQUIP_POS.y + 4.5)
+		for stage_i in 3:
+			_update_town(6.1)
+		eq_ok = int(town_plots[eq_i]["state"]) == 2 \
+			and int(town_plots[eq_i]["shown"]) \
+				== (town_plots[eq_i]["specs"] as Array).size() \
+			and money == 2000
+		player.position = Vector3(GUARD_EQUIP_POS.x,
+			height_at(GUARD_EQUIP_POS.x, GUARD_EQUIP_POS.y + 4.2) + 0.2,
+			GUARD_EQUIP_POS.y + 4.2)
+		player.velocity = Vector3.ZERO
+		_update_context_buttons()
+		var eq_poor: bool = shop_action == "guard_equip" \
+			and shop_btn.text.contains("あと¥7000")
+		_press_shop_btn()
+		eq_ok = eq_ok and eq_poor and guard_equip == 0 and money == 2000
+		money = 30000
+		_update_context_buttons()
+		_press_shop_btn()
+		var lv1_parts: bool = guard_equip == 1 and money == 21000 \
+			and (guard_equip_parts[0] as Node3D).visible \
+			and not (guard_equip_parts[2] as Node3D).visible
+		# upgraded spray: one shot, interval and water use check
+		day_hour = 21.0
+		raid_night_done = true
+		_spawn_monster(Vector2(2.0, 38.5), "slime", "south")
+		guard.position = Vector3(2.0, height_at(2.0, 33.4) + 0.03, 33.4)
+		guard_state = "patrol"
+		guard_water = 100.0
+		guard_battery = 100.0
+		guard_fire_t = 0.0
+		var eq_shots0 := guard_shots
+		_update_guard(0.016)
+		var lv1_fire: bool = guard_shots == eq_shots0 + 1 \
+			and guard_fire_t > 0.4 and guard_fire_t < 0.7 \
+			and guard_water == 96.0
+		for m in monsters:
+			(m["node"] as Node3D).queue_free()
+		monsters.clear()
+		raid_active = false
+		day_hour = 10.0
+		player.position = Vector3(GUARD_EQUIP_POS.x,
+			height_at(GUARD_EQUIP_POS.x, GUARD_EQUIP_POS.y + 4.2) + 0.2,
+			GUARD_EQUIP_POS.y + 4.2)
+		_update_context_buttons()
+		_press_shop_btn()
+		var lv2_ok: bool = guard_equip == 2 and money == 7000 \
+			and (guard_equip_parts[2] as Node3D).visible \
+			and (guard_equip_parts[5] as Node3D).visible
+		_update_context_buttons()
+		check.call("scenario equip shop build+lv1+lv2 equip=%d money=%d btn=%s eq=%s lv1=%s fire=%s lv2=%s"
+			% [guard_equip, money, shop_action, str(eq_ok),
+				str(lv1_parts), str(lv1_fire), str(lv2_ok)],
+			eq_ok and lv1_parts and lv1_fire and lv2_ok
+			and shop_action == "guard_equip"
+			and shop_btn.text.contains("東門センサー"))
+	else:
+		check.call("scenario equip shop plot exists", false)
+	# ---- v0.167 scenario part 10: north road scenery as played.
+	# Sign -> too poor -> pay -> 3 stages -> paving/hedges/beds
+	# shown, 3 real street lamps added, button gone, road walkable.
+	var north_i := -1
+	for i in town_plots.size():
+		if String(town_plots[i]["kind"]) == "northroad":
+			north_i = i
+	if north_i >= 0:
+		var north_specs := (town_plots[north_i]["specs"] as Array).size()
+		var nlamps_before := streetlamps.size()
+		money = 3000
+		bag_kg = 0.0
+		smithy_timer = 9999.0
+		player.position = Vector3(2.9, height_at(2.9, 12.6) + 0.2, 12.6)
+		player.velocity = Vector3.ZERO
+		_update_context_buttons()
+		var north_btn: bool = shop_btn.visible \
+			and shop_btn.text.contains("北の道の景観整備")
+		_press_shop_btn()
+		var north_poor: bool = north_btn and money == 3000 \
+			and int(town_plots[north_i]["state"]) == 0
+		money = 13000
+		_update_context_buttons()
+		_press_shop_btn()
+		var north_started: bool = money == 1000 \
+			and int(town_plots[north_i]["state"]) == 1
+		if not villagers.is_empty():
+			villagers[0]["build"] = north_i
+			(villagers[0]["node"] as Node3D).position = Vector3(0.0,
+				height_at(0.0, 4.0) + 0.2, 4.0)
+		var north_shown: Array = []
+		for stage_i in 3:
+			_update_town(6.1)
+			north_shown.append(int(town_plots[north_i]["shown"]))
+		var north_sign_text := ""
+		for label in town_plots[north_i]["sign"]:
+			north_sign_text = (label as Label3D).text
+		# walk the paved road: stand on a slab, step north, jump
+		player.position = Vector3(0.0, height_at(0.0, 8.0) + 0.6, 8.0)
+		player.velocity = Vector3.ZERO
+		for i in 40:
+			_physics_process(1.0 / 60.0)
+		var slab_y := player.position.y
+		_update_context_buttons()
+		check.call("scenario northroad stages %s specs=%d lamps=%d->%d slab_y=%.2f" \
+			% [str(north_shown), north_specs, nlamps_before,
+				streetlamps.size(), slab_y],
+			north_poor and north_started \
+			and int(town_plots[north_i]["state"]) == 2 \
+			and int(town_plots[north_i]["shown"]) == north_specs \
+			and north_shown[0] > 0 \
+			and north_shown[0] < north_shown[1] \
+			and north_shown[1] < north_shown[2] \
+			and north_sign_text.contains("完成") \
+			and streetlamps.size() == nlamps_before + 3 \
+			and slab_y > height_at(0.0, 8.0) - 0.2 \
+			and slab_y < height_at(0.0, 8.0) + 1.2 \
+			and not (shop_btn.visible \
+				and shop_btn.text.contains("北の道")))
+	else:
+		check.call("scenario northroad plot exists", false)
+	# ---- v0.168 scenario part 11: helper robot upgrade as
+	# played. Beside the owned robot -> upgrade button -> too
+	# poor -> pay -> parts appear, capacity 1200, button gone
+	# -> load past the old 600 cap -> picks up more -> full
+	# haul sold at the dock and charged.
+	robot_owned = true
+	robot_level = 0
+	if robot_up_parts:
+		robot_up_parts.visible = false
+	robot_mode = "collect"
+	robot_state = "seek"
+	robot_kg = 0.0
+	robot_contents.clear()
+	robot_battery = 100.0
+	robot_target = null
+	robot.position = Vector3(ROBOT_HOME.x,
+		height_at(ROBOT_HOME.x, ROBOT_HOME.y) + 0.12, ROBOT_HOME.y)
+	robot_yaw = -PI / 2.0
+	robot.rotation.y = robot_yaw
+	bag_kg = 0.0
+	money = 3000
+	player.position = Vector3(ROBOT_HOME.x + 2.6,
+		height_at(ROBOT_HOME.x + 2.6, ROBOT_HOME.y) + 0.2, ROBOT_HOME.y)
+	player.velocity = Vector3.ZERO
+	_update_context_buttons()
+	var up_poor_btn: bool = shop_btn.visible \
+		and shop_action == "robot_up" \
+		and shop_btn.text.contains("あと¥6000")
+	_press_shop_btn()
+	var up_poor: bool = up_poor_btn and money == 3000 \
+		and robot_level == 0
+	money = 10000
+	_update_context_buttons()
+	var up_btn: bool = shop_btn.visible \
+		and shop_btn.text.contains("ロボット改良")
+	_press_shop_btn()
+	_update_context_buttons()
+	var up_bought: bool = up_btn and money == 1000 \
+		and robot_level == 1 and robot_up_parts != null \
+		and robot_up_parts.visible \
+		and _robot_cap() == 1200.0 \
+		and _robot_drain_mult() == 0.5 \
+		and not (shop_btn.visible \
+			and shop_btn.text.contains("ロボット改良"))
+	robot_kg = 900.0
+	robot_contents = {"土": {"kg": 900.0, "yen": 1800}}
+	robot_battery = 80.0
+	robot_state = "seek"
+	var up_piece := _spawn_fragment(
+		robot.position + Vector3(1.6, 0.35, 0.0),
+		Color(0.52, 0.42, 0.3), Vector3.ZERO, 1.4)
+	up_piece.set_meta("rubble_kg", 400.0)
+	up_piece.set_meta("rubble_yen", 800)
+	up_piece.set_meta("rubble_material", "土")
+	up_piece.set_meta("rubble_born_frame",
+		Engine.get_physics_frames() - 100)
+	var up_money0 := money
+	var up_trips0 := robot_trips
+	var up_max_kg := robot_kg
+	for i in 3600:
+		_update_robot(1.0 / 30.0)
+		await get_tree().physics_frame
+		up_max_kg = maxf(up_max_kg, robot_kg)
+		if robot_trips > up_trips0 and robot_battery >= 90.0:
+			break
+	check.call("scenario robot upgrade: bought, 1200kg load sold (max %.0fkg, ¥%d -> ¥%d, batt %.0f%%)"
+		% [up_max_kg, up_money0, money, robot_battery],
+		up_poor and up_bought and up_max_kg > 1100.0
+		and robot_trips == up_trips0 + 1
+		and money > up_money0 + 1000
+		and robot_kg <= 0.05 and robot_battery >= 90.0)
+	# ---- v0.169 scenario part 12: east-front defence as
+	# played. Buy the Lv3 sensor at the equip shop -> night
+	# goblin at the east gate -> guard routes across town,
+	# sprays it -> goblin gone, guard routes back south.
+	money = 5000
+	bag_kg = 0.0
+	player.position = Vector3(GUARD_EQUIP_POS.x,
+		height_at(GUARD_EQUIP_POS.x, GUARD_EQUIP_POS.y + 4.2) + 0.2,
+		GUARD_EQUIP_POS.y + 4.2)
+	player.velocity = Vector3.ZERO
+	_update_context_buttons()
+	var east_poor: bool = shop_action == "guard_equip" \
+		and shop_btn.text.contains("東門センサー") \
+		and shop_btn.text.contains("あと¥7000")
+	_press_shop_btn()
+	east_poor = east_poor and guard_equip == 2 and money == 5000
+	money = 13000
+	_update_context_buttons()
+	_press_shop_btn()
+	_update_context_buttons()
+	var east_bought: bool = guard_equip == 3 and money == 1000 \
+		and guard_equip_parts.size() >= 9 \
+		and (guard_equip_parts[7] as Node3D).visible \
+		and shop_action != "guard_equip"
+	day_hour = 21.0
+	raid_night_done = true
+	for m in monsters:
+		(m["node"] as Node3D).queue_free()
+	monsters.clear()
+	raid_active = false
+	player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+	player.velocity = Vector3.ZERO
+	guard.position = Vector3(2.0, height_at(2.0, 33.4) + 0.03, 33.4)
+	guard_state = "patrol"
+	guard_water = 100.0
+	guard_battery = 100.0
+	guard_fire_t = 0.0
+	if not _plot_built("eastfence"):
+		for i in town_plots.size():
+			if String(town_plots[i]["kind"]) == "eastfence":
+				money = 8000
+				_start_build(i)
+				if not villagers.is_empty():
+					villagers[0]["build"] = i
+					(villagers[0]["node"] as Node3D).position = \
+						Vector3(33.0, height_at(33.0, 14.0) + 0.2, 14.0)
+				for stage_i in 3:
+					_update_town(6.1)
+	var east_gate := _gate_door("eastfence")
+	if not east_gate.is_empty():
+		east_gate["hp"] = 12
+		east_gate["broken"] = false
+		east_gate["open_frac"] = 0.0
+	_spawn_monster(Vector2(39.0, 14.0), "goblin", "east")
+	var east_shots0 := guard_shots
+	var east_max_x := guard.position.x
+	var gob_hp := 9
+	for i in 2400:
+		_update_guard(1.0 / 30.0)
+		_update_monsters(1.0 / 30.0)
+		east_max_x = maxf(east_max_x, guard.position.x)
+		gob_hp = 0 if monsters.is_empty() \
+			else int(monsters[0]["hp"])
+		if guard_shots >= east_shots0 + 2 and gob_hp < 9:
+			break
+	var east_fought: bool = east_max_x > 29.0 \
+		and guard_shots >= east_shots0 + 2 and gob_hp < 9
+	for m in monsters:
+		(m["node"] as Node3D).queue_free()
+	monsters.clear()
+	raid_active = false
+	day_hour = 10.0
+	guard_water = 100.0
+	guard_battery = 100.0
+	guard_state = "patrol"
+	var east_back := false
+	for i in 2400:
+		_update_guard(1.0 / 30.0)
+		if guard.position.x < 14.0 and guard.position.z > 30.0:
+			east_back = true
+			break
+	check.call("scenario east defence poor=%s bought=%s max_x=%.1f shots=%d gob_hp=%d back=%s guard=(%.1f,%.1f)" \
+		% [str(east_poor), str(east_bought), east_max_x,
+		guard_shots - east_shots0, gob_hp, str(east_back),
+		guard.position.x, guard.position.z],
+		east_poor and east_bought and east_fought and east_back)
+	tool_level = 0
 	day_hour = 10.0
 	set_physics_process(true)
 	player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
@@ -19332,6 +22052,464 @@ func _take_shot(place: String) -> void:
 			pitch = -0.30
 			_update_guide(0.0)
 			_update_context_buttons()
+		"robotbuy":
+			# v0.161: display robot at the yard dock with price
+			# board, overhead price label and the big buy button
+			robot_owned = false
+			robot_state = "display"
+			robot_kg = 0.0
+			robot_battery = 100.0
+			money = 15000
+			bag_kg = 0.0
+			bag_level = 1
+			tool_level = 1
+			robot_blink_t = 1.0
+			for m in mobs:
+				(m["node"] as Node3D).visible = false
+			for v in villagers:
+				(v["node"] as Node3D).visible = false
+			if help_label:
+				help_label.visible = false
+			robot.position = Vector3(ROBOT_HOME.x,
+				height_at(ROBOT_HOME.x, ROBOT_HOME.y) + 0.12, ROBOT_HOME.y)
+			robot_yaw = -PI / 2.0
+			robot.rotation.y = robot_yaw
+			_refresh_robot_label()
+			_pose_robot(0.016)
+			player.position = Vector3(ROBOT_HOME.x + 3.3,
+				height_at(ROBOT_HOME.x + 3.3, ROBOT_HOME.y + 1.1) + 0.2,
+				ROBOT_HOME.y + 1.1)
+			yaw = atan2(-(ROBOT_HOME.x - player.position.x),
+				-(ROBOT_HOME.y - player.position.z))
+			pitch = -0.3
+			_update_context_buttons()
+		"robotcollect":
+			# v0.161: owned robot mid-pickup, arm reaching for a
+			# rubble piece, heap in the hopper, status overhead
+			robot_owned = true
+			robot_mode = "collect"
+			robot_kg = 180.0
+			robot_contents = {"土": {"kg": 180.0, "yen": 360}}
+			robot_battery = 76.0
+			money = 3000
+			bag_level = 1
+			tool_level = 1
+			robot_blink_t = 1.0
+			for m in mobs:
+				(m["node"] as Node3D).visible = false
+			for v in villagers:
+				(v["node"] as Node3D).visible = false
+			if help_label:
+				help_label.visible = false
+			var rc := Vector2(10.0, 35.0)
+			robot.position = Vector3(rc.x, height_at(rc.x, rc.y) + 0.03, rc.y)
+			robot_yaw = -PI / 2.0  # face east toward the pieces
+			robot.rotation.y = robot_yaw
+			var piece_at := Vector3(rc.x + 1.25,
+				height_at(rc.x + 1.25, rc.y) + 0.55, rc.y)
+			var held := _spawn_fragment(piece_at,
+				Color(0.52, 0.42, 0.3), Vector3.ZERO, 1.3)
+			held.set_meta("rubble_kg", 6.0)
+			held.set_meta("rubble_yen", 12)
+			held.set_meta("rubble_material", "土")
+			held.set_meta("rubble_born_frame",
+				Engine.get_physics_frames() - 100)
+			held.gravity_scale = 0.0
+			held.collision_mask = 0
+			held.linear_velocity = Vector3.ZERO
+			for i in 6:
+				var fp := Vector3(rc.x + 1.15 + float(i % 3) * 0.55,
+					height_at(rc.x + 1.7, rc.y + 0.8) + 0.22,
+					rc.y + 0.8 + float(i / 3) * 0.5)
+				var frag := _spawn_fragment(fp,
+					Color(0.55, 0.46, 0.36), Vector3.ZERO, 1.0)
+				frag.set_meta("rubble_kg", 4.0)
+				frag.set_meta("rubble_yen", 8)
+				frag.set_meta("rubble_material", "土")
+				frag.set_meta("rubble_born_frame",
+					Engine.get_physics_frames() - 100)
+			robot_target = held
+			robot_state = "pickup"
+			robot_pick_t = 0.45
+			robot_pick_from = piece_at
+			_refresh_robot_label()
+			_pose_robot(0.016)
+			player.position = Vector3(rc.x + 3.5,
+				height_at(rc.x + 3.5, rc.y + 2.3) + 0.35, rc.y + 2.3)
+			yaw = atan2(-(rc.x + 0.3 - player.position.x),
+				-(rc.y - player.position.z))
+			pitch = -0.34
+			_update_context_buttons()
+		"robotsell":
+			# v0.161: full robot at the dock dumping into the yard,
+			# sale popup up, battery about to charge
+			robot_owned = true
+			robot_mode = "collect"
+			robot_kg = 420.0
+			robot_contents = {"土": {"kg": 420.0, "yen": 840}}
+			robot_battery = 42.0
+			robot_state = "dumping"
+			robot_dump_t = 0.45
+			robot_dump_kg0 = 600.0
+			money = 3000
+			bag_level = 1
+			tool_level = 1
+			robot_blink_t = 1.0
+			for m in mobs:
+				(m["node"] as Node3D).visible = false
+			for v in villagers:
+				(v["node"] as Node3D).visible = false
+			if help_label:
+				help_label.visible = false
+			robot.position = Vector3(ROBOT_HOME.x,
+				height_at(ROBOT_HOME.x, ROBOT_HOME.y) + 0.12, ROBOT_HOME.y)
+			robot_yaw = -PI / 2.0  # hopper toward the container
+			robot.rotation.y = robot_yaw
+			_refresh_robot_label()
+			_pose_robot(0.016)
+			if bag_popup_label:
+				bag_popup_label.text = "ロボット売却 +¥1,234"
+				bag_popup_label.visible = true
+			player.position = Vector3(ROBOT_HOME.x + 3.8,
+				height_at(ROBOT_HOME.x + 3.8, ROBOT_HOME.y + 1.6) + 0.2,
+				ROBOT_HOME.y + 1.6)
+			yaw = atan2(-(ROBOT_HOME.x - 0.6 - player.position.x),
+				-(ROBOT_HOME.y - player.position.z))
+			pitch = -0.3
+			_update_context_buttons()
+		"robotupbuy", "robotup":
+			# v0.168: upgrade button beside the owned robot, then
+			# the upgraded machine (side boxes + solar panel) with
+			# a 900 kg heap the old hopper could not hold
+			robot_owned = true
+			robot_mode = "collect"
+			robot_state = "seek"
+			robot_battery = 82.0
+			bag_kg = 0.0
+			bag_level = 1
+			tool_level = 1
+			robot_blink_t = 1.0
+			for m in mobs:
+				(m["node"] as Node3D).visible = false
+			for v in villagers:
+				(v["node"] as Node3D).visible = false
+			if help_label:
+				help_label.visible = false
+			robot.position = Vector3(ROBOT_HOME.x,
+				height_at(ROBOT_HOME.x, ROBOT_HOME.y) + 0.12, ROBOT_HOME.y)
+			robot_yaw = -PI / 2.0
+			robot.rotation.y = robot_yaw
+			if place == "robotupbuy":
+				robot_level = 0
+				robot_kg = 240.0
+				money = 10000
+			else:
+				robot_level = 1
+				robot_kg = 900.0
+				money = 1000
+			if robot_up_parts:
+				robot_up_parts.visible = robot_level >= 1
+			_refresh_robot_label()
+			_pose_robot(0.016)
+			# buy: front view close enough for the button;
+			# upgraded: rear-side view so hopper/panel/heap read
+			var rel := Vector2(2.6, 2.2) if place == "robotupbuy" \
+				else Vector2(3.0, 1.5)
+			player.position = Vector3(ROBOT_HOME.x + rel.x,
+				height_at(ROBOT_HOME.x + rel.x,
+					ROBOT_HOME.y + rel.y) + 0.55,
+				ROBOT_HOME.y + rel.y)
+			yaw = atan2(-(ROBOT_HOME.x - player.position.x),
+				-(ROBOT_HOME.y - player.position.z))
+			pitch = -0.3 if place == "robotupbuy" else -0.36
+			_update_context_buttons()
+		"plazabefore", "plaza", "plazaclose":
+			# v0.162 scenery: before (sign + open plaza from spawn
+			# side), after (paving/beds/benches/trees), close-up
+			if place != "plazabefore":
+				var pi := -1
+				for i in town_plots.size():
+					if String(town_plots[i]["kind"]) == "plaza":
+						pi = i
+				money = 9000
+				_start_build(pi)
+				for v in villagers:
+					if int(v.get("build", -1)) == pi:
+						(v["node"] as Node3D).position = Vector3(2.0,
+							height_at(2.0, 21.7) + 0.2, 21.7)
+				for stage_i in 3:
+					_update_town(6.1)
+			bag_kg = 0.0
+			bag_level = 1
+			if place == "plazaclose":
+				player.position = Vector3(-0.5, height_at(-0.5, 15.2) + 0.7, 15.2)
+				yaw = atan2(-(4.5 - player.position.x),
+					-(21.4 - player.position.z))
+				pitch = -0.3
+			else:
+				player.position = Vector3(9.5, height_at(9.5, 27.5) + 2.6, 27.5)
+				yaw = atan2(-(0.0 - player.position.x),
+					-(17.5 - player.position.z))
+				pitch = -0.22
+			_update_context_buttons()
+		"streetbefore", "street", "streetclose":
+			# v0.163 scenery stage 2: east road before/after,
+			# close-up of paving, flower bed and street tree
+			if place != "streetbefore":
+				var si := -1
+				for i in town_plots.size():
+					if String(town_plots[i]["kind"]) == "street":
+						si = i
+				money = 11000
+				_start_build(si)
+				for v in villagers:
+					if int(v.get("build", -1)) == si:
+						(v["node"] as Node3D).position = Vector3(9.5,
+							height_at(9.5, 20.5) + 0.2, 20.5)
+				for stage_i in 3:
+					_update_town(6.1)
+			bag_kg = 0.0
+			bag_level = 1
+			if place == "streetclose":
+				player.position = Vector3(8.6, height_at(8.6, 13.2) + 1.1, 13.2)
+				yaw = atan2(-(16.0 - player.position.x),
+					-(19.5 - player.position.z))
+				pitch = -0.3
+			else:
+				player.position = Vector3(-0.5, height_at(-0.5, 24.5) + 3.2, 24.5)
+				yaw = atan2(-(14.0 - player.position.x),
+					-(17.0 - player.position.z))
+				pitch = -0.2
+			_update_context_buttons()
+		"westbefore", "west", "westclose", "westnight":
+			# v0.164 scenery stage 3: west road before/after,
+			# close-up of paving/hedge/bed, night with new lamps
+			if place != "westbefore":
+				var wi := -1
+				for i in town_plots.size():
+					if String(town_plots[i]["kind"]) == "westroad":
+						wi = i
+				money = 12000
+				_start_build(wi)
+				for v in villagers:
+					if int(v.get("build", -1)) == wi:
+						(v["node"] as Node3D).position = Vector3(-9.0,
+							height_at(-9.0, 18.5) + 0.2, 18.5)
+				for stage_i in 3:
+					_update_town(6.1)
+			bag_kg = 0.0
+			bag_level = 1
+			if place == "westclose":
+				player.position = Vector3(-8.0, height_at(-8.0, 17.6) + 1.2, 17.6)
+				yaw = atan2(-(-14.0 - player.position.x),
+					-(13.0 - player.position.z))
+				pitch = -0.28
+			elif place == "westnight":
+				day_hour = 21.5
+				lamp_level = 1.0
+				_update_streetlamps(0.1)
+				player.position = Vector3(-2.0, height_at(-2.0, 22.5) + 2.4, 22.5)
+				yaw = atan2(-(-13.0 - player.position.x),
+					-(13.0 - player.position.z))
+				pitch = -0.18
+			else:
+				player.position = Vector3(1.5, height_at(1.5, 24.5) + 3.2, 24.5)
+				yaw = atan2(-(-12.0 - player.position.x),
+					-(13.5 - player.position.z))
+				pitch = -0.2
+			_update_context_buttons()
+		"northbefore", "north", "northclose", "northnight":
+			# v0.167 scenery stage 4: north road before/after,
+			# close-up of paving/hedge/bed, night with new lamps
+			if place != "northbefore":
+				var ni := -1
+				for i in town_plots.size():
+					if String(town_plots[i]["kind"]) == "northroad":
+						ni = i
+				money = 13000
+				_start_build(ni)
+				for v in villagers:
+					if int(v.get("build", -1)) == ni:
+						(v["node"] as Node3D).position = Vector3(0.0,
+							height_at(0.0, 4.0) + 0.2, 4.0)
+				for stage_i in 3:
+					_update_town(6.1)
+			bag_kg = 0.0
+			bag_level = 1
+			if place == "northclose":
+				player.position = Vector3(0.0, height_at(0.0, 10.5) + 1.0, 10.5)
+				yaw = atan2(-(0.5 - player.position.x),
+					-(-2.0 - player.position.z))
+				pitch = -0.3
+			elif place == "northnight":
+				day_hour = 21.5
+				lamp_level = 1.0
+				_update_streetlamps(0.1)
+				player.position = Vector3(1.5, height_at(1.5, 15.5) + 2.2, 15.5)
+				yaw = atan2(-(0.0 - player.position.x),
+					-(0.0 - player.position.z))
+				pitch = -0.18
+			else:
+				player.position = Vector3(6.5, height_at(6.5, 16.5) + 3.0, 16.5)
+				yaw = atan2(-(0.0 - player.position.x),
+					-(2.0 - player.position.z))
+				pitch = -0.2
+			_update_context_buttons()
+		"equipshop", "equipfight":
+			# v0.166: built equip shop with its goods and buy
+			# button; then the fully equipped guard spraying
+			for m in mobs:
+				(m["node"] as Node3D).visible = false
+			for v in villagers:
+				(v["node"] as Node3D).visible = false
+			if help_label:
+				help_label.visible = false
+			bag_kg = 0.0
+			bag_level = 1
+			tool_level = 1
+			var eqi := -1
+			for i in town_plots.size():
+				if String(town_plots[i]["kind"]) == "equipshop":
+					eqi = i
+			money = 40000
+			_start_build(eqi)
+			for v in villagers:
+				if int(v.get("build", -1)) == eqi:
+					(v["node"] as Node3D).position = Vector3(
+						GUARD_EQUIP_POS.x,
+						height_at(GUARD_EQUIP_POS.x,
+							GUARD_EQUIP_POS.y + 4.5) + 0.2,
+						GUARD_EQUIP_POS.y + 4.5)
+			for stage_i in 3:
+				_update_town(6.1)
+			guard_owned = true
+			guard_state = "patrol"
+			guard_water = 90.0
+			guard_battery = 90.0
+			if place == "equipshop":
+				guard_equip = 0
+				_apply_guard_equip()
+				guard.position = Vector3(GUARD_HOME.x,
+					height_at(GUARD_HOME.x, GUARD_HOME.y) + 0.12,
+					GUARD_HOME.y)
+				guard_yaw = PI
+				guard.rotation.y = guard_yaw
+				player.position = Vector3(GUARD_EQUIP_POS.x - 3.8,
+					height_at(GUARD_EQUIP_POS.x - 3.8,
+						GUARD_EQUIP_POS.y + 5.4) + 0.7,
+					GUARD_EQUIP_POS.y + 5.4)
+				yaw = atan2(-(GUARD_EQUIP_POS.x - player.position.x),
+					-(GUARD_EQUIP_POS.y - player.position.z))
+				pitch = -0.22
+			else:
+				guard_equip = 2
+				_apply_guard_equip()
+				guard.position = Vector3(2.0,
+					height_at(2.0, 33.4) + 0.03, 33.4)
+				guard_yaw = PI
+				guard.rotation.y = guard_yaw
+				day_hour = 19.8
+				raid_night_done = true
+				_spawn_monster(Vector2(2.0, 38.2), "slime", "south")
+				guard_fire_t = 0.0
+				_update_guard(0.016)
+				player.position = Vector3(-1.6,
+					height_at(-1.6, 30.2) + 0.6, 30.2)
+				yaw = atan2(-(2.2 - player.position.x),
+					-(35.0 - player.position.z))
+				pitch = -0.22
+			_refresh_guard_label()
+			_pose_guard(0.016)
+			_update_context_buttons()
+		"guardbuy", "guardfight":
+			# v0.165: display unit + buy button at the south gate,
+			# then owned unit spraying a slime outside the fence
+			for m in mobs:
+				(m["node"] as Node3D).visible = false
+			for v in villagers:
+				(v["node"] as Node3D).visible = false
+			if help_label:
+				help_label.visible = false
+			bag_kg = 0.0
+			bag_level = 1
+			tool_level = 1
+			if place == "guardbuy":
+				guard_owned = false
+				guard_state = "display"
+				guard_water = 100.0
+				guard_battery = 100.0
+				money = 20000
+				guard.position = Vector3(GUARD_HOME.x,
+					height_at(GUARD_HOME.x, GUARD_HOME.y) + 0.12,
+					GUARD_HOME.y)
+				guard_yaw = PI
+				guard.rotation.y = guard_yaw
+				_refresh_guard_label()
+				_pose_guard(0.016)
+				player.position = Vector3(GUARD_HOME.x + 2.7,
+					height_at(GUARD_HOME.x + 2.7, GUARD_HOME.y + 3.2) + 0.35,
+					GUARD_HOME.y + 3.2)
+				yaw = atan2(-(GUARD_HOME.x - player.position.x),
+					-(GUARD_HOME.y - player.position.z))
+				pitch = -0.3
+			else:
+				guard_owned = true
+				guard_state = "patrol"
+				guard_water = 85.0
+				guard_battery = 88.0
+				guard.position = Vector3(2.0,
+					height_at(2.0, 33.4) + 0.03, 33.4)
+				guard_yaw = PI
+				guard.rotation.y = guard_yaw
+				day_hour = 19.8
+				raid_night_done = true
+				_spawn_monster(Vector2(2.0, 38.2), "slime", "south")
+				guard_fire_t = 0.0
+				_update_guard(0.016)
+				_refresh_guard_label()
+				player.position = Vector3(-3.4,
+					height_at(-3.4, 29.4) + 0.7, 29.4)
+				yaw = atan2(-(2.0 - player.position.x),
+					-(36.0 - player.position.z))
+				pitch = -0.24
+			_update_context_buttons()
+		"guardeast":
+			# v0.169: Lv3 sensor guard spraying a goblin at the
+			# east gate, dish and label readable
+			for m in mobs:
+				(m["node"] as Node3D).visible = false
+			for v in villagers:
+				(v["node"] as Node3D).visible = false
+			if help_label:
+				help_label.visible = false
+			for veh in [dozer, tank, airship]:
+				if veh:
+					(veh as Node3D).visible = false
+			bag_kg = 0.0
+			bag_level = 1
+			tool_level = 1
+			guard_owned = true
+			guard_state = "patrol"
+			guard_equip = 3
+			_apply_guard_equip()
+			guard_water = 85.0
+			guard_battery = 88.0
+			guard.position = Vector3(33.0,
+				height_at(33.0, 2.0) + 0.03, 2.0)
+			guard_yaw = -PI / 2.0  # face east, toward the gate
+			guard.rotation.y = guard_yaw
+			day_hour = 17.6
+			raid_night_done = true
+			_spawn_monster(Vector2(38.5, 2.0), "goblin", "east")
+			guard_fire_t = 0.0
+			_update_guard(0.016)
+			_refresh_guard_label()
+			player.position = Vector3(28.6,
+				height_at(28.6, 7.8) + 1.0, 7.8)
+			yaw = atan2(-(37.5 - player.position.x),
+				-(1.5 - player.position.z))
+			pitch = -0.2
+			_update_context_buttons()
 		"vault":
 			player.position = Vector3(-54.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
@@ -19349,7 +22527,7 @@ func _take_shot(place: String) -> void:
 	if place.begins_with("sheep"):
 		_set_hand_views_visible(false)
 	if debug_label:
-		debug_label.text = "DEBUG v0.160 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.170 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			_step_material(player.position.x, player.position.z),
 			mobs.size(), fish.size()]
