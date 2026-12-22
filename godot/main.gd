@@ -1,4 +1,124 @@
 extends Node3D
+## v0.220 full inspection round (185th): island 553 +
+## planet 177 selftest PASS, shots spawn/spoon/guide/
+## initialshops/eaststreet/combat/mppanel/sheepfront.
+## Found: HUD "next" pointed at the tool shop before it
+## (or the bag shop) was built, contradicting the
+## build-then-buy sequence. HUD next now follows that
+## sequence. Known: spoon hole still reads as dark
+## triangular shards; guide dotted circle not visible
+## from spawn distance in the shot.
+## v0.219 multiplayer prototype stage 9 (184th): sheep
+## are shared. The villager owner (smallest sender id)
+## also owns the flock and broadcasts a 5 Hz snapshot
+## (id/pos/rot/mode/hp); guests hide and pause their own
+## sheep and show gliding mirrors with the trot cycle,
+## grazing/drinking head pitch and wool sway, so the
+## pastures never hold two flocks. A guest swinging at a
+## mirror sheep routes the hit to the owner, who applies
+## hp/launch/bleat; when the wool drops the owner sends
+## sheepwool and the hitter gets the yen. Owner leaving
+## hands the flock to the next id with the villagers.
+## Still simplified: explosion launches of mirror sheep
+## are not routed, and a guest's trough drinking waits
+## for the owner's flock to come drink.
+## v0.218 multiplayer prototype stage 8 (183rd): rubble
+## piles are shared. A dig already syncs the hole; now the
+## digger's island also broadcasts the actual pieces it
+## made (id/pos/vel/size/colour/kg/yen/material, batched
+## by a 4 Hz scan of new fragments) and other islands
+## spawn mirror pieces instead of rolling their own from
+## the remote dig, so one pile exists once. Anyone's bag
+## (or helper robot) can collect a mirror; the collection
+## broadcasts rubgone (or the leftover kg on a split) and
+## every other island removes/shrinks its copy, so the
+## same chunk cannot be sold twice. The state snapshot
+## carries current pieces for late joiners, and a leaving
+## peer's mirrors are cleared with its avatar/monsters.
+## Still simplified: simultaneous grabs of the same piece
+## can both credit before rubgone lands, and pieces that
+## expire/are culled locally vanish on mirrors only by
+## their own matching timer.
+## v0.217 multiplayer prototype stage 7 (182nd): villagers
+## are shared. The smallest sender id in the room owns the
+## villagers and broadcasts a 5 Hz snapshot (shirt, pose,
+## hp, down, working/plank); guests hide and pause their
+## own villagers and show gliding mirrors with a walk
+## cycle and hammer chop instead, so the town never has
+## two sets of residents. If the owner leaves, the next
+## id takes over and its villagers wake back up. Repair
+## completions (block and road) broadcast too, so a guest
+## island's broken parts really come back when the owner's
+## villager rebuilds them; a guest swinging at a mirror
+## villager routes the hit to the owner. Still unshared:
+## rubble piles; a guest raid's monsters do not chase the
+## mirror villagers (the owner AI knows its own people).
+## v0.216 multiplayer prototype stage 6 (181st): monsters
+## are shared. Whoever's raid spawns them owns them and
+## broadcasts a 5 Hz snapshot (id/kind/pos/hp); other
+## islands keep gliding mirrors that can still lunge at
+## the local player and make villagers flee. Hitting a
+## mirror (tool, explosion, guard robot) sends the hit
+## to the owner, who applies the damage and broadcasts
+## the death; the reward goes to whoever landed the
+## killing blow. Still unshared: villagers, rubble piles,
+## and a mirror does not hurt local villagers (the owner
+## AI only knows its own island's people).
+## v0.215 multiplayer prototype stage 5 (180th): remote
+## avatars get a real body - legs with shoes, both arms,
+## hair - and move like people: legs and arms swing with
+## the actual glide speed, the body bobs, and a received
+## dig makes the right arm raise and chop the held tool.
+## Still unshared: monsters, villagers, rubble piles.
+## v0.214 multiplayer prototype stage 4 (179th): town-desk
+## orders are shared like shop building (v0.213). Paying at
+## the 街づくり窓口 broadcasts the plot kind; other islands
+## start the same staged build without being charged again,
+## completion broadcasts too (receivers fast-forward through
+## the same _update_town path so lamps/gates/moat side
+## effects all happen), and the state snapshot now carries
+## building/finished town plots so a late joiner catches up.
+## Still unshared: monsters, villagers, rubble piles.
+## v0.213 multiplayer prototype stage 3 (178th): connection
+## polish + shared town. Remote avatars now glide between the
+## 10 Hz pose updates instead of teleporting, a peer silent
+## for 6 s is treated as disconnected (avatar removed, notice
+## shown; explicit leave announces too), and shop building is
+## shared: paying to build a shop broadcasts it, the other
+## islands start the same build without being charged again,
+## completion syncs, and a state snapshot (which shops stand)
+## is sent on connect and when a new peer appears so a late
+## joiner catches up. Money/bag/tools stay personal. Still
+## unshared: town-desk orders, monsters, villagers, rubble.
+## v0.212 multiplayer prototype stage 2 (177th): real transport.
+## Static hosting has no game server, so rooms relay through a
+## public MQTT broker over secure WebSocket (broker.emqx.io,
+## topic break-everything/v1/<room code>); the MQTT 3.1.1 client
+## (CONNECT/SUBSCRIBE/PUBLISH QoS0/PING) is implemented here in
+## GDScript. マルチ button (top right) opens the panel: 部屋を作る
+## shows a 6-char code to tell friends, コードで入る joins by code.
+## Pose (10 Hz) and digs go to the room; our own echo is dropped
+## by sender id. Honest limits: a public test broker (no account,
+## no guarantee, anyone who knows the code can join), no
+## anti-griefing/save yet - the proper version comes later.
+## Dev args --mp-url= --mp-room= --mp-autodig let two local
+## instances prove sync against a local broker.
+## v0.211 multiplayer prototype stage 1 (176th, user decision
+## 2026-12-22 night: unrestricted 4-player co-op, room code).
+## GitHub Pages/itch.io are static, so there is no game server:
+## the transport will be WebRTC peer-to-peer. This round builds
+## and tests the sync layer itself - JSON messages for player
+## pose (10 Hz), dig events and join/leave, remote avatars for
+## 2P-4P with name plates and held tool, and remote digs really
+## deforming this island's terrain/blocks via _explode. The
+## DEBUG line reports whether this build's platform exposes
+## WebRTCPeerConnection, which decides the next step (manual
+## code exchange vs a free signaling relay). No NPC stand-ins:
+## until two real browsers connect, nobody else is in the world.
+## Also: the west pavilions read as food stalls (counter +
+## canopy + lantern row); they are now open park gazebos with
+## benches and a plain pyramid roof, no counter. Guard label
+## shrunk/lowered so it stops covering the HUD (v0.210 note).
 ## v0.210 full inspection round (175th): island selftest
 ## found the north-front guard never firing - its route cut
 ## diagonally from (32.5,-12) to (28,-20) across the east
@@ -1224,6 +1344,46 @@ var guard_label_t := 0.0
 var guard_wheels: Array = []
 var guard_lamp_mat: StandardMaterial3D
 var guard_label: Label3D
+
+# v0.211 multiplayer sync layer (stage 1: messages + avatars)
+var mp_peers := {}          # peer_id -> {node, label, tool_mi, last_pos, slot}
+var mp_outbox: Array = []   # encoded messages awaiting a transport
+var mp_stats := {"sent": 0, "recv": 0, "dig_sent": 0, "dig_recv": 0,
+	"shop_recv": 0, "town_recv": 0, "mon_recv": 0, "vil_recv": 0,
+	"rub_sent": 0, "rub_recv": 0, "sheep_recv": 0}
+var mp_mon_seq := 0          # v0.216 monster id counter
+var mp_mon_send_t := 0.0     # v0.216 snapshot timer
+var mp_mon_sent_any := false # send one empty snapshot to clear mirrors
+var mp_vil_mirrors := {}     # v0.217 villager id -> mirror dict
+var mp_vil_send_t := 0.0     # v0.217 snapshot timer
+var mp_vil_seq := 0          # v0.217 villager id counter
+var mp_vil_guest := false    # v0.217 true while a peer owns villagers
+var mp_sheep_mirrors := {}   # v0.219 sheep id -> mirror dict
+var mp_sheep_send_t := 0.0   # v0.219 snapshot timer
+var mp_sheep_seq := 0        # v0.219 sheep id counter
+var mp_rub_seq := 0          # v0.218 rubble piece id counter
+var mp_rub_scan_t := 0.0     # v0.218 new-piece scan timer
+var mp_rub_known := {}       # v0.218 piece ids seen (own + mirrors)
+var mp_clock := 0.0          # seconds, for peer timeout (v0.213)
+var mp_send_t := 0.0
+var mp_room := ""           # room code once hosting/joining starts
+var mp_applying_remote := false  # re-entrancy guard for remote digs
+# v0.212 MQTT relay transport
+var mp_id := ""              # own sender id, drops our own echo
+var mp_ws: WebSocketPeer = null
+var mp_state := "未接続"      # 未接続/接続中/接続済/切断
+var mp_url := "wss://broker.emqx.io:8084/mqtt"
+var mp_buf := PackedByteArray()  # MQTT stream reassembly
+var mp_connect_sent := false
+var mp_ping_t := 0.0
+var mp_retry_t := 0.0
+var mp_autodig_t := -1.0     # dev: broadcast a dig after N sec
+var mp_btn: Button
+var mp_panel: PanelContainer
+var mp_status_label: Label
+var mp_code_edit: LineEdit
+const MP_COLORS := [Color(0.2, 0.5, 0.95), Color(0.9, 0.35, 0.25),
+	Color(0.25, 0.75, 0.35), Color(0.85, 0.6, 0.15)]
 var guard_equip := 0          # v0.166: 0 none, 1 nozzle, 2 tank+armour, 3 east, 4 north sensor
 var guard_hp := 100.0         # v0.174 durability; 0 = broken down
 var guard_smoke_t := 0.0      # smoke puff timer when damaged
@@ -1805,7 +1965,9 @@ func _update_sheep_bleats(delta: float) -> void:
 	sheep_bleat_timer = rng.randf_range(9.0, 17.0)
 	var nearest := 14.0
 	var found := false
-	for m in mobs:
+	# v0.219: as guest the bleat comes from a mirror sheep
+	var flock: Array = mp_sheep_mirrors.values() if mp_vil_guest else mobs
+	for m in flock:
 		if not m.has("wool_mats"):
 			continue  # surface sheep only, not underground mobs
 		var node: Node3D = m["node"]
@@ -4695,18 +4857,21 @@ func _shop_unlocked(kind: String) -> bool:
 			return false
 	return true
 
-func _start_shop_build(kind: String) -> void:
+func _start_shop_build(kind: String, remote_free := false) -> void:
 	if bool(shop_built[kind]) or shop_build_t.has(kind):
 		return
-	if not _shop_unlocked(kind):
+	if remote_free:
+		pass  # v0.213: a peer already paid; build here for free
+	elif not _shop_unlocked(kind):
 		_show_notice("先に前の店を建てよう（袋屋→道具屋→給油所→ポンプ屋）")
 		return
 	var cost := int(SHOP_DEFS[kind][1])
-	if money < cost:
+	if not remote_free and money < cost:
 		_show_notice("%sを建てるには¥%d。瓦礫を売ろう（今¥%d）" % [
 			SHOP_DEFS[kind][0], cost, money])
 		return
-	money -= cost
+	if not remote_free:
+		money -= cost
 	shop_build_t[kind] = 8.0
 	# scaffold poles at the plot; nearest villager comes to build
 	var pos := _shop_pos(kind)
@@ -4737,8 +4902,14 @@ func _start_shop_build(kind: String) -> void:
 	if not best.is_empty():
 		best["shop_job"] = kind
 		best["target"] = {}
-	_show_notice("%sの建築を頼んだ ¥%d。村人が建てている…" % [
-		SHOP_DEFS[kind][0], cost])
+	if remote_free:
+		_show_notice("相手が%sの建築を頼んだ。村人が建てている…" % \
+			SHOP_DEFS[kind][0])
+	else:
+		_show_notice("%sの建築を頼んだ ¥%d。村人が建てている…" % [
+			SHOP_DEFS[kind][0], cost])
+		if mp_room != "" and not mp_applying_remote:
+			_mp_send({"t": "shop", "kind": kind})
 	_update_hud()
 
 func _finish_shop_build(kind: String) -> void:
@@ -4755,6 +4926,8 @@ func _finish_shop_build(kind: String) -> void:
 		if String(v.get("shop_job", "")) == kind:
 			v.erase("shop_job")
 	_show_notice("%sが建った！買い物ができる" % SHOP_DEFS[kind][0])
+	if mp_room != "" and not mp_applying_remote:
+		_mp_send({"t": "shopdone", "kind": kind})
 	_update_hud()
 
 func _update_shop_builds(delta: float) -> void:
@@ -5414,14 +5587,17 @@ func _add_market_stall(xz: Vector2, canopy_c: Color) -> void:
 	var root := Node3D.new()
 	root.position = Vector3(xz.x, gy, xz.y)
 	add_child(root)
-	# counter is a real breakable wooden block; villagers rebuild it
-	var counter := _block(Vector3(xz.x, gy + 0.55, xz.y),
-		Vector3(2.6, 1.1, 1.0), Color(0.62, 0.42, 0.24), 1.5)
-	counter.set_meta("hardness", 2)
-	counter.set_meta("value", 80)
-	counter.set_meta("wood", true)
-	_register_rebuild(counter, counter.position,
-		Vector3(2.6, 1.1, 1.0), Color(0.62, 0.42, 0.24))
+	# v0.211: benches, not a shop counter - an open park gazebo.
+	# Each bench is a real breakable wooden block; villagers
+	# rebuild it like the old counter.
+	for bz in [-0.85, 0.85]:
+		var bench := _block(Vector3(xz.x, gy + 0.32, xz.y + bz),
+			Vector3(2.4, 0.42, 0.45), Color(0.62, 0.42, 0.24), 1.2)
+		bench.set_meta("hardness", 2)
+		bench.set_meta("value", 60)
+		bench.set_meta("wood", true)
+		_register_rebuild(bench, bench.position,
+			Vector3(2.4, 0.42, 0.45), Color(0.62, 0.42, 0.24))
 	# four posts and a slanted striped canopy
 	var post := CylinderMesh.new()
 	post.top_radius = 0.05
@@ -5430,22 +5606,26 @@ func _add_market_stall(xz: Vector2, canopy_c: Color) -> void:
 	for sx in [-1.25, 1.25]:
 		for sz in [-0.55, 0.55]:
 			_part(root, post, Vector3(sx, 1.25, sz), Color(0.45, 0.3, 0.16))
-	var canopy := BoxMesh.new()
-	canopy.size = Vector3(3.0, 0.12, 1.7)
-	var canopy_mi := _part(root, canopy, Vector3(0, 2.55, 0), canopy_c)
-	canopy_mi.rotation_degrees.x = -14.0
-	canopy_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	# plain pyramid roof (a slanted striped canopy read as a stall)
+	var roof := CylinderMesh.new()
+	roof.top_radius = 0.12
+	roof.bottom_radius = 2.05
+	roof.height = 0.95
+	roof.radial_segments = 4
+	var roof_mi := _part(root, roof, Vector3(0, 2.95, 0), canopy_c)
+	roof_mi.rotation_degrees.y = 45.0
+	roof_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	# paper lanterns under the roof edge
 	var lantern := SphereMesh.new()
 	lantern.radius = 0.19
 	lantern.height = 0.42
 	lantern.radial_segments = 10
 	lantern.rings = 6
-	for lx in [-1.0, 0.0, 1.0]:
+	for lx in [0.0]:
 		var lm := MeshInstance3D.new()
 		lm.mesh = lantern
 		lm.material_override = market_lantern_mat
-		lm.position = Vector3(lx, 2.18, 0.72)
+		lm.position = Vector3(lx, 2.3, 0.0)
 		lm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		root.add_child(lm)
 	market_stalls.append({"pos": Vector3(xz.x, gy, xz.y)})
@@ -7239,17 +7419,18 @@ func _refresh_plot_sign(i: int) -> void:
 			float(l3.get_meta("sign_scale", 0.46)),
 			float(l3.get_meta("sign_max_w", 4.0)))
 
-func _start_build(i: int) -> void:
+func _start_build(i: int, remote_free := false) -> void:
 	if i < 0 or i >= town_plots.size():
 		return
 	var plot: Dictionary = town_plots[i]
 	if int(plot["state"]) != 0:
 		return
-	if money < int(plot["cost"]):
+	if not remote_free and money < int(plot["cost"]):
 		_show_notice("%sの建築は¥%d。お金が足りない（¥%d）瓦礫を売ろう" % [
 			plot["name"], int(plot["cost"]), money])
 		return
-	money -= int(plot["cost"])
+	if not remote_free:
+		money -= int(plot["cost"])
 	plot["state"] = 1
 	plot["t"] = 0.0
 	(plot["scaffold"] as Node3D).visible = true
@@ -7267,8 +7448,14 @@ func _start_build(i: int) -> void:
 			best = v
 	if not best.is_empty():
 		best["build"] = i
-	_show_notice("%sの建築を頼んだ ¥%d。村人が足場を組んで建て始める" % [
-		plot["name"], int(plot["cost"])])
+	if remote_free:
+		_show_notice("相手が街づくり窓口で%sを発注した。村人が建てている…" % \
+			plot["name"])
+	else:
+		_show_notice("%sの建築を頼んだ ¥%d。村人が足場を組んで建て始める" % [
+			plot["name"], int(plot["cost"])])
+		if mp_room != "" and not mp_applying_remote:
+			_mp_send({"t": "town", "kind": String(plot["kind"])})
 	_refresh_plot_sign(i)
 	_update_hud()
 
@@ -7603,6 +7790,8 @@ func _update_town(delta: float) -> void:
 				if int(v.get("build", -1)) == i:
 					v["build"] = -1
 			town_built += 1
+			if mp_room != "" and not mp_applying_remote:
+				_mp_send({"t": "towndone", "kind": String(plot["kind"])})
 			if String(plot["kind"]) in ["house", "inn", "castle"]:
 				_add_villager((plot["pos"] as Vector2) + Vector2(0, 4.5),
 					Color(0.85, 0.45, 0.6))
@@ -7996,7 +8185,8 @@ func _spawn_monster(xz: Vector2, kind := "slime",
 		node.position = Vector3(xz.x, height_at(xz.x, xz.y), xz.y)
 		add_child(node)
 		monsters.append({"node": node, "hp": 9, "kind": "goblin",
-			"from": from,
+			"from": from, "mp_id": _mp_next_mon_id(), "remote": false,
+			"owner": "",
 			"phase": rng.randf_range(0, TAU), "attack_t": 0.0,
 			"vel": Vector3.ZERO, "bite_t": 0.0, "wet_t": 0.0})
 		return
@@ -8041,7 +8231,8 @@ func _spawn_monster(xz: Vector2, kind := "slime",
 	node.position = Vector3(xz.x, height_at(xz.x, xz.y), xz.y)
 	add_child(node)
 	monsters.append({"node": node, "hp": 6, "kind": "slime",
-		"from": from,
+		"from": from, "mp_id": _mp_next_mon_id(), "remote": false,
+		"owner": "",
 		"phase": rng.randf_range(0, TAU),
 		"attack_t": 0.0, "vel": Vector3.ZERO, "bite_t": 0.0, "wet_t": 0.0})
 
@@ -8212,6 +8403,21 @@ func _damage_monsters_at(center: Vector3, radius: float, power: int) -> void:
 		var node: Node3D = m["node"]
 		if node.position.distance_to(center) > radius + 1.4:
 			continue
+		if bool(m.get("remote", false)):
+			# v0.216: a mirror - the owner island keeps the
+			# real HP, so send the hit there and just show
+			# the knock here. Death/reward come back as
+			# mondead; the snapshot carries the new HP.
+			if mp_room != "":
+				_mp_send({"t": "monhit", "id": String(m["mp_id"]),
+					"pw": maxi(1, power)})
+			var push := node.position - center
+			push.y = 0.0
+			if push.length() > 0.01:
+				node.position += push.normalized() * 0.35
+			_play_sfx("crack", 1.5)
+			_show_notice("相手の島の魔物に当たった！")
+			continue
 		m["hp"] = int(m["hp"]) - maxi(1, power)
 		var away := node.position - center
 		away.y = 0.0
@@ -8226,11 +8432,17 @@ func _damage_monsters_at(center: Vector3, radius: float, power: int) -> void:
 				Color(0.35, 0.62, 0.28) if is_gob else Color(0.25, 0.85, 0.4),
 				Vector3(rng.randf_range(-2.5, 2.5), rng.randf_range(2.5, 5.0),
 					rng.randf_range(-2.5, 2.5)))
+		var dead_id := String(m.get("mp_id", ""))
 		node.queue_free()
 		monsters.remove_at(i)
 		monsters_defeated += 1
 		var reward := 250 if is_gob else 150
 		money += reward
+		if mp_room != "" and dead_id != "":
+			_mp_ensure_id()
+			_mp_send({"t": "mondead", "id": dead_id,
+				"kind": String(m.get("kind", "slime")),
+				"killer": mp_id, "bonus": 0})
 		if monsters.is_empty() and raid_active:
 			raid_active = false
 			money += 300
@@ -8259,6 +8471,42 @@ func _update_monsters(delta: float) -> void:
 			node.rotation.z = sin(float(m["phase"])) * 0.07
 		else:
 			node.scale = Vector3(1.0 + hop * 0.12, 1.0 - hop * 0.18, 1.0 + hop * 0.12)
+		if bool(m.get("remote", false)):
+			# v0.216 mirror: glide to the owner's snapshot,
+			# no local AI - but it is really here, so it
+			# lunges at this island's player and villagers
+			# flee from it. It does not hurt villagers:
+			# the owner AI only knows its own people.
+			var tgt: Vector3 = m.get("target_pos", node.position)
+			node.position = node.position.lerp(tgt,
+				clampf(delta * 8.0, 0.0, 1.0))
+			node.rotation.y = lerp_angle(node.rotation.y,
+				float(m.get("target_rot", node.rotation.y)),
+				clampf(delta * 8.0, 0.0, 1.0))
+			m["attack_t"] = maxf(0.0, float(m["attack_t"]) - delta)
+			m["lunge_t"] = maxf(0.0,
+				float(m.get("lunge_t", 0.0)) - delta)
+			node.rotation.x = -0.45 * sin(
+				float(m["lunge_t"]) / 0.35 * PI) \
+				if float(m["lunge_t"]) > 0.0 else 0.0
+			for v in villagers:
+				if bool(v.get("down", false)):
+					continue
+				var vn3: Node3D = v["node"]
+				var away3 := Vector2(vn3.position.x - node.position.x,
+					vn3.position.z - node.position.z)
+				if away3.length() < 9.0 and float(v["flee"]) <= 0.0:
+					v["flee"] = 2.6
+					v["flee_dir"] = atan2(away3.x, away3.y)
+			if float(m["attack_t"]) <= 0.0 and player \
+					and not riding_dozer and not riding_tank \
+					and not riding_airship \
+					and node.position.distance_to(player.position) < 1.9:
+				m["attack_t"] = 1.2
+				m["lunge_t"] = 0.35
+				_hurt_player(10.0 if is_gob else 6.0, node.position,
+					"ゴブリンにこん棒で殴られた" if is_gob else "魔物にぶつかられた")
+			continue
 		var vel: Vector3 = m["vel"]
 		if vel.length() > 0.5:  # knocked back by a hit
 			vel.y -= 22.0 * delta
@@ -8311,6 +8559,8 @@ func _update_monsters(delta: float) -> void:
 		if node.position.z < 35.0 and node.position.z > -23.0 \
 				and node.position.x < 35.0:
 			for v in villagers:
+				if mp_vil_guest:
+					break  # v0.217: mirrors are the owner's people
 				if bool(v.get("down", false)):
 					continue
 				var vn: Node3D = v["node"]
@@ -8805,6 +9055,8 @@ func _update_rubble_bag(delta: float) -> void:
 	for piece in fragments.duplicate():
 		if not is_instance_valid(piece) or not piece.has_meta("rubble_kg"):
 			continue
+		if piece.has_meta("mp_dup"):
+			continue  # v0.218 remote-dig duplicate; mirror is the real one
 		# let fresh fracture fly and land before the bag grabs it
 		if now - int(piece.get_meta("rubble_born_frame", 0)) < 27:
 			continue
@@ -8847,6 +9099,8 @@ func _update_rubble_bag(delta: float) -> void:
 			entry["yen"] = int(entry["yen"]) + yen
 			bag_contents[mat_name] = entry
 			rubble_collected += 1
+			# v0.218: tell the room, so no island sells it twice
+			_mp_rubble_taken(piece, float(piece.get_meta("rubble_kg")) if split_piece else 0.0)
 			if not split_piece:
 				fragments.erase(piece)
 				piece.queue_free()
@@ -9714,6 +9968,8 @@ func _robot_find_piece() -> RigidBody3D:
 	for piece in fragments:
 		if not is_instance_valid(piece) or not piece.has_meta("rubble_kg"):
 			continue
+		if piece.has_meta("mp_dup"):
+			continue  # v0.218 remote-dig duplicate
 		if piece.has_meta("sucking"):
 			continue  # the player's bag already has it
 		if now - int(piece.get_meta("rubble_born_frame", 0)) < 27:
@@ -9764,6 +10020,7 @@ func _robot_take_piece(piece: RigidBody3D) -> void:
 	else:
 		fragments.erase(piece)
 		piece.queue_free()
+	_mp_rubble_taken(piece, kg - take_kg if take_kg < kg - 0.001 else 0.0)
 	robot_kg += take_kg
 	var mat_name: String = robot_pick_material
 	var entry: Dictionary = robot_contents.get(mat_name,
@@ -10319,13 +10576,13 @@ func _build_guard() -> void:
 	guard_equip_parts.append(sensor_eye2)
 	guard_label = Label3D.new()
 	guard_label.font_size = 96
-	guard_label.pixel_size = 0.0019
+	guard_label.pixel_size = 0.0013
 	guard_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	guard_label.no_depth_test = true
 	guard_label.modulate = Color(0.85, 0.92, 1.0)
 	guard_label.outline_size = 16
 	guard_label.outline_modulate = Color(0.06, 0.08, 0.14)
-	guard_label.position = Vector3(0, 2.45, 0)
+	guard_label.position = Vector3(0, 2.15, 0)
 	if jp_font:
 		guard_label.font = jp_font
 	guard.add_child(guard_label)
@@ -12489,6 +12746,8 @@ func _wood_chip(pos: Vector3, color: Color, impulse: Vector3,
 	piece.set_meta("rubble_yen", maxi(1, int(round(kg * 3.0))))
 	piece.set_meta("rubble_material", "木")
 	piece.set_meta("rubble_born_frame", Engine.get_physics_frames())
+	if mp_applying_remote:
+		piece.set_meta("mp_dup", true)  # v0.218 owner's copy comes by rub
 	fragments.append(piece)
 	_cull_fragments(420)
 	# weakref: the piece is usually collected into the bag and
@@ -14558,6 +14817,7 @@ func _build_mobs() -> void:
 			var rad := sqrt(rng.randf()) * 6.5
 			var pos := home + Vector2(cos(ang), sin(ang)) * rad
 			var built := _sheep()
+			mp_sheep_seq += 1
 			var mob: Node3D = built["node"]
 			mob.position = Vector3(pos.x, height_at(pos.x, pos.y), pos.y)
 			mob.rotation.y = rng.randf_range(0.0, TAU)
@@ -14568,7 +14828,8 @@ func _build_mobs() -> void:
 				"dir": rng.randf_range(0, TAU),
 				"timer": rng.randf_range(1, 4),
 				"vel": Vector3.ZERO, "phase": rng.randf_range(0, TAU),
-				"home": home, "home_radius": 10.0, "hp": 12.0})
+				"home": home, "home_radius": 10.0, "hp": 12.0,
+				"mp_sid": mp_sheep_seq})
 
 
 # ---------- police & wanted level (v0.073) ----------
@@ -16701,7 +16962,9 @@ func _add_villager(home: Vector2, shirt: Color) -> void:
 	var node: Node3D = built["node"]
 	node.position = Vector3(home.x, height_at(home.x, home.y), home.y)
 	add_child(node)
-	villagers.append({"node": node, "legs": built["legs"], "arms": built["arms"],
+	mp_vil_seq += 1
+	villagers.append({"mp_vid": mp_vil_seq,
+		"node": node, "legs": built["legs"], "arms": built["arms"],
 		"plank": built["plank"], "scaffold": built["scaffold"],
 		"head": built["head"], "eyes": built["eyes"],
 		"blink_t": rng.randf_range(1.5, 4.5), "look_yaw": 0.0, "look_pitch": 0.0,
@@ -16751,6 +17014,74 @@ func _assign_rebuild_job(v: Dictionary) -> bool:
 	v["stand"] = Vector3(tp.x + out.x, 0, tp.z + out.y)
 	return true
 
+# v0.217: one rebuild completion, shared by the local
+# villager and by a peer owner's "rebuilt" broadcast
+func _finish_rebuild(target: Dictionary) -> void:
+	var tp2: Vector3 = target["pos"]
+	var size: Vector3 = target["size"]
+	var color: Color = target["color"]
+	var nb := _block(tp2, size, color, 1.0)
+	nb.rotation.y = float(target.get("rot_y", 0.0))
+	nb.set_meta("hardness", int(target["hardness"]))
+	nb.set_meta("value", int(target.get("value", 45)))
+	if bool(target["wood"]):
+		nb.set_meta("wood", true)
+	# roles come back with the part (v0.052): a rebuilt
+	# dam timber counts toward the dam again, a rebuilt
+	# pump refuels (and can burn) again
+	var kind := str(target.get("kind", "house"))
+	if kind == "dam":
+		nb.set_meta("dam", true)
+		dam_broken = maxi(0, dam_broken - 1)
+		if dam_broken == 0:
+			_show_notice("村人がダムを建て直した。ダム湖がまたたまっていく")
+	elif kind == "pump":
+		nb.set_meta("pump", true)
+		nb.set_meta("fire_grace_until", Time.get_ticks_msec() + 30000)
+		fuel_pumps.append(nb)
+		_show_notice("村人が給油ポンプを建て直した。給油できる")
+	elif kind == "jerrycan":
+		nb.set_meta("jerrycan", true)
+		nb.set_meta("fire_grace_until", Time.get_ticks_msec() + 30000)
+	elif kind == "streetlamp":
+		var li2 := int(target.get("lamp", -1))
+		nb.set_meta("streetlamp", li2)
+		if lamp_pole_mesh:
+			(nb.get_child(1) as MeshInstance3D).mesh = lamp_pole_mesh
+		_restore_streetlamp(li2)
+	elif kind == "plaza_tree":
+		nb.set_meta("plaza_tree", true)
+		_attach_plaza_canopy(nb)
+		_show_notice("村人が街路樹を植え直した")
+	elif kind == "mortar":
+		var mi2 := int(target.get("mortar", -1))
+		nb.set_meta("mortar", mi2)
+		nb.rotation.z = float(target.get("tilt", 0.0))
+		if mortar_tube_mesh:
+			(nb.get_child(1) as MeshInstance3D).mesh = mortar_tube_mesh
+		_restore_mortar(mi2)
+	if bool(target.get("anchored", false)):
+		nb.set_meta("anchored", true)
+	if String(target.get("material", "")) != "":
+		nb.set_meta("material",
+			String(target["material"]))
+	if int(target.get("plot_idx", -1)) >= 0:
+		nb.set_meta("plot_idx",
+			int(target["plot_idx"]))
+		plot_blocks.append(nb)
+	if String(target.get("plot_kind", "")) != "":
+		# v0.187: landmark part back in place
+		nb.set_meta("plot_kind",
+			String(target["plot_kind"]))
+		nb.set_meta("plot_home",
+			target.get("plot_home", tp2))
+		if not plot_blocks.has(nb):
+			plot_blocks.append(nb)
+	_register_rebuild(nb, tp2, size, color)
+	blocks_rebuilt += 1
+	if blocks_rebuilt == 1:
+		_show_notice("村人が壊れた家やダムを建て直し始めた。壊し続けると追いつかない")
+
 func _update_villagers(delta: float) -> void:
 	# broken house parts queue up; builders take the lowest ready part
 	# first (foundation, walls, then roof), walk to it, hammer a few
@@ -16777,6 +17108,8 @@ func _update_villagers(delta: float) -> void:
 			for label in set0["labels"]:
 				if is_instance_valid(label) and not (label as Label3D).has_meta("keep_hidden"):
 					(label as Label3D).visible = not hide
+	if mp_vil_guest:
+		return  # v0.217: owner's mirrors walk here instead
 	for v in villagers:
 		if bool(v.get("down", false)):
 			continue
@@ -16868,6 +17201,7 @@ func _update_villagers(delta: float) -> void:
 					v["work_t"] = float(v["work_t"]) + delta
 					if float(v["work_t"]) >= 2.2 and String(target.get("kind", "")) == "road":
 						_repair_road(target)
+						_mp_broadcast_rebuilt(target)
 						blocks_rebuilt += 1
 						_show_notice("村人が掘れた道を埋め直した")
 						v["target"] = {}
@@ -16875,69 +17209,8 @@ func _update_villagers(delta: float) -> void:
 						scaffold.visible = false
 						(v["plank"] as MeshInstance3D).visible = false
 					elif float(v["work_t"]) >= 2.2:
-						var size: Vector3 = target["size"]
-						var color: Color = target["color"]
-						var nb := _block(tp2, size, color, 1.0)
-						nb.rotation.y = float(target.get("rot_y", 0.0))
-						nb.set_meta("hardness", int(target["hardness"]))
-						nb.set_meta("value", int(target.get("value", 45)))
-						if bool(target["wood"]):
-							nb.set_meta("wood", true)
-						# roles come back with the part (v0.052): a rebuilt
-						# dam timber counts toward the dam again, a rebuilt
-						# pump refuels (and can burn) again
-						var kind := str(target.get("kind", "house"))
-						if kind == "dam":
-							nb.set_meta("dam", true)
-							dam_broken = maxi(0, dam_broken - 1)
-							if dam_broken == 0:
-								_show_notice("村人がダムを建て直した。ダム湖がまたたまっていく")
-						elif kind == "pump":
-							nb.set_meta("pump", true)
-							nb.set_meta("fire_grace_until", Time.get_ticks_msec() + 30000)
-							fuel_pumps.append(nb)
-							_show_notice("村人が給油ポンプを建て直した。給油できる")
-						elif kind == "jerrycan":
-							nb.set_meta("jerrycan", true)
-							nb.set_meta("fire_grace_until", Time.get_ticks_msec() + 30000)
-						elif kind == "streetlamp":
-							var li2 := int(target.get("lamp", -1))
-							nb.set_meta("streetlamp", li2)
-							if lamp_pole_mesh:
-								(nb.get_child(1) as MeshInstance3D).mesh = lamp_pole_mesh
-							_restore_streetlamp(li2)
-						elif kind == "plaza_tree":
-							nb.set_meta("plaza_tree", true)
-							_attach_plaza_canopy(nb)
-							_show_notice("村人が街路樹を植え直した")
-						elif kind == "mortar":
-							var mi2 := int(target.get("mortar", -1))
-							nb.set_meta("mortar", mi2)
-							nb.rotation.z = float(target.get("tilt", 0.0))
-							if mortar_tube_mesh:
-								(nb.get_child(1) as MeshInstance3D).mesh = mortar_tube_mesh
-							_restore_mortar(mi2)
-						if bool(target.get("anchored", false)):
-							nb.set_meta("anchored", true)
-						if String(target.get("material", "")) != "":
-							nb.set_meta("material",
-								String(target["material"]))
-						if int(target.get("plot_idx", -1)) >= 0:
-							nb.set_meta("plot_idx",
-								int(target["plot_idx"]))
-							plot_blocks.append(nb)
-						if String(target.get("plot_kind", "")) != "":
-							# v0.187: landmark part back in place
-							nb.set_meta("plot_kind",
-								String(target["plot_kind"]))
-							nb.set_meta("plot_home",
-								target.get("plot_home", tp2))
-							if not plot_blocks.has(nb):
-								plot_blocks.append(nb)
-						_register_rebuild(nb, tp2, size, color)
-						blocks_rebuilt += 1
-						if blocks_rebuilt == 1:
-							_show_notice("村人が壊れた家やダムを建て直し始めた。壊し続けると追いつかない")
+						_finish_rebuild(target)
+						_mp_broadcast_rebuilt(target)
 						v["target"] = {}
 						v["work_t"] = 0.0
 						scaffold.visible = false
@@ -17104,6 +17377,8 @@ func _update_villagers(delta: float) -> void:
 # selftest can step it deterministically.
 func _update_sheep(delta: float, tsec: float) -> void:
 	for m in mobs:
+		if mp_vil_guest and m.has("wool_mats"):
+			continue  # v0.219: owner's mirrors graze here
 		var node: Node3D = m["node"]
 		var vel: Vector3 = m["vel"]
 		if vel.length() > 0.5:
@@ -17460,7 +17735,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.210 起動中…"
+	debug_label.text = "DEBUG v0.220 起動中…"
 	layer.add_child(debug_label)
 	# v0.188: the centre + IS the aim (user correction) - tap/hold
 	# starts digging, the crosshair point is what gets dug. Its
@@ -17665,6 +17940,79 @@ func _build_hud() -> void:
 	if jp_font: bag_popup_label.add_theme_font_override("font", jp_font)
 	bag_popup_label.visible = false
 	layer.add_child(bag_popup_label)
+
+	# v0.212 multiplayer panel: マルチ button under 惑星試作 opens
+	# host/join by room code. Buttons go through the same direct
+	# finger-rect hit test as every other button (v0.188).
+	mp_btn = Button.new()
+	mp_btn.text = "マルチ"
+	mp_btn.custom_minimum_size = Vector2(130, 58)
+	mp_btn.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	mp_btn.position = Vector2(-146, 76)
+	mp_btn.pressed.connect(func() -> void:
+		mp_panel.visible = not mp_panel.visible
+		_mp_refresh_panel())
+	if jp_font: mp_btn.add_theme_font_override("font", jp_font)
+	layer.add_child(mp_btn)
+	mp_panel = PanelContainer.new()
+	mp_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	mp_panel.position = Vector2(-316, 142)
+	mp_panel.custom_minimum_size = Vector2(300, 0)
+	var mp_bg := StyleBoxFlat.new()
+	mp_bg.bg_color = Color(0.05, 0.08, 0.12, 0.92)
+	mp_bg.set_corner_radius_all(12)
+	mp_bg.set_border_width_all(2)
+	mp_bg.border_color = Color(0.5, 0.75, 1.0)
+	mp_bg.content_margin_left = 14
+	mp_bg.content_margin_right = 14
+	mp_bg.content_margin_top = 12
+	mp_bg.content_margin_bottom = 12
+	mp_panel.add_theme_stylebox_override("panel", mp_bg)
+	var mp_vbox := VBoxContainer.new()
+	mp_vbox.add_theme_constant_override("separation", 10)
+	mp_panel.add_child(mp_vbox)
+	mp_status_label = Label.new()
+	mp_status_label.text = "マルチプレイ（試作）\n部屋を作ってコードを友達に教えるか、\nコードを入れて入る。最大4人。"
+	mp_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	mp_status_label.add_theme_font_size_override("font_size", 18)
+	if jp_font: mp_status_label.add_theme_font_override("font", jp_font)
+	mp_vbox.add_child(mp_status_label)
+	var mp_host_btn := Button.new()
+	mp_host_btn.text = "部屋を作る"
+	mp_host_btn.custom_minimum_size = Vector2(0, 58)
+	mp_host_btn.add_theme_font_size_override("font_size", 22)
+	mp_host_btn.pressed.connect(func() -> void:
+		_mp_start(_mp_make_room_code()))
+	if jp_font: mp_host_btn.add_theme_font_override("font", jp_font)
+	mp_vbox.add_child(mp_host_btn)
+	mp_code_edit = LineEdit.new()
+	mp_code_edit.placeholder_text = "部屋コード（6文字）"
+	mp_code_edit.max_length = 6
+	mp_code_edit.custom_minimum_size = Vector2(0, 54)
+	mp_code_edit.add_theme_font_size_override("font_size", 24)
+	if jp_font: mp_code_edit.add_theme_font_override("font", jp_font)
+	mp_vbox.add_child(mp_code_edit)
+	var mp_join_btn := Button.new()
+	mp_join_btn.text = "コードで入る"
+	mp_join_btn.custom_minimum_size = Vector2(0, 58)
+	mp_join_btn.add_theme_font_size_override("font_size", 22)
+	mp_join_btn.pressed.connect(func() -> void:
+		var code := mp_code_edit.text.strip_edges().to_upper()
+		if code.length() == 6:
+			_mp_start(code)
+		else:
+			_show_notice("部屋コードは6文字だよ"))
+	if jp_font: mp_join_btn.add_theme_font_override("font", jp_font)
+	mp_vbox.add_child(mp_join_btn)
+	var mp_leave_btn := Button.new()
+	mp_leave_btn.text = "部屋を出る"
+	mp_leave_btn.custom_minimum_size = Vector2(0, 52)
+	mp_leave_btn.add_theme_font_size_override("font_size", 20)
+	mp_leave_btn.pressed.connect(func() -> void: _mp_leave())
+	if jp_font: mp_leave_btn.add_theme_font_override("font", jp_font)
+	mp_vbox.add_child(mp_leave_btn)
+	mp_panel.visible = false
+	layer.add_child(mp_panel)
 	_wire_touch_buttons(layer)
 	_refresh_hotbar()
 
@@ -18017,7 +18365,15 @@ func _update_hud() -> void:
 	_refresh_hotbar()
 	var tool: Dictionary = TOOLS[tool_level]
 	var next_text := ""
-	if tool_level + 1 < TOOLS.size():
+	# v0.220 inspection: "next" must follow the build-then-buy
+	# sequence; naming the tool shop before it exists misleads.
+	if not bool(shop_built.get("bag", false)):
+		next_text = "　次: 袋屋を建てる ¥10"
+	elif bag_level == 0:
+		next_text = "　次: %s ¥%d（袋屋）" % [BAGS[1]["name"], int(BAGS[1]["cost"])]
+	elif not bool(shop_built.get("tool", false)):
+		next_text = "　次: 道具屋を建てる ¥50"
+	elif tool_level + 1 < TOOLS.size():
 		next_text = "　次: %s ¥%d（道具屋）" % [TOOLS[tool_level + 1]["name"], TOOLS[tool_level + 1]["cost"]]
 	var place := "地上"
 	if player and player.position.y < -2.0:
@@ -18275,6 +18631,8 @@ func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3,
 	mesh.material_override = mat
 	body.add_child(mesh)
 	add_child(body)
+	if mp_applying_remote:
+		body.set_meta("mp_dup", true)  # v0.218 owner's copy comes by rub
 	fragments.append(body)
 	_cull_fragments(260)
 	body.apply_central_impulse(impulse)
@@ -18336,6 +18694,11 @@ func _chunk_mesh(size: Vector3) -> ArrayMesh:
 func _fracture_block(body: RigidBody3D, center: Vector3,
 		yen_per_kg := 4.0, kg_per_m3 := 10.0, material := "",
 		power := 3) -> int:
+	# v0.218: a remote dig breaks the same blocks here, but
+	# its rubble arrives as the digger's real pieces (rub
+	# messages); fracturing locally too would double the pile
+	if mp_applying_remote:
+		return 0
 	if material == "":
 		material = "土" if yen_per_kg <= 2.0 else ("木" if yen_per_kg <= 3.0 \
 			else ("石" if yen_per_kg <= 4.0 else "金属・鉱石"))
@@ -18631,6 +18994,8 @@ func _smash_hit(from: Vector3, dir: Vector3,
 	# v0.208: villagers and sheep react to being hit too -
 	# the swing lands on them instead of digging behind them
 	for v in villagers:
+		if mp_vil_guest:
+			break  # v0.217: own villagers hidden; mirrors below
 		if bool(v.get("down", false)):
 			continue
 		var vnode: Node3D = v["node"]
@@ -18643,7 +19008,28 @@ func _smash_hit(from: Vector3, dir: Vector3,
 			_hurt_villager(v, 3.0 + float(tool["power"]) * 2.0,
 				player.position, "住民を叩いてしまった")
 			return
+	# v0.217: swinging at a mirror villager routes the hit
+	# to the owner island, which applies hp/flee/death
+	for vid in mp_vil_mirrors.keys():
+		var mir: Dictionary = mp_vil_mirrors[vid]
+		if bool(mir.get("down", false)):
+			continue
+		var mnode: Node3D = mir["node"]
+		var mrel := mnode.position + Vector3(0, 0.9, 0) - from
+		var malong := mrel.dot(dir)
+		if malong > 0.0 and malong < reach + 0.4 and \
+				(from + dir * malong).distance_to(
+				mnode.position + Vector3(0, 0.9, 0)) < (0.5 if steep_dig else 1.1):
+			_land_recoil(recoil * 0.7)
+			_mp_send({"t": "vilhit", "id": int(vid),
+				"amt": 3.0 + float(tool["power"]) * 2.0,
+				"p": [player.position.x, player.position.y,
+					player.position.z]})
+			_show_notice("住民を叩いてしまった")
+			return
 	for sm in mobs:
+		if mp_vil_guest:
+			break  # v0.219: own sheep hidden; mirrors below
 		if not sm.has("wool_mats"):
 			continue
 		var snode: Node3D = sm["node"]
@@ -18666,6 +19052,24 @@ func _smash_hit(from: Vector3, dir: Vector3,
 			else:
 				_show_notice("羊が「メェー！」と鳴いて跳ねた（あと%d）" % int(float(sm["hp"])))
 			_update_hud()
+			return
+	# v0.219: swinging at a mirror sheep routes the hit to
+	# the owner island, which applies hp/launch/wool yen
+	for sid in mp_sheep_mirrors.keys():
+		var smir: Dictionary = mp_sheep_mirrors[sid]
+		var smnode: Node3D = smir["node"]
+		var smrel := smnode.position + Vector3(0, 0.55, 0) - from
+		var smalong := smrel.dot(dir)
+		if smalong > 0.0 and smalong < reach + 0.4 and \
+				(from + dir * smalong).distance_to(
+				smnode.position + Vector3(0, 0.55, 0)) < (0.5 if steep_dig else 1.2):
+			_land_recoil(recoil * 0.7)
+			_mp_send({"t": "sheephit", "id": int(sid),
+				"amt": 2.0 + float(tool["power"]) * 2.0,
+				"p": [player.position.x, player.position.y,
+					player.position.z]})
+			_play_sfx("bleat", 1.2)
+			_show_notice("羊が「メェー！」と鳴いて跳ねた")
 			return
 	# v0.202: vehicles are solid targets too (display units chip)
 	for vkind in ["dozer", "tank", "airship"]:
@@ -18750,6 +19154,8 @@ func _smash_hit(from: Vector3, dir: Vector3,
 	_land_recoil(recoil)
 	_explode(center, radius, int(tool["power"]), swing_level, dig_yaw,
 		hit.get("normal", Vector3.UP))
+	_mp_broadcast_dig(center, radius, int(tool["power"]), swing_level,
+		dig_yaw, hit.get("normal", Vector3.UP))
 
 func _explode(center: Vector3, radius: float, power: int = 99,
 		tool_idx := -1, facing := 0.0,
@@ -20030,7 +20436,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.210 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.220 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -20048,6 +20454,7 @@ func _physics_process(delta: float) -> void:
 			int(get_viewport().get_visible_rect().size.y),
 			ProjectSettings.get_setting("rendering/renderer/rendering_method"),
 			RenderingServer.get_video_adapter_name()]
+		debug_label.text += "\nMP 部屋:%s %s 相手%d人 送信%d 受信%d 掘削送%d 受%d" % [mp_room if mp_room != "" else "なし", mp_state, mp_peers.size(), int(mp_stats["sent"]), int(mp_stats["recv"]), int(mp_stats["dig_sent"]), int(mp_stats["dig_recv"])]
 		if not debug_errors.is_empty():
 			debug_label.text += "\n" + str(debug_errors[debug_errors.size() - 1])
 	_update_daynight(delta)
@@ -20103,10 +20510,1253 @@ func _physics_process(delta: float) -> void:
 		pitch = clampf(pitch - delta * 1.4, -1.35, 1.35)
 	# sheep walk / graze / watch / fly (v0.143)
 	_update_sheep(delta, tsec)
+	_mp_tick(delta)
+
+
+# ---------- multiplayer sync layer (v0.211 stage 1) ----------
+func _mp_webrtc_available() -> bool:
+	return ClassDB.class_exists("WebRTCPeerConnection")
+
+func _mp_make_room_code() -> String:
+	# 6 chars, no look-alikes; the code names the room, the
+	# signaling exchange itself is the next stage's work.
+	var chars := "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+	var code := ""
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	for i in 6:
+		code += chars[rng.randi_range(0, chars.length() - 1)]
+	mp_room = code
+	return code
+
+func _mp_ensure_id() -> void:
+	if mp_id == "":
+		var rng := RandomNumberGenerator.new()
+		rng.randomize()
+		mp_id = "%08x" % rng.randi()
+
+func _mp_topic() -> String:
+	return "break-everything/v1/" + mp_room
+
+func _mp_refresh_panel() -> void:
+	if mp_status_label == null:
+		return
+	if mp_room == "":
+		mp_status_label.text = "マルチプレイ（試作）\n部屋を作ってコードを友達に教えるか、\nコードを入れて入る。最大4人。"
+	else:
+		mp_status_label.text = "部屋コード：%s\n状態：%s　相手：%d人\nこのコードを友達に教えてね" % [mp_room, mp_state, mp_peers.size()]
+
+func _mp_start(code: String) -> void:
+	_mp_ensure_id()
+	mp_room = code.to_upper()
+	if mp_ws != null:
+		mp_ws.close()
+	mp_ws = WebSocketPeer.new()
+	mp_ws.supported_protocols = PackedStringArray(["mqtt"])
+	mp_buf = PackedByteArray()
+	mp_connect_sent = false
+	mp_state = "接続中"
+	var err := mp_ws.connect_to_url(mp_url)
+	if err != OK:
+		mp_state = "切断"
+		mp_retry_t = 5.0
+	_show_notice("マルチ：部屋 %s に接続中…" % mp_room)
+	print("MP start room=%s url=%s err=%d" % [mp_room, mp_url, err])
+	_mp_refresh_panel()
+
+func _mp_leave() -> void:
+	if mp_room != "" and mp_state == "接続済":
+		_mp_send({"t": "leave"})
+	if mp_ws != null:
+		mp_ws.close()
+		mp_ws = null
+	for pid in mp_peers.keys():
+		_mp_remove_peer(pid)
+	_mp_set_vil_guest(false)
+	mp_room = ""
+	mp_state = "未接続"
+	_show_notice("マルチ：部屋を出た")
+	_mp_refresh_panel()
+
+# --- MQTT 3.1.1 minimal client (QoS 0) over WebSocket ---
+func _mqtt_len(n: int) -> PackedByteArray:
+	var out := PackedByteArray()
+	var v := n
+	while true:
+		var b := v % 128
+		v = v / 128
+		if v > 0:
+			b = b | 0x80
+		out.append(b)
+		if v == 0:
+			break
+	return out
+
+func _mqtt_str(text: String) -> PackedByteArray:
+	var raw := text.to_utf8_buffer()
+	var out := PackedByteArray()
+	out.append((raw.size() >> 8) & 0xff)
+	out.append(raw.size() & 0xff)
+	out.append_array(raw)
+	return out
+
+func _mqtt_packet(kind: int, body: PackedByteArray) -> PackedByteArray:
+	var out := PackedByteArray()
+	out.append(kind)
+	out.append_array(_mqtt_len(body.size()))
+	out.append_array(body)
+	return out
+
+func _mqtt_connect_packet() -> PackedByteArray:
+	var body := PackedByteArray()
+	body.append_array(_mqtt_str("MQTT"))
+	body.append(4)      # protocol level 3.1.1
+	body.append(0x02)   # clean session
+	body.append(0)
+	body.append(60)     # keepalive seconds
+	body.append_array(_mqtt_str("be-" + mp_id))
+	return _mqtt_packet(0x10, body)
+
+func _mqtt_subscribe_packet(topic: String) -> PackedByteArray:
+	var body := PackedByteArray()
+	body.append(0)
+	body.append(1)      # packet id
+	body.append_array(_mqtt_str(topic))
+	body.append(0)      # QoS 0
+	return _mqtt_packet(0x82, body)
+
+func _mqtt_publish_packet(topic: String, payload: String) -> PackedByteArray:
+	var body := PackedByteArray()
+	body.append_array(_mqtt_str(topic))
+	body.append_array(payload.to_utf8_buffer())
+	return _mqtt_packet(0x30, body)
+
+func _mp_send(msg: Dictionary) -> void:
+	# One JSON object per message, tagged with our sender id so
+	# the broker echo of our own message can be dropped. While
+	# not connected, messages queue in mp_outbox (capped).
+	_mp_ensure_id()
+	msg["from"] = mp_id
+	var text := JSON.stringify(msg)
+	mp_stats["sent"] = int(mp_stats["sent"]) + 1
+	if mp_ws != null and mp_state == "接続済":
+		mp_ws.send(_mqtt_publish_packet(_mp_topic(), text))
+	else:
+		mp_outbox.append(text)
+		while mp_outbox.size() > 200:
+			mp_outbox.pop_front()
+
+func _mp_broadcast_dig(center: Vector3, radius: float, power: int,
+		tool_idx: int, facing: float, normal: Vector3) -> void:
+	if mp_applying_remote:
+		return
+	mp_stats["dig_sent"] = int(mp_stats["dig_sent"]) + 1
+	_mp_send({"t": "dig", "p": [center.x, center.y, center.z],
+		"r": radius, "pw": power, "tool": tool_idx, "f": facing,
+		"n": [normal.x, normal.y, normal.z]})
+
+func _mp_tick(delta: float) -> void:
+	mp_clock += delta
+	_mp_poll(delta)
+	# v0.213: glide avatars toward their last reported pose
+	# (10 Hz updates teleport otherwise) and drop peers that
+	# have gone silent - a closed tab sends no leave message.
+	for pid in mp_peers.keys():
+		var peer: Dictionary = mp_peers[pid]
+		if mp_clock - float(peer.get("seen", mp_clock)) > 6.0:
+			_mp_remove_peer(pid, true)
+			continue
+		var node := peer["node"] as Node3D
+		var target: Vector3 = peer.get("target_pos", node.position)
+		var k := clampf(delta * 10.0, 0.0, 1.0)
+		var prev := node.position
+		node.position = node.position.lerp(target, k)
+		node.rotation.y = lerp_angle(node.rotation.y,
+			float(peer.get("target_yaw", node.rotation.y)), k)
+		_mp_animate_avatar(peer, prev.distance_to(node.position), delta)
+	_mp_tick_villagers(delta)
+	_mp_tick_sheep(delta)
+	# v0.218: announce new rubble pieces at 4 Hz
+	mp_rub_scan_t -= delta
+	if mp_rub_scan_t <= 0.0:
+		mp_rub_scan_t = 0.25
+		_mp_scan_rubble()
+	if mp_autodig_t > 0.0:
+		mp_autodig_t -= delta
+		if mp_autodig_t <= 0.0 and player != null:
+			var c := player.position + Vector3(0, -0.5, -2.0)
+			_mp_broadcast_dig(c, 0.55, 1, 0, yaw, Vector3.UP)
+			print("MP autodig sent")
+	# pose at 10 Hz while in a room
+	if mp_room == "":
+		return
+	mp_send_t -= delta
+	if mp_send_t > 0.0 or player == null:
+		return
+	mp_send_t = 0.1
+	_mp_send({"t": "pos", "p": [player.position.x, player.position.y,
+		player.position.z], "yaw": yaw, "pitch": pitch,
+		"tool": tool_level})
+	# v0.216: monster snapshot at 5 Hz while any of ours
+	# live, plus one empty snapshot so mirrors clear when
+	# the raid ends (death, dawn flight, moat dissolve).
+	mp_mon_send_t -= 0.1
+	if mp_mon_send_t <= 0.0:
+		mp_mon_send_t = 0.2
+		var own: Array = []
+		for m in monsters:
+			if bool(m.get("remote", false)):
+				continue
+			var mn: Node3D = m["node"]
+			own.append({"id": String(m.get("mp_id", "")),
+				"kind": String(m.get("kind", "slime")),
+				"from": String(m.get("from", "south")),
+				"p": [mn.position.x, mn.position.y, mn.position.z],
+				"hp": int(m["hp"]), "rot": mn.rotation.y})
+		if not own.is_empty() or mp_mon_sent_any:
+			_mp_send({"t": "mons", "list": own})
+		mp_mon_sent_any = not own.is_empty()
+	# v0.217: villager snapshot at 5 Hz from the owner
+	mp_vil_send_t -= 0.1
+	if mp_vil_send_t <= 0.0:
+		mp_vil_send_t = 0.2
+		if not mp_vil_guest and not mp_peers.is_empty():
+			var vlist: Array = []
+			for v in villagers:
+				var vn: Node3D = v["node"]
+				var shirt: Color = v.get("shirt",
+					Color(0.3, 0.5, 0.8))
+				vlist.append({"id": int(v.get("mp_vid", 0)),
+					"p": [vn.position.x, vn.position.y,
+						vn.position.z],
+					"rot": vn.rotation.y,
+					"shirt": [shirt.r, shirt.g, shirt.b],
+					"hp": float(v.get("hp", 30.0)),
+					"down": bool(v.get("down", false)),
+					"flee": float(v.get("flee", 0.0)) > 0.0,
+					"job": not (v["target"] as Dictionary).is_empty()
+						or int(v.get("build", -1)) >= 0
+						or v.has("shop_job"),
+					"plank": (v["plank"] as MeshInstance3D).visible})
+			_mp_send({"t": "vils", "list": vlist})
+	# v0.219: flock snapshot at 5 Hz from the owner
+	mp_sheep_send_t -= 0.1
+	if mp_sheep_send_t <= 0.0:
+		mp_sheep_send_t = 0.2
+		if not mp_vil_guest and not mp_peers.is_empty():
+			var slist: Array = []
+			for m in mobs:
+				if not m.has("wool_mats"):
+					continue
+				var sn: Node3D = m["node"]
+				slist.append({"id": int(m.get("mp_sid", 0)),
+					"p": [sn.position.x, sn.position.y,
+						sn.position.z],
+					"rot": sn.rotation.y,
+					"mode": String(m.get("mode", "walk")),
+					"hp": float(m.get("hp", 12.0))})
+			_mp_send({"t": "sheep", "list": slist})
+
+func _mp_poll(delta: float) -> void:
+	if mp_ws == null:
+		if mp_room != "" and mp_state == "切断":
+			mp_retry_t -= delta
+			if mp_retry_t <= 0.0:
+				_mp_start(mp_room)
+		return
+	mp_ws.poll()
+	var st := mp_ws.get_ready_state()
+	if st == WebSocketPeer.STATE_OPEN:
+		if not mp_connect_sent:
+			mp_connect_sent = true
+			mp_ws.send(_mqtt_connect_packet())
+			mp_ping_t = 25.0
+		mp_ping_t -= delta
+		if mp_ping_t <= 0.0 and mp_state == "接続済":
+			mp_ping_t = 25.0
+			mp_ws.send(PackedByteArray([0xc0, 0x00]))  # PINGREQ
+		while mp_ws.get_available_packet_count() > 0:
+			mp_buf.append_array(mp_ws.get_packet())
+		_mp_parse_buf()
+	elif st == WebSocketPeer.STATE_CLOSED:
+		if mp_room != "":
+			if mp_state != "切断":
+				print("MP closed code=%d reason=%s" % [mp_ws.get_close_code(), mp_ws.get_close_reason()])
+			mp_state = "切断"
+			mp_retry_t = 5.0
+			_mp_refresh_panel()
+		mp_ws = null
+
+func _mp_parse_buf() -> void:
+	# MQTT packets can share or split WebSocket frames; consume
+	# whole packets from the stream buffer only.
+	while mp_buf.size() >= 2:
+		var mult := 1
+		var remain := 0
+		var idx := 1
+		var complete := false
+		while idx < mp_buf.size() and idx <= 4:
+			var b := mp_buf[idx]
+			remain += (b & 0x7f) * mult
+			mult *= 128
+			idx += 1
+			if (b & 0x80) == 0:
+				complete = true
+				break
+		if not complete:
+			return
+		if mp_buf.size() < idx + remain:
+			return
+		var kind := mp_buf[0] & 0xf0
+		var body := mp_buf.slice(idx, idx + remain)
+		mp_buf = mp_buf.slice(idx + remain)
+		if kind == 0x20:  # CONNACK
+			if body.size() >= 2 and body[1] == 0:
+				mp_state = "接続済"
+				mp_ws.send(_mqtt_subscribe_packet(_mp_topic()))
+				print("MP connected room=%s" % mp_room)
+				_show_notice("マルチ：部屋 %s に入った（相手待ち）" % mp_room)
+				_mp_send_state()  # v0.213 late-joiner catch-up
+				var queued := mp_outbox.duplicate()
+				mp_outbox.clear()
+				for text in queued:
+					mp_ws.send(_mqtt_publish_packet(_mp_topic(), String(text)))
+				_mp_refresh_panel()
+			else:
+				mp_state = "切断"
+				mp_retry_t = 5.0
+		elif kind == 0x30:  # PUBLISH
+			if body.size() < 2:
+				continue
+			var tlen := (int(body[0]) << 8) | int(body[1])
+			if body.size() < 2 + tlen:
+				continue
+			var payload := body.slice(2 + tlen).get_string_from_utf8()
+			var msg: Variant = JSON.parse_string(payload)
+			if msg is Dictionary:
+				var from_id := String(msg.get("from", ""))
+				if from_id != "" and from_id != mp_id:
+					_mp_receive(payload, from_id)
+
+func _mp_send_state() -> void:
+	# v0.213: tell the room which shops stand here, so someone
+	# joining after the town grew sees the same shops.
+	if mp_room == "":
+		return
+	var shops: Array = []
+	for kind in SHOP_ORDER:
+		if bool(shop_built[kind]):
+			shops.append(kind)
+	# v0.214: town plots too - building ones start free on the
+	# other island, finished ones fast-forward to complete.
+	var town_building: Array = []
+	var town_done: Array = []
+	for plot in town_plots:
+		if int(plot["state"]) == 1:
+			town_building.append(String(plot["kind"]))
+		elif int(plot["state"]) == 2:
+			town_done.append(String(plot["kind"]))
+	_mp_send({"t": "state", "shops": shops,
+		"town": town_building, "town_done": town_done,
+		"rubble": _mp_rubble_snapshot()})
+
+func _mp_receive(json_text: String, peer_id: String) -> void:
+	var msg: Variant = JSON.parse_string(json_text)
+	if not (msg is Dictionary):
+		return
+	mp_stats["recv"] = int(mp_stats["recv"]) + 1
+	match String(msg.get("t", "")):
+		"pos":
+			_mp_apply_pos(peer_id, msg)
+		"dig":
+			var pa: Array = msg.get("p", [0, 0, 0])
+			var na: Array = msg.get("n", [0, 1, 0])
+			mp_stats["dig_recv"] = int(mp_stats["dig_recv"]) + 1
+			if mp_peers.has(peer_id):
+				mp_peers[peer_id]["dig_t"] = 0.35  # v0.215 chop
+			print("MP dig received from=%s total=%d" % [peer_id, int(mp_stats["dig_recv"])])
+			mp_applying_remote = true
+			_explode(Vector3(float(pa[0]), float(pa[1]), float(pa[2])),
+				float(msg.get("r", 0.55)), int(msg.get("pw", 1)),
+				int(msg.get("tool", 0)), float(msg.get("f", 0.0)),
+				Vector3(float(na[0]), float(na[1]), float(na[2])))
+			mp_applying_remote = false
+		"shop", "shopdone":
+			# v0.213: a peer paid for this shop; mirror the
+			# build here without charging this player again.
+			var kind := String(msg.get("kind", ""))
+			if SHOP_DEFS.has(kind):
+				mp_stats["shop_recv"] = int(mp_stats["shop_recv"]) + 1
+				mp_applying_remote = true
+				if String(msg["t"]) == "shop":
+					_start_shop_build(kind, true)
+				else:
+					_force_shop_built(kind)
+				mp_applying_remote = false
+		"state":
+			# v0.213 snapshot: which shops already stand.
+			var changed := false
+			mp_applying_remote = true
+			for kind_v in msg.get("shops", []):
+				var kind2 := String(kind_v)
+				if SHOP_DEFS.has(kind2) and not bool(shop_built[kind2]):
+					_force_shop_built(kind2)
+					changed = true
+			for tkind_v in msg.get("town", []):
+				var tix := _plot_index_by_kind(String(tkind_v))
+				if tix >= 0 and int(town_plots[tix]["state"]) == 0:
+					_start_build(tix, true)
+					changed = true
+			for tkind_v2 in msg.get("town_done", []):
+				var tix2 := _plot_index_by_kind(String(tkind_v2))
+				if tix2 >= 0 and int(town_plots[tix2]["state"]) != 2:
+					_mp_force_plot_built(tix2)
+					changed = true
+			mp_applying_remote = false
+			_mp_apply_rub(msg.get("rubble", []))  # v0.218 piles
+			if changed:
+				_show_notice("マルチ：相手の島の店・街と同期した")
+		"town", "towndone":
+			# v0.214: a peer ordered at the town desk; mirror
+			# it here without charging this player again.
+			var tkind := String(msg.get("kind", ""))
+			var tidx := _plot_index_by_kind(tkind)
+			if tidx >= 0:
+				mp_stats["town_recv"] = int(mp_stats["town_recv"]) + 1
+				mp_applying_remote = true
+				if String(msg["t"]) == "town":
+					_start_build(tidx, true)
+				else:
+					_mp_force_plot_built(tidx)
+				mp_applying_remote = false
+		"vils":
+			_mp_apply_vils(peer_id, msg.get("list", []))
+		"vilhit":
+			_mp_apply_vil_hit(msg)
+		"sheep":
+			_mp_apply_sheep(peer_id, msg.get("list", []))
+		"sheephit":
+			_mp_apply_sheep_hit(msg, peer_id)
+		"sheepwool":
+			_mp_apply_sheep_wool(msg)
+		"rebuilt":
+			_mp_apply_rebuilt(msg)
+		"rub":
+			_mp_apply_rub(msg.get("list", []))
+		"rubgone":
+			_mp_apply_rubgone(msg)
+		"mons":
+			_mp_apply_mons(peer_id, msg.get("list", []))
+		"monhit":
+			_mp_apply_mon_hit(String(msg.get("id", "")),
+				int(msg.get("pw", 1)), peer_id)
+		"mondead":
+			_mp_apply_mon_dead(msg)
+		"leave":
+			_mp_remove_peer(peer_id, true)
+
+func _plot_index_by_kind(kind: String) -> int:
+	for i in town_plots.size():
+		if String(town_plots[i]["kind"]) == kind:
+			return i
+	return -1
+
+func _mp_force_plot_built(i: int) -> void:
+	# v0.214: finish a plot now, through the same _update_town
+	# path a local build takes, so gate doors, lamps, moat
+	# water and the new-villager side effects all happen.
+	# Villager positions are not synced, so putting the builder
+	# on site here only affects this island's view.
+	if i < 0 or i >= town_plots.size():
+		return
+	if int(town_plots[i]["state"]) == 2:
+		return
+	if int(town_plots[i]["state"]) == 0:
+		_start_build(i, true)
+	var plot: Dictionary = town_plots[i]
+	var builder: Dictionary = {}
+	for v in villagers:
+		if int(v.get("build", -1)) == i:
+			builder = v
+			break
+	if builder.is_empty() and not villagers.is_empty():
+		builder = villagers[0]
+		builder["build"] = i
+	if not builder.is_empty():
+		var bnode: Node3D = builder["node"]
+		var ppos: Vector2 = plot["pos"]
+		bnode.position = Vector3(ppos.x,
+			height_at(ppos.x, ppos.y) + 0.2, ppos.y)
+	for step in 3:
+		if int(plot["state"]) == 2:
+			break
+		plot["t"] = 6.0
+		_update_town(0.1)
+
+func _mp_apply_pos(peer_id: String, msg: Dictionary) -> void:
+	var fresh := false
+	if not mp_peers.has(peer_id):
+		if mp_peers.size() >= 3:
+			return  # 4 players total including the host
+		mp_peers[peer_id] = _mp_build_avatar(mp_peers.size() + 1)
+		fresh = true
+		print("MP peer seen id=%s peers=%d" % [peer_id, mp_peers.size()])
+		_show_notice("マルチプレイ：%dPが島に来た！" % (mp_peers.size() + 1))
+		_mp_refresh_panel()
+		_mp_send_state()  # v0.213 newcomer catches up on shops
+	var peer: Dictionary = mp_peers[peer_id]
+	var pa: Array = msg.get("p", [0, 0, 0])
+	var node := peer["node"] as Node3D
+	var target := Vector3(float(pa[0]), float(pa[1]), float(pa[2]))
+	peer["target_pos"] = target
+	peer["target_yaw"] = float(msg.get("yaw", 0.0))
+	peer["seen"] = mp_clock
+	peer["last_pos"] = target
+	if fresh:
+		node.position = target  # first sighting snaps; then glide
+		node.rotation.y = float(peer["target_yaw"])
+	# held tool grows with the peer's tool tier
+	var tool_mi := peer["tool_mi"] as MeshInstance3D
+	if tool_mi:
+		var sc := 1.0 + 0.35 * float(clampi(int(msg.get("tool", 0)), 0, 6))
+		tool_mi.scale = Vector3(sc, sc, sc)
+
+func _mp_animate_avatar(peer: Dictionary, moved: float, delta: float) -> void:
+	# v0.215: walk cycle driven by how far the avatar
+	# actually glided this frame, so legs never march in
+	# place; a received dig chops the tool arm.
+	if bool(peer.get("freeze_pose", false)):
+		return  # dev shot holds a mid-stride pose
+	var speed := moved / maxf(delta, 0.001)
+	var amp := lerpf(float(peer.get("swing_amp", 0.0)),
+		clampf(speed / 2.6, 0.0, 1.0), clampf(delta * 8.0, 0.0, 1.0))
+	peer["swing_amp"] = amp
+	peer["phase"] = float(peer.get("phase", 0.0)) + moved * 2.3
+	var ph := float(peer["phase"])
+	var leg_l := peer.get("leg_l") as Node3D
+	var leg_r := peer.get("leg_r") as Node3D
+	var arm_l := peer.get("arm_l") as Node3D
+	var arm_r := peer.get("arm_r") as Node3D
+	var inner := peer.get("inner") as Node3D
+	if leg_l == null:
+		return
+	leg_l.rotation.x = sin(ph) * 0.65 * amp
+	leg_r.rotation.x = sin(ph + PI) * 0.65 * amp
+	arm_l.rotation.x = sin(ph + PI) * 0.5 * amp
+	var dig_t := float(peer.get("dig_t", 0.0))
+	if dig_t > 0.0:
+		dig_t = maxf(dig_t - delta, 0.0)
+		peer["dig_t"] = dig_t
+		var t := 1.0 - dig_t / 0.35
+		arm_r.rotation.x = lerpf(-2.3, -0.35, t * t)
+	else:
+		arm_r.rotation.x = -0.15 + sin(ph) * 0.5 * amp
+	if inner:
+		inner.position.y = absf(sin(ph)) * 0.05 * amp
+		inner.rotation.z = sin(ph) * 0.04 * amp
+
+func _mp_build_avatar(slot: int) -> Dictionary:
+	# slot 1..3 -> 2P..4P, own colour, name plate, held tool.
+	# v0.215: legs/shoes/both arms on pivots so the walk
+	# cycle and dig chop can move them (was a capsule).
+	var root := Node3D.new()
+	add_child(root)
+	var inner := Node3D.new()
+	root.add_child(inner)
+	var col: Color = MP_COLORS[clampi(slot, 0, 3)]
+	var skin := Color(0.96, 0.8, 0.64)
+	var body := CapsuleMesh.new()
+	body.radius = 0.30
+	body.height = 0.95
+	_part(inner, body, Vector3(0, 1.02, 0), col)
+	var head := SphereMesh.new()
+	head.radius = 0.26
+	head.height = 0.52
+	_part(inner, head, Vector3(0, 1.68, 0), skin)
+	var hair := SphereMesh.new()
+	hair.radius = 0.27
+	hair.height = 0.54
+	_part(inner, hair, Vector3(0, 1.78, 0.03), col.darkened(0.55),
+		Vector3(1.0, 0.62, 1.0))
+	var eye := SphereMesh.new()
+	eye.radius = 0.035
+	eye.height = 0.07
+	_part(inner, eye, Vector3(-0.09, 1.70, -0.23), Color(0.1, 0.1, 0.12))
+	_part(inner, eye, Vector3(0.09, 1.70, -0.23), Color(0.1, 0.1, 0.12))
+	var limbs := {}
+	for side in [-1.0, 1.0]:
+		var hip := Node3D.new()
+		hip.position = Vector3(0.14 * side, 0.62, 0)
+		inner.add_child(hip)
+		var leg := CapsuleMesh.new()
+		leg.radius = 0.10
+		leg.height = 0.58
+		_part(hip, leg, Vector3(0, -0.28, 0), col.darkened(0.35))
+		var shoe := BoxMesh.new()
+		shoe.size = Vector3(0.16, 0.09, 0.28)
+		_part(hip, shoe, Vector3(0, -0.58, -0.05), Color(0.16, 0.13, 0.11))
+		limbs["leg_l" if side < 0.0 else "leg_r"] = hip
+		var shoulder := Node3D.new()
+		shoulder.position = Vector3(0.38 * side, 1.32, 0)
+		inner.add_child(shoulder)
+		var arm := CapsuleMesh.new()
+		arm.radius = 0.085
+		arm.height = 0.58
+		_part(shoulder, arm, Vector3(0, -0.26, 0), col)
+		var hand := SphereMesh.new()
+		hand.radius = 0.08
+		hand.height = 0.16
+		_part(shoulder, hand, Vector3(0, -0.56, 0), skin)
+		limbs["arm_l" if side < 0.0 else "arm_r"] = shoulder
+	var tool_mesh := BoxMesh.new()
+	tool_mesh.size = Vector3(0.09, 0.55, 0.09)
+	var tool_mi := _part(limbs["arm_r"], tool_mesh,
+		Vector3(0, -0.62, -0.16), Color(0.55, 0.38, 0.2))
+	tool_mi.rotation_degrees.x = -50.0
+	(limbs["arm_r"] as Node3D).rotation.x = -0.15
+	var label := Label3D.new()
+	label.text = "%dP" % (slot + 1)
+	label.font_size = 96
+	label.pixel_size = 0.0022
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.no_depth_test = true
+	label.modulate = col.lightened(0.35)
+	label.outline_size = 14
+	label.outline_modulate = Color(0.05, 0.05, 0.08)
+	label.position = Vector3(0, 2.25, 0)
+	if jp_font:
+		label.font = jp_font
+	root.add_child(label)
+	return {"node": root, "inner": inner, "label": label,
+		"tool_mi": tool_mi, "leg_l": limbs["leg_l"],
+		"leg_r": limbs["leg_r"], "arm_l": limbs["arm_l"],
+		"arm_r": limbs["arm_r"], "phase": 0.0, "swing_amp": 0.0,
+		"dig_t": 0.0, "last_pos": Vector3.ZERO, "slot": slot}
+
+func _mp_remove_peer(peer_id: String, announce := false) -> void:
+	# v0.218: the leaver's rubble mirrors go too (rid prefix)
+	for i in range(fragments.size() - 1, -1, -1):
+		var piece = fragments[i]
+		if is_instance_valid(piece) and piece.has_meta("mp_rid") \
+				and String(piece.get_meta("mp_rid")).begins_with(peer_id + "-r"):
+			mp_rub_known.erase(String(piece.get_meta("mp_rid")))
+			fragments.remove_at(i)
+			piece.queue_free()
+	for i in range(monsters.size() - 1, -1, -1):
+		var mm: Dictionary = monsters[i]
+		if bool(mm.get("remote", false)) \
+				and String(mm.get("owner", "")) == peer_id:
+			(mm["node"] as Node3D).queue_free()
+			monsters.remove_at(i)
+	if not mp_peers.has(peer_id):
+		return
+	var slot := int(mp_peers[peer_id].get("slot", 1))
+	(mp_peers[peer_id]["node"] as Node3D).queue_free()
+	mp_peers.erase(peer_id)
+	if announce:
+		_show_notice("マルチプレイ：%dPが島を出た" % (slot + 1))
+		_mp_refresh_panel()
+
+func _mp_next_mon_id() -> String:
+	_mp_ensure_id()
+	mp_mon_seq += 1
+	return "%s-%d" % [mp_id, mp_mon_seq]
+
+func _mp_apply_mons(peer_id: String, list: Array) -> void:
+	# v0.216: reconcile this peer's mirrors with its
+	# snapshot - create new ones, glide/hp the rest,
+	# drop the ones it no longer reports (died or fled).
+	var seen := {}
+	var fresh := false
+	for entry_v in list:
+		if not (entry_v is Dictionary):
+			continue
+		var entry: Dictionary = entry_v
+		var mid := String(entry.get("id", ""))
+		if mid == "":
+			continue
+		seen[mid] = true
+		var pa: Array = entry.get("p", [0, 0, 0])
+		var pos := Vector3(float(pa[0]), float(pa[1]), float(pa[2]))
+		var found: Dictionary = {}
+		for m in monsters:
+			if bool(m.get("remote", false)) \
+					and String(m.get("mp_id", "")) == mid:
+				found = m
+				break
+		if found.is_empty():
+			_spawn_monster(Vector2(pos.x, pos.z),
+				String(entry.get("kind", "slime")),
+				String(entry.get("from", "south")))
+			found = monsters[monsters.size() - 1]
+			found["remote"] = true
+			found["owner"] = peer_id
+			found["mp_id"] = mid
+			(found["node"] as Node3D).position = pos
+			fresh = true
+		found["hp"] = int(entry.get("hp", found["hp"]))
+		found["target_pos"] = pos
+		found["target_rot"] = float(entry.get("rot", 0.0))
+	for i in range(monsters.size() - 1, -1, -1):
+		var m: Dictionary = monsters[i]
+		if bool(m.get("remote", false)) \
+				and String(m.get("owner", "")) == peer_id \
+				and not seen.has(String(m.get("mp_id", ""))):
+			(m["node"] as Node3D).queue_free()
+			monsters.remove_at(i)
+	if fresh:
+		mp_stats["mon_recv"] = int(mp_stats["mon_recv"]) + 1
+		raid_night_done = true  # shared raid: no second one here
+		_show_notice("マルチ：魔物が島に来た！みんなで倒そう")
+
+func _mp_apply_mon_hit(mid: String, power: int, from_peer: String) -> void:
+	# v0.216 owner side: a peer hit one of our monsters.
+	for i in range(monsters.size() - 1, -1, -1):
+		var m: Dictionary = monsters[i]
+		if bool(m.get("remote", false)) \
+				or String(m.get("mp_id", "")) != mid:
+			continue
+		var node: Node3D = m["node"]
+		m["hp"] = int(m["hp"]) - maxi(1, power)
+		m["vel"] = Vector3(rng.randf_range(-2.0, 2.0), 3.5,
+			rng.randf_range(-2.0, 2.0))
+		_play_sfx("crack", 1.5)
+		if int(m["hp"]) > 0:
+			_show_notice("相手が魔物を叩いた！あと%d回くらい" % int(m["hp"]))
+			return
+		var is_gob := String(m.get("kind", "slime")) == "goblin"
+		for k in 6:
+			_spawn_fragment(node.position + Vector3(0, 0.6, 0),
+				Color(0.35, 0.62, 0.28) if is_gob else Color(0.25, 0.85, 0.4),
+				Vector3(rng.randf_range(-2.5, 2.5),
+					rng.randf_range(2.5, 5.0),
+					rng.randf_range(-2.5, 2.5)))
+		node.queue_free()
+		monsters.remove_at(i)
+		monsters_defeated += 1
+		var bonus := 0
+		var own_left := false
+		for m2 in monsters:
+			if not bool(m2.get("remote", false)):
+				own_left = true
+		if not own_left and raid_active:
+			raid_active = false
+			bonus = 300
+			_show_notice("襲撃を退けた！村は守られた")
+		else:
+			_show_notice("相手が%sを倒した！" % ("ゴブリン" if is_gob else "魔物"))
+		_mp_send({"t": "mondead", "id": mid,
+			"kind": String(m.get("kind", "slime")),
+			"killer": from_peer, "bonus": bonus})
+		return
+
+func _mp_apply_mon_dead(msg: Dictionary) -> void:
+	# v0.216: drop the mirror; reward to the killing blow.
+	var mid := String(msg.get("id", ""))
+	for i in range(monsters.size() - 1, -1, -1):
+		var m: Dictionary = monsters[i]
+		if bool(m.get("remote", false)) \
+				and String(m.get("mp_id", "")) == mid:
+			(m["node"] as Node3D).queue_free()
+			monsters.remove_at(i)
+			break
+	_mp_ensure_id()
+	if String(msg.get("killer", "")) == mp_id:
+		var reward := (250 if String(msg.get("kind", "")) == "goblin" \
+			else 150) + int(msg.get("bonus", 0))
+		money += reward
+		_show_notice("魔物を倒した！¥%d" % reward)
+		_update_hud()
+
+# ---------- shared villagers (v0.217 stage 7) ----------
+func _mp_is_vil_host() -> bool:
+	# smallest sender id owns the villagers; alone = own
+	_mp_ensure_id()
+	for pid in mp_peers.keys():
+		if String(pid) < mp_id:
+			return false
+	return true
+
+func _mp_set_vil_guest(on: bool) -> void:
+	if on == mp_vil_guest:
+		return
+	mp_vil_guest = on
+	# v0.219: the same owner keeps the flock; guests hide
+	# their own sheep so pastures hold one flock only
+	for m in mobs:
+		if m.has("wool_mats"):
+			(m["node"] as Node3D).visible = not on
+	for v in villagers:
+		(v["node"] as Node3D).visible = not on
+		if on:
+			(v["scaffold"] as Node3D).visible = false
+			(v["plank"] as MeshInstance3D).visible = false
+	if not on:
+		for vid in mp_vil_mirrors.keys():
+			var mir: Dictionary = mp_vil_mirrors[vid]
+			(mir["node"] as Node3D).queue_free()
+			(mir["scaffold"] as Node3D).queue_free()
+		mp_vil_mirrors.clear()
+		for sid in mp_sheep_mirrors.keys():
+			(mp_sheep_mirrors[sid]["node"] as Node3D).queue_free()
+		mp_sheep_mirrors.clear()
+
+func _mp_tick_villagers(delta: float) -> void:
+	# guest while a smaller-id peer is in the room; when
+	# the owner leaves, the next id's villagers wake up
+	var want_guest := mp_room != "" and not mp_peers.is_empty() \
+		and not _mp_is_vil_host()
+	if want_guest != mp_vil_guest:
+		_mp_set_vil_guest(want_guest)
+		if want_guest:
+			_show_notice("マルチ：住民は相手の島と同期中")
+		elif mp_room != "":
+			_show_notice("マルチ：住民の担当がこちらの島になった")
+	for vid in mp_vil_mirrors.keys():
+		var mir: Dictionary = mp_vil_mirrors[vid]
+		var node := mir["node"] as Node3D
+		var target: Vector3 = mir.get("target_pos", node.position)
+		var prev := node.position
+		var k := clampf(delta * 8.0, 0.0, 1.0)
+		node.position = node.position.lerp(target, k)
+		node.rotation.y = lerp_angle(node.rotation.y,
+			float(mir.get("target_rot", node.rotation.y)), k)
+		var speed := prev.distance_to(node.position) \
+			/ maxf(delta, 0.001)
+		mir["phase"] = float(mir.get("phase", 0.0)) \
+			+ prev.distance_to(node.position) * 2.6
+		var ph := float(mir["phase"])
+		var amp := clampf(speed / 2.4, 0.0, 1.0)
+		var legs: Array = mir["legs"]
+		var arms: Array = mir["arms"]
+		if bool(mir.get("down", false)):
+			node.rotation.z = PI / 2.0
+			(legs[0] as Node3D).rotation.x = 0.0
+			(legs[1] as Node3D).rotation.x = 0.0
+			(arms[0] as Node3D).rotation.x = 0.0
+			(arms[1] as Node3D).rotation.x = 0.0
+		else:
+			node.rotation.z = 0.0
+			(legs[0] as Node3D).rotation.x = sin(ph) * 0.6 * amp
+			(legs[1] as Node3D).rotation.x = sin(ph + PI) * 0.6 * amp
+			(arms[0] as Node3D).rotation.x = sin(ph + PI) * 0.45 * amp
+			if bool(mir.get("job", false)) and speed < 0.35:
+				# hammering on the spot
+				mir["chop_t"] = float(mir.get("chop_t", 0.0)) + delta
+				(arms[1] as Node3D).rotation.x = -0.7 \
+					+ sin(float(mir["chop_t"]) * 7.0) * 0.55
+			else:
+				(arms[1] as Node3D).rotation.x = sin(ph) * 0.45 * amp
+		(mir["plank"] as MeshInstance3D).visible = \
+			bool(mir.get("plank_on", false))
+
+func _mp_apply_vils(peer_id: String, list: Array) -> void:
+	# only the owner (smaller id than ours) drives mirrors
+	_mp_ensure_id()
+	if peer_id > mp_id:
+		return
+	if not mp_vil_guest:
+		_mp_set_vil_guest(true)
+	var seen := {}
+	for entry_v in list:
+		if not (entry_v is Dictionary):
+			continue
+		var entry: Dictionary = entry_v
+		var vid := int(entry.get("id", 0))
+		if vid == 0:
+			continue
+		seen[vid] = true
+		var pa: Array = entry.get("p", [0, 0, 0])
+		var pos := Vector3(float(pa[0]), float(pa[1]), float(pa[2]))
+		if not mp_vil_mirrors.has(vid):
+			var ca: Array = entry.get("shirt", [0.3, 0.5, 0.8])
+			var built := _villager(Color(float(ca[0]),
+				float(ca[1]), float(ca[2])),
+				Color(0.92, 0.78, 0.42))
+			var mnode: Node3D = built["node"]
+			mnode.position = pos
+			add_child(mnode)
+			mp_vil_mirrors[vid] = {"node": mnode,
+				"legs": built["legs"], "arms": built["arms"],
+				"plank": built["plank"],
+				"scaffold": built["scaffold"],
+				"phase": 0.0, "chop_t": 0.0}
+			mp_stats["vil_recv"] = int(mp_stats["vil_recv"]) + 1
+		var mir: Dictionary = mp_vil_mirrors[vid]
+		mir["target_pos"] = pos
+		mir["target_rot"] = float(entry.get("rot", 0.0))
+		mir["hp"] = float(entry.get("hp", 30.0))
+		mir["down"] = bool(entry.get("down", false))
+		mir["flee"] = bool(entry.get("flee", false))
+		mir["job"] = bool(entry.get("job", false))
+		mir["plank_on"] = bool(entry.get("plank", false))
+	for vid in mp_vil_mirrors.keys():
+		if not seen.has(vid):
+			var mir2: Dictionary = mp_vil_mirrors[vid]
+			(mir2["node"] as Node3D).queue_free()
+			(mir2["scaffold"] as Node3D).queue_free()
+			mp_vil_mirrors.erase(vid)
+
+func _mp_apply_vil_hit(msg: Dictionary) -> void:
+	# owner side: a guest swung at one of our villagers
+	if mp_vil_guest:
+		return
+	for v in villagers:
+		if int(v.get("mp_vid", 0)) == int(msg.get("id", 0)):
+			var pa: Array = msg.get("p", [0, 0, 0])
+			_hurt_villager(v, float(msg.get("amt", 3.0)),
+				Vector3(float(pa[0]), float(pa[1]),
+					float(pa[2])), "住民が叩かれた")
+			return
+
+func _mp_tick_sheep(delta: float) -> void:
+	# v0.219: glide mirror sheep, trot legs by real speed,
+	# head down for graze/drink, wool lags like a real sheep
+	for sid in mp_sheep_mirrors.keys():
+		var mir: Dictionary = mp_sheep_mirrors[sid]
+		var node := mir["node"] as Node3D
+		var target: Vector3 = mir.get("target_pos", node.position)
+		var prev := node.position
+		var k := clampf(delta * 8.0, 0.0, 1.0)
+		node.position = node.position.lerp(target, k)
+		node.rotation.y = lerp_angle(node.rotation.y,
+			float(mir.get("target_rot", node.rotation.y)), k)
+		var moved := prev.distance_to(node.position)
+		var speed := moved / maxf(delta, 0.001)
+		mir["phase"] = float(mir.get("phase", 0.0)) + moved * 6.5
+		var swing := sin(float(mir["phase"])) * 0.55 \
+			if speed > 0.15 else 0.0
+		var legs: Array = mir["legs"]
+		for li in legs.size():
+			var want := swing if li == 0 or li == 3 else -swing
+			var leg := legs[li] as Node3D
+			leg.rotation.x = lerpf(leg.rotation.x, want,
+				minf(1.0, delta * 14.0))
+		var head: Node3D = mir["head"]
+		var mode := String(mir.get("mode", "walk"))
+		var pitch_want := 0.12
+		if mode == "graze":
+			pitch_want = 0.82
+		elif mode == "drink":
+			pitch_want = 0.98
+		elif mode == "look":
+			pitch_want = -0.10
+		head.rotation.x = lerpf(head.rotation.x, pitch_want,
+			minf(1.0, delta * 4.5))
+		_wool_sway(mir, delta, Vector3(0, 0, speed),
+			Vector3.ZERO, 0.012 + rain_level * 0.055)
+
+func _mp_apply_sheep(peer_id: String, list: Array) -> void:
+	# only the owner (smaller id than ours) drives mirrors
+	_mp_ensure_id()
+	if peer_id > mp_id:
+		return
+	if not mp_vil_guest:
+		_mp_set_vil_guest(true)
+	var seen := {}
+	for entry_v in list:
+		if not (entry_v is Dictionary):
+			continue
+		var entry: Dictionary = entry_v
+		var sid := int(entry.get("id", 0))
+		if sid == 0:
+			continue
+		seen[sid] = true
+		var pa: Array = entry.get("p", [0, 0, 0])
+		var pos := Vector3(float(pa[0]), float(pa[1]), float(pa[2]))
+		if not mp_sheep_mirrors.has(sid):
+			var built := _sheep()
+			var mnode: Node3D = built["node"]
+			mnode.position = pos
+			add_child(mnode)
+			mp_sheep_mirrors[sid] = {"node": mnode,
+				"legs": built["legs"],
+				"wool_mats": built["wool_mats"],
+				"head": built["head"], "ears": built["ears"],
+				"eyes": built["eyes"], "phase": 0.0}
+			mp_stats["sheep_recv"] = int(mp_stats["sheep_recv"]) + 1
+		var mir: Dictionary = mp_sheep_mirrors[sid]
+		mir["target_pos"] = pos
+		mir["target_rot"] = float(entry.get("rot", 0.0))
+		mir["mode"] = String(entry.get("mode", "walk"))
+		mir["hp"] = float(entry.get("hp", 12.0))
+	for sid in mp_sheep_mirrors.keys():
+		if not seen.has(sid):
+			(mp_sheep_mirrors[sid]["node"] as Node3D).queue_free()
+			mp_sheep_mirrors.erase(sid)
+
+func _mp_apply_sheep_hit(msg: Dictionary, from_peer: String) -> void:
+	# owner side: a guest swung at one of our sheep
+	if mp_vil_guest:
+		return
+	for m in mobs:
+		if not m.has("wool_mats"):
+			continue
+		if int(m.get("mp_sid", 0)) != int(msg.get("id", 0)):
+			continue
+		var node: Node3D = m["node"]
+		m["hp"] = float(m.get("hp", 12.0)) \
+			- float(msg.get("amt", 4.0))
+		var pa: Array = msg.get("p", [0, 0, 0])
+		var away := node.position \
+			- Vector3(float(pa[0]), float(pa[1]), float(pa[2]))
+		away.y = 0.0
+		m["vel"] = away.normalized() * 4.5 + Vector3.UP * 2.5
+		if float(m["hp"]) <= 0.0:
+			m["hp"] = 12.0
+			_mp_send({"t": "sheepwool", "to": from_peer})
+		return
+
+func _mp_apply_sheep_wool(msg: Dictionary) -> void:
+	# the wool dropped for our hit: yen lands here
+	_mp_ensure_id()
+	if String(msg.get("to", "")) != mp_id:
+		return
+	money += 100
+	_show_notice("羊が毛を落として逃げた！¥100（羊は無事）")
+	_update_hud()
+
+func _mp_broadcast_rebuilt(target: Dictionary) -> void:
+	# v0.217: our villager finished a repair; guests put
+	# the same part back on their island
+	if mp_room == "" or mp_vil_guest or mp_peers.is_empty() \
+			or mp_applying_remote:
+		return
+	var pos: Vector3 = target["pos"]
+	var size: Vector3 = target.get("size", Vector3.ONE)
+	var color: Color = target.get("color", Color(0.6, 0.55, 0.45))
+	var home: Vector3 = target.get("plot_home", pos)
+	_mp_send({"t": "rebuilt",
+		"kind": String(target.get("kind", "house")),
+		"p": [pos.x, pos.y, pos.z],
+		"size": [size.x, size.y, size.z],
+		"color": [color.r, color.g, color.b],
+		"hardness": int(target.get("hardness", 2)),
+		"wood": bool(target.get("wood", false)),
+		"rot_y": float(target.get("rot_y", 0.0)),
+		"value": int(target.get("value", 45)),
+		"anchored": bool(target.get("anchored", false)),
+		"material": String(target.get("material", "")),
+		"plot_idx": int(target.get("plot_idx", -1)),
+		"plot_kind": String(target.get("plot_kind", "")),
+		"plot_home": [home.x, home.y, home.z],
+		"lamp": int(target.get("lamp", -1)),
+		"mortar": int(target.get("mortar", -1)),
+		"tilt": float(target.get("tilt", 0.0)),
+		"radius": float(target.get("radius", 1.5))})
+
+func _mp_apply_rebuilt(msg: Dictionary) -> void:
+	if not mp_vil_guest:
+		return
+	var pa: Array = msg.get("p", [0, 0, 0])
+	var pos := Vector3(float(pa[0]), float(pa[1]), float(pa[2]))
+	var kind := String(msg.get("kind", "house"))
+	# drop our matching queue entry / villager target; a
+	# part we never broke is already standing, skip it
+	var matched := kind == "road"
+	for i in range(rebuild_queue.size() - 1, -1, -1):
+		var e: Dictionary = rebuild_queue[i]
+		if String(e.get("kind", "")) == kind and \
+				(e["pos"] as Vector3).distance_to(pos) < 3.2:
+			rebuild_queue.remove_at(i)
+			matched = true
+	for v in villagers:
+		var t: Dictionary = v["target"]
+		if not t.is_empty() and String(t.get("kind", "")) == kind \
+				and (t["pos"] as Vector3).distance_to(pos) < 3.2:
+			v["target"] = {}
+			v["work_t"] = 0.0
+			matched = true
+	if not matched:
+		return
+	var sa: Array = msg.get("size", [1, 1, 1])
+	var ca: Array = msg.get("color", [0.6, 0.55, 0.45])
+	var ha: Array = msg.get("plot_home", pa)
+	var target := {"kind": kind, "pos": pos,
+		"size": Vector3(float(sa[0]), float(sa[1]), float(sa[2])),
+		"color": Color(float(ca[0]), float(ca[1]), float(ca[2])),
+		"hardness": int(msg.get("hardness", 2)),
+		"wood": bool(msg.get("wood", false)),
+		"rot_y": float(msg.get("rot_y", 0.0)),
+		"value": int(msg.get("value", 45)),
+		"anchored": bool(msg.get("anchored", false)),
+		"material": String(msg.get("material", "")),
+		"plot_idx": int(msg.get("plot_idx", -1)),
+		"plot_kind": String(msg.get("plot_kind", "")),
+		"plot_home": Vector3(float(ha[0]), float(ha[1]),
+			float(ha[2])),
+		"lamp": int(msg.get("lamp", -1)),
+		"mortar": int(msg.get("mortar", -1)),
+		"tilt": float(msg.get("tilt", 0.0)),
+		"radius": float(msg.get("radius", 1.5)), "wait": 0.0}
+	mp_applying_remote = true
+	if kind == "road":
+		_repair_road(target)
+		blocks_rebuilt += 1
+		_show_notice("村人が掘れた道を埋め直した")
+	else:
+		_finish_rebuild(target)
+	mp_applying_remote = false
+
+# ---------- shared rubble piles (v0.218 stage 8) ----------
+func _mp_rubble_entry(piece: RigidBody3D) -> Dictionary:
+	var size := Vector3(0.3, 0.25, 0.3)
+	var color := Color(0.72, 0.64, 0.52)
+	for ch in piece.get_children():
+		if ch is CollisionShape3D and (ch as CollisionShape3D).shape is BoxShape3D:
+			size = ((ch as CollisionShape3D).shape as BoxShape3D).size * piece.scale
+		if ch is MeshInstance3D and (ch as MeshInstance3D).material_override is StandardMaterial3D:
+			color = ((ch as MeshInstance3D).material_override as StandardMaterial3D).albedo_color
+	var pos := piece.global_position
+	var vel := piece.linear_velocity
+	return {"id": String(piece.get_meta("mp_rid")),
+		"p": [pos.x, pos.y, pos.z], "v": [vel.x, vel.y, vel.z],
+		"s": [size.x, size.y, size.z],
+		"c": [color.r, color.g, color.b],
+		"kg": float(piece.get_meta("rubble_kg")),
+		"yen": int(piece.get_meta("rubble_yen", 1)),
+		"mat": String(piece.get_meta("rubble_material", "石"))}
+
+func _mp_rubble_assign(piece: RigidBody3D) -> void:
+	_mp_ensure_id()
+	mp_rub_seq += 1
+	var rid := "%s-r%d" % [mp_id, mp_rub_seq]
+	piece.set_meta("mp_rid", rid)
+	mp_rub_known[rid] = true
+
+func _mp_scan_rubble() -> void:
+	# Announce pieces this island made since the last scan.
+	# Mirrors and remote-dig duplicates already carry marks;
+	# pieces made while alone get ids via the state snapshot.
+	if mp_room == "" or mp_peers.is_empty():
+		return
+	var list: Array = []
+	for piece in fragments:
+		if list.size() >= 60:
+			break
+		if not is_instance_valid(piece) or not piece.has_meta("rubble_kg"):
+			continue
+		if piece.has_meta("mp_rid") or piece.has_meta("mp_dup"):
+			continue
+		_mp_rubble_assign(piece)
+		list.append(_mp_rubble_entry(piece))
+	if not list.is_empty():
+		mp_stats["rub_sent"] = int(mp_stats["rub_sent"]) + list.size()
+		_mp_send({"t": "rub", "list": list})
+
+func _mp_rubble_snapshot() -> Array:
+	# Current own pieces for a late joiner (newest 80).
+	var list: Array = []
+	for i in range(fragments.size() - 1, -1, -1):
+		if list.size() >= 80:
+			break
+		var piece = fragments[i]
+		if not is_instance_valid(piece) or not piece.has_meta("rubble_kg"):
+			continue
+		if piece.has_meta("mp_dup") or piece.has_meta("mp_mirror"):
+			continue
+		if not piece.has_meta("mp_rid"):
+			_mp_rubble_assign(piece)
+		list.append(_mp_rubble_entry(piece))
+	return list
+
+func _mp_apply_rub(list: Array) -> void:
+	for e in list:
+		if not (e is Dictionary):
+			continue
+		var rid := String(e.get("id", ""))
+		if rid == "" or mp_rub_known.has(rid):
+			continue
+		mp_rub_known[rid] = true
+		var pa: Array = e.get("p", [0, 0, 0])
+		var va: Array = e.get("v", [0, 0, 0])
+		var sa: Array = e.get("s", [0.3, 0.25, 0.3])
+		var ca: Array = e.get("c", [0.72, 0.64, 0.52])
+		var size := Vector3(maxf(float(sa[0]), 0.05),
+			maxf(float(sa[1]), 0.05), maxf(float(sa[2]), 0.05))
+		var piece := RigidBody3D.new()
+		piece.collision_layer = 4  # rubble layer, as local pieces
+		piece.collision_mask = 3
+		piece.continuous_cd = 1
+		piece.mass = maxf(0.05, size.x * size.y * size.z * 2.0)
+		piece.physics_material_override = PhysicsMaterial.new()
+		piece.physics_material_override.bounce = 0.2
+		piece.physics_material_override.friction = 0.95
+		var col := CollisionShape3D.new()
+		var shape := BoxShape3D.new()
+		shape.size = size * 0.96
+		col.shape = shape
+		piece.add_child(col)
+		var mesh := MeshInstance3D.new()
+		mesh.mesh = _chunk_mesh(size)
+		var mat := _mat()
+		mat.albedo_color = Color(float(ca[0]), float(ca[1]), float(ca[2]))
+		mat.roughness = 0.95
+		mesh.material_override = mat
+		piece.add_child(mesh)
+		piece.position = Vector3(float(pa[0]), float(pa[1]), float(pa[2]))
+		add_child(piece)
+		piece.linear_velocity = Vector3(float(va[0]), float(va[1]), float(va[2]))
+		piece.set_meta("rubble_kg", float(e.get("kg", 1.0)))
+		piece.set_meta("rubble_yen", int(e.get("yen", 1)))
+		piece.set_meta("rubble_material", String(e.get("mat", "石")))
+		piece.set_meta("rubble_born_frame", Engine.get_physics_frames())
+		piece.set_meta("mp_rid", rid)
+		piece.set_meta("mp_mirror", true)
+		fragments.append(piece)
+		_cull_fragments(420)
+		var piece_ref: WeakRef = weakref(piece)
+		get_tree().create_timer(30.0).timeout.connect(func() -> void:
+			var q: Node = piece_ref.get_ref()
+			if q != null:
+				q.queue_free())
+		mp_stats["rub_recv"] = int(mp_stats["rub_recv"]) + 1
+
+func _mp_rubble_taken(piece: RigidBody3D, left_kg: float) -> void:
+	# Our bag/robot collected (part of) a shared piece.
+	if mp_room == "" or not piece.has_meta("mp_rid"):
+		return
+	_mp_send({"t": "rubgone", "id": String(piece.get_meta("mp_rid")),
+		"left": left_kg})
+
+func _mp_apply_rubgone(msg: Dictionary) -> void:
+	var rid := String(msg.get("id", ""))
+	var left := float(msg.get("left", 0.0))
+	for i in range(fragments.size() - 1, -1, -1):
+		var piece = fragments[i]
+		if not is_instance_valid(piece) or not piece.has_meta("mp_rid"):
+			continue
+		if String(piece.get_meta("mp_rid")) != rid:
+			continue
+		if left <= 0.01:
+			fragments.remove_at(i)
+			piece.queue_free()
+		else:
+			var old_kg := float(piece.get_meta("rubble_kg", left))
+			if left < old_kg:
+				piece.scale *= pow(left / old_kg, 1.0 / 3.0)
+				piece.set_meta("rubble_yen", maxi(0, int(round(
+					float(piece.get_meta("rubble_yen", 1)) * left / old_kg))))
+				piece.set_meta("rubble_kg", left)
+				piece.remove_meta("sucking")
+				piece.gravity_scale = 1.0
+				piece.collision_mask = 3
+		break
 
 # ---------- dev checks (only with --selftest / --shot=<place> user args) ----------
 func _handle_dev_args() -> void:
 	var args := OS.get_cmdline_user_args()
+	# v0.212 two-instance multiplayer proof against a local broker
+	var mp_dev_room := ""
+	for a in args:
+		if a.begins_with("--mp-url="):
+			mp_url = a.trim_prefix("--mp-url=")
+		elif a.begins_with("--mp-room="):
+			mp_dev_room = a.trim_prefix("--mp-room=")
+		elif a == "--mp-autodig":
+			mp_autodig_t = 1.5  # game-time; headless fps is low
+	if mp_dev_room != "":
+		_mp_start(mp_dev_room)
 	if "--planet" in args:
 		get_tree().change_scene_to_file("res://planet.tscn")
 		return
@@ -20131,6 +21781,8 @@ func _run_selftest() -> void:
 	bag_kg = 0.0
 	tool_level = 0
 	var guide209 := String(_guide_target().get("kind", ""))
+	_update_hud()
+	check.call("v0.220 hud next follows shop sequence (%s)" % hud_label.text.split("\n")[1], hud_label.text.contains("次: 袋屋を建てる ¥10") and not hud_label.text.contains("（道具屋）"))
 	player.position = Vector3(BAG_SHOP_POS.x, height_at(BAG_SHOP_POS.x, BAG_SHOP_POS.y + 3.4) + 0.2, BAG_SHOP_POS.y + 3.4)
 	_update_shop_button(false)
 	var btn209: bool = shop_action == "buildshop:bag" and shop_btn.text.contains("¥10")
@@ -22368,10 +24020,13 @@ func _run_selftest() -> void:
 	camera.rotation.x = pitch
 	smash_cooldown = 0.0
 	smash()
-	for i in 30:  # v0.144: the hit lands at strike time
-		await get_tree().physics_frame
-	check.call("far dig refused with reach notice (%s)" % notice,
-		(notice.contains("遠すぎる") or notice.contains("届かない")) and bag_kg == kg_before_far)
+	var far_notice := ""
+	for i in 30:  # v0.144: hit lands at strike time; a sheep
+		await get_tree().physics_frame  # notice can overwrite it
+		if notice.contains("遠すぎる") or notice.contains("届かない"):
+			far_notice = notice
+	check.call("far dig refused with reach notice (%s)" % far_notice,
+		far_notice != "" and bag_kg == kg_before_far)
 	pitch = -0.55
 	camera.rotation.x = pitch
 	# hotbar selection is what the hand holds: bucket slot shows
@@ -26739,11 +28394,591 @@ func _run_selftest() -> void:
 	day_hour = 10.0
 	set_physics_process(true)
 	player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
+	# v0.211 multiplayer sync layer: room code, wire format,
+	# remote avatar cap, remote dig really deforms terrain and
+	# does not echo back as our own dig.
+	var code211 := _mp_make_room_code()
+	check.call("mp room code 6 chars (%s)" % code211, code211.length() == 6)
+	var out0 := mp_outbox.size()
+	_mp_broadcast_dig(Vector3(2, height_at(2, 27), 27), 0.55, 1, 0, 0.0, Vector3.UP)
+	check.call("mp dig queued as json", mp_outbox.size() == out0 + 1 and JSON.parse_string(String(mp_outbox[mp_outbox.size() - 1])) is Dictionary)
+	var h_before211 := height_at(-6.0, 27.0)
+	var dig_sent0 := int(mp_stats["dig_sent"])
+	_mp_receive(JSON.stringify({"t": "dig", "p": [-6.0, h_before211, 27.0], "r": 0.55, "pw": 1, "tool": 0, "f": 0.0, "n": [0, 1, 0]}), "guest1")
+	check.call("mp remote dig deforms terrain (%.2f->%.2f)" % [h_before211, height_at(-6.0, 27.0)], height_at(-6.0, 27.0) < h_before211 - 0.01)
+	check.call("mp remote dig does not echo", int(mp_stats["dig_sent"]) == dig_sent0)
+	_mp_receive(JSON.stringify({"t": "pos", "p": [3.0, height_at(3, 24) + 0.2, 24.0], "yaw": 0.5, "pitch": 0.0, "tool": 0}), "guest1")
+	check.call("mp remote avatar appears", mp_peers.has("guest1") and (mp_peers["guest1"]["node"] as Node3D).position.distance_to(Vector3(3, height_at(3, 24) + 0.2, 24)) < 0.01)
+	for gi in [2, 3, 4]:
+		_mp_receive(JSON.stringify({"t": "pos", "p": [float(gi), 2.0, 24.0], "yaw": 0.0, "pitch": 0.0, "tool": 0}), "guest%d" % gi)
+	check.call("mp capped at 4 players (peers=%d)" % mp_peers.size(), mp_peers.size() == 3)
+	_mp_receive(JSON.stringify({"t": "leave"}), "guest1")
+	check.call("mp leave removes avatar", not mp_peers.has("guest1"))
+	check.call("mp webrtc probe runs (%s)" % str(_mp_webrtc_available()), true)
+	# v0.212 MQTT packet layer: encode, then feed the bytes back
+	# through the stream parser as if the broker sent them.
+	_mp_ensure_id()
+	var saved_room212 := mp_room
+	mp_room = "TEST212"
+	var pub212 := _mqtt_publish_packet(_mp_topic(),
+		JSON.stringify({"t": "pos", "from": "friend212",
+			"p": [-2.0, height_at(-2, 24) + 0.2, 24.0],
+			"yaw": 1.0, "pitch": 0.0, "tool": 0}))
+	check.call("mqtt publish packet framed (%d bytes)" % pub212.size(),
+		pub212.size() > 30 and (pub212[0] & 0xf0) == 0x30)
+	var conn212 := _mqtt_connect_packet()
+	check.call("mqtt connect packet framed", (conn212[0] & 0xf0) == 0x10
+		and conn212.size() > 16)
+	var sub212 := _mqtt_subscribe_packet(_mp_topic())
+	check.call("mqtt subscribe packet framed", sub212[0] == 0x82)
+	# two packets in one buffer + own echo must be dropped
+	var own212 := _mqtt_publish_packet(_mp_topic(),
+		JSON.stringify({"t": "pos", "from": mp_id,
+			"p": [9.0, 2.0, 24.0], "yaw": 0.0, "pitch": 0.0, "tool": 0}))
+	mp_buf = PackedByteArray()
+	mp_buf.append_array(pub212)
+	mp_buf.append_array(own212)
+	_mp_parse_buf()
+	check.call("mqtt stream parse: friend in, own echo dropped",
+		mp_peers.has("friend212") and mp_buf.is_empty())
+	_mp_receive(JSON.stringify({"t": "leave"}), "friend212")
+	mp_room = saved_room212
+	check.call("mp panel built (btn=%s)" % str(mp_btn != null),
+		mp_btn != null and mp_panel != null and mp_code_edit != null)
+	# v0.213: glide, silent-peer timeout, shared shop building
+	_mp_receive(JSON.stringify({"t": "pos", "p": [5.0, 2.0, 24.0], "yaw": 0.0, "pitch": 0.0, "tool": 2}), "guest2")
+	var node213 := mp_peers["guest2"]["node"] as Node3D
+	var before213 := node213.position.distance_to(Vector3(5, 2, 24))
+	for i213 in 30:
+		_mp_tick(1.0 / 60.0)
+	check.call("mp avatar glides to pose (%.2f->%.2f)" % [before213, node213.position.distance_to(Vector3(5, 2, 24))], before213 > 0.5 and node213.position.distance_to(Vector3(5, 2, 24)) < 0.2)
+	mp_peers["guest2"]["seen"] = mp_clock - 10.0
+	_mp_tick(0.01)
+	check.call("mp silent peer timed out", not mp_peers.has("guest2"))
+	var money213 := money
+	shop_built["pump"] = false
+	_set_root_active(shop_roots["pump"], false)
+	var out213 := mp_outbox.size()
+	_mp_receive(JSON.stringify({"t": "shop", "kind": "pump"}), "guest9")
+	check.call("mp remote shop build free (money %d)" % money, money == money213 and shop_build_t.has("pump") and mp_outbox.size() == out213)
+	_update_shop_builds(9.0)
+	check.call("mp remote shop finishes", bool(shop_built["pump"]))
+	shop_built["bag"] = false
+	_set_root_active(shop_roots["bag"], false)
+	_mp_receive(JSON.stringify({"t": "state", "shops": ["bag", "tool"]}), "guest9")
+	check.call("mp state snapshot syncs shops", bool(shop_built["bag"]) and money == money213)
+	# v0.214: town-desk orders shared like shops
+	var town214: Array = []
+	for i214 in town_plots.size():
+		if int(town_plots[i214]["state"]) == 0:
+			town214.append(i214)
+	check.call("mp town plots available to sync (%d)" % town214.size(), town214.size() >= 2)
+	if town214.size() >= 2:
+		var ti214: int = town214[0]
+		var money214 := money
+		var out214 := mp_outbox.size()
+		_mp_receive(JSON.stringify({"t": "town", "kind": String(town_plots[ti214]["kind"])}), "guest9")
+		check.call("mp remote town order free (money %d state %d)" % [money, int(town_plots[ti214]["state"])], money == money214 and int(town_plots[ti214]["state"]) == 1 and mp_outbox.size() == out214)
+		_mp_receive(JSON.stringify({"t": "towndone", "kind": String(town_plots[ti214]["kind"])}), "guest9")
+		check.call("mp remote town done completes (%s shown %d/%d)" % [String(town_plots[ti214]["kind"]), int(town_plots[ti214]["shown"]), (town_plots[ti214]["specs"] as Array).size()], int(town_plots[ti214]["state"]) == 2 and int(town_plots[ti214]["shown"]) == (town_plots[ti214]["specs"] as Array).size() and money == money214)
+		var ti214b: int = town214[1]
+		_mp_receive(JSON.stringify({"t": "state", "shops": [], "town": [], "town_done": [String(town_plots[ti214b]["kind"])]}), "guest9")
+		check.call("mp state snapshot syncs town (%s state %d)" % [String(town_plots[ti214b]["kind"]), int(town_plots[ti214b]["state"])], int(town_plots[ti214b]["state"]) == 2 and money == money214)
+	# v0.215: avatar body + walk cycle + dig chop
+	_mp_receive(JSON.stringify({"t": "pos", "p": [0.0, height_at(0, 20) + 0.2, 20.0], "yaw": 0.0, "pitch": 0.0, "tool": 0}), "guest7")
+	var peer215: Dictionary = mp_peers.get("guest7", {})
+	check.call("mp avatar has legs and arms", peer215.has("leg_l") and peer215.has("leg_r") and peer215.has("arm_l") and peer215.has("arm_r") and (peer215["leg_l"] as Node3D).get_child_count() >= 2)
+	_mp_receive(JSON.stringify({"t": "pos", "p": [0.0, height_at(0, 14) + 0.2, 14.0], "yaw": 0.0, "pitch": 0.0, "tool": 0}), "guest7")
+	var max_leg215 := 0.0
+	for i215 in 40:
+		peer215["seen"] = mp_clock
+		_mp_tick(1.0 / 60.0)
+		max_leg215 = maxf(max_leg215, absf((peer215["leg_l"] as Node3D).rotation.x))
+	check.call("mp avatar legs swing while walking (max %.2f amp %.2f)" % [max_leg215, float(peer215.get("swing_amp", 0.0))], max_leg215 > 0.25)
+	_mp_receive(JSON.stringify({"t": "dig", "p": [1.0, height_at(1, 14), 14.0], "r": 0.55, "pw": 1, "tool": 0, "f": 0.0, "n": [0, 1, 0]}), "guest7")
+	var arm215 := peer215["arm_r"] as Node3D
+	peer215["seen"] = mp_clock
+	_mp_tick(0.02)
+	check.call("mp avatar chops tool on remote dig (arm %.2f)" % arm215.rotation.x, float(peer215.get("dig_t", 0.0)) > 0.0 and arm215.rotation.x < -1.2)
+	_mp_receive(JSON.stringify({"t": "leave"}), "guest7")
+	# v0.216: shared monsters - mirror, glide, hit routing,
+	# owner damage, killer reward, mirror lunge, clearing
+	for m216 in monsters:
+		(m216["node"] as Node3D).queue_free()
+	monsters.clear()
+	var saved_room216 := mp_room
+	mp_room = "TEST216"
+	_mp_receive(JSON.stringify({"t": "mons", "list": [
+		{"id": "guest8-1", "kind": "slime", "from": "south",
+			"p": [2.0, height_at(2, 24), 24.0], "hp": 6, "rot": 3.14},
+		{"id": "guest8-2", "kind": "goblin", "from": "east",
+			"p": [-2.5, height_at(-2.5, 24), 24.0], "hp": 9,
+			"rot": 3.14}]}), "guest8")
+	check.call("mp monster mirrors appear (%d)" % monsters.size(),
+		monsters.size() == 2
+		and bool(monsters[0].get("remote", false)))
+	_mp_receive(JSON.stringify({"t": "mons", "list": [
+		{"id": "guest8-1", "kind": "slime", "from": "south",
+			"p": [2.0, height_at(2, 22), 22.0], "hp": 4, "rot": 3.14},
+		{"id": "guest8-2", "kind": "goblin", "from": "east",
+			"p": [-2.5, height_at(-2.5, 24), 24.0], "hp": 9,
+			"rot": 3.14}]}), "guest8")
+	var mirror216: Dictionary = monsters[0]
+	var mz216 := (mirror216["node"] as Node3D).position.z
+	for i216 in 30:
+		_update_monsters(1.0 / 60.0)
+	check.call("mp mirror glides + hp syncs (z %.1f->%.1f hp %d)" % [mz216, (mirror216["node"] as Node3D).position.z, int(mirror216["hp"])],
+		(mirror216["node"] as Node3D).position.z < mz216 - 1.0
+		and int(mirror216["hp"]) == 4)
+	var out216 := mp_outbox.size()
+	_damage_monsters_at((mirror216["node"] as Node3D).position, 1.0, 2)
+	var hit216: Dictionary = JSON.parse_string(
+		String(mp_outbox[mp_outbox.size() - 1]))
+	check.call("mp hitting mirror routes hit to owner",
+		mp_outbox.size() == out216 + 1
+		and String(hit216.get("t", "")) == "monhit"
+		and String(hit216.get("id", "")) == "guest8-1"
+		and int(mirror216["hp"]) == 4)
+	_spawn_monster(Vector2(6.0, 30.0), "slime", "south")
+	var own216: Dictionary = monsters[monsters.size() - 1]
+	var money216 := money
+	_mp_receive(JSON.stringify({"t": "monhit",
+		"id": String(own216["mp_id"]), "pw": 99}), "guest8")
+	var dead216: Dictionary = JSON.parse_string(
+		String(mp_outbox[mp_outbox.size() - 1]))
+	check.call("mp owner applies peer hit, killer named",
+		not monsters.has(own216) and money == money216
+		and String(dead216.get("t", "")) == "mondead"
+		and String(dead216.get("killer", "")) == "guest8")
+	_mp_receive(JSON.stringify({"t": "mondead", "id": "guest8-1",
+		"kind": "slime", "killer": mp_id, "bonus": 0}), "guest8")
+	check.call("mp killing blow reward + mirror gone (money %d->%d)" % [money216, money],
+		money == money216 + 150 and monsters.size() == 1)
+	hp = 100.0
+	var gob216: Dictionary = monsters[0]
+	(gob216["node"] as Node3D).position = player.position \
+		+ Vector3(0.8, 0.0, 0.0)
+	gob216["target_pos"] = (gob216["node"] as Node3D).position
+	gob216["attack_t"] = 0.0
+	_update_monsters(0.05)
+	check.call("mp mirror lunges at local player (hp %.0f)" % hp,
+		hp < 100.0)
+	hp = 100.0
+	_mp_receive(JSON.stringify({"t": "mons", "list": []}), "guest8")
+	check.call("mp empty snapshot clears mirrors",
+		monsters.is_empty())
+	mp_room = saved_room216
+	# v0.217: shared villagers - owner election, mirrors,
+	# glide/chop, rebuilt broadcast apply, hit routing
+	var saved_room217 := mp_room
+	mp_room = "TEST217"
+	mp_id = "zzzz217"
+	for pid217 in mp_peers.keys():
+		_mp_remove_peer(pid217)
+	_mp_set_vil_guest(false)
+	_mp_receive(JSON.stringify({"t": "pos",
+		"p": [1.7, height_at(1.7, 23.4) + 0.2, 23.4],
+		"yaw": 3.0, "pitch": 0.0, "tool": 0}), "aaaa217")
+	_mp_tick_villagers(0.016)
+	check.call("mp smaller id owns villagers, guest pauses own",
+		mp_vil_guest and not _mp_is_vil_host()
+		and not (villagers[0]["node"] as Node3D).visible)
+	_mp_receive(JSON.stringify({"t": "vils", "list": [
+		{"id": 1, "p": [-1.6, height_at(-1.6, 23.2), 23.2],
+			"rot": 3.14, "shirt": [0.25, 0.5, 0.8], "hp": 30.0,
+			"down": false, "flee": false, "job": true,
+			"plank": true},
+		{"id": 2, "p": [0.6, height_at(0.6, 20.0), 20.0],
+			"rot": 0.0, "shirt": [0.8, 0.35, 0.25], "hp": 24.0,
+			"down": false, "flee": true, "job": false,
+			"plank": false}]}), "aaaa217")
+	check.call("mp villager mirrors appear (%d)" % mp_vil_mirrors.size(),
+		mp_vil_mirrors.size() == 2)
+	var mir217: Dictionary = mp_vil_mirrors[2]
+	var mz217 := (mir217["node"] as Node3D).position.z
+	_mp_receive(JSON.stringify({"t": "vils", "list": [
+		{"id": 1, "p": [-1.6, height_at(-1.6, 23.2), 23.2],
+			"rot": 3.14, "shirt": [0.25, 0.5, 0.8], "hp": 30.0,
+			"down": false, "flee": false, "job": true,
+			"plank": true},
+		{"id": 2, "p": [0.6, height_at(0.6, 23.0), 23.0],
+			"rot": 0.0, "shirt": [0.8, 0.35, 0.25], "hp": 24.0,
+			"down": false, "flee": true, "job": false,
+			"plank": false}]}), "aaaa217")
+	for i217 in 40:
+		_mp_tick_villagers(1.0 / 60.0)
+	check.call("mp villager mirror glides (z %.1f->%.1f)" % [mz217,
+		(mir217["node"] as Node3D).position.z],
+		(mir217["node"] as Node3D).position.z > mz217 + 1.5)
+	var work217: Dictionary = mp_vil_mirrors[1]
+	check.call("mp working mirror chops + plank (chop %.2f)" % float(work217.get("chop_t", 0.0)),
+		float(work217.get("chop_t", 0.0)) > 0.1
+		and (work217["plank"] as MeshInstance3D).visible)
+	# rebuilt: matching queue entry is replaced by a real block
+	var rb_pos217 := Vector3(3.0, height_at(3.0, 20.0) + 0.5, 20.0)
+	rebuild_queue.append({"pos": rb_pos217, "size": Vector3.ONE,
+		"color": Color(0.7, 0.5, 0.35), "hardness": 1,
+		"wood": true, "kind": "house", "wait": 0.0,
+		"rot_y": 0.0, "value": 45})
+	var rebuilt217 := blocks_rebuilt
+	var q217 := rebuild_queue.size()
+	_mp_receive(JSON.stringify({"t": "rebuilt", "kind": "house",
+		"p": [rb_pos217.x, rb_pos217.y, rb_pos217.z],
+		"size": [1, 1, 1], "color": [0.7, 0.5, 0.35],
+		"hardness": 1, "wood": true, "value": 45}), "aaaa217")
+	check.call("mp rebuilt part returns + queue cleared",
+		blocks_rebuilt == rebuilt217 + 1
+		and rebuild_queue.size() == q217 - 1)
+	_mp_receive(JSON.stringify({"t": "rebuilt", "kind": "house",
+		"p": [rb_pos217.x, rb_pos217.y, rb_pos217.z],
+		"size": [1, 1, 1], "color": [0.7, 0.5, 0.35],
+		"hardness": 1, "wood": true, "value": 45}), "aaaa217")
+	check.call("mp rebuilt duplicate ignored",
+		blocks_rebuilt == rebuilt217 + 1)
+	# owner leaves: next id takes over, own villagers back
+	_mp_receive(JSON.stringify({"t": "leave"}), "aaaa217")
+	_mp_tick_villagers(0.016)
+	check.call("mp villager owner handover on leave",
+		not mp_vil_guest and mp_vil_mirrors.is_empty()
+		and (villagers[0]["node"] as Node3D).visible
+		and _mp_is_vil_host())
+	# snapshot send as owner + vilhit routing to owner
+	_mp_receive(JSON.stringify({"t": "pos",
+		"p": [1.7, height_at(1.7, 23.4) + 0.2, 23.4],
+		"yaw": 3.0, "pitch": 0.0, "tool": 0}), "zzzzzz")
+	var out217 := mp_outbox.size()
+	mp_send_t = 0.0
+	mp_vil_send_t = 0.0
+	_mp_tick(0.016)
+	var sent_vils217 := false
+	for oi217 in range(out217, mp_outbox.size()):
+		if String(JSON.parse_string(String(mp_outbox[oi217])).get("t", "")) == "vils":
+			sent_vils217 = true
+	check.call("mp owner broadcasts villager snapshot", sent_vils217)
+	var v217: Dictionary = villagers[0]
+	v217["hp"] = 30.0
+	v217["flee"] = 0.0
+	_mp_receive(JSON.stringify({"t": "vilhit",
+		"id": int(v217["mp_vid"]), "amt": 5.0,
+		"p": [0.0, height_at(0, 27), 27.0]}), "zzzzzz")
+	check.call("mp guest hit on villager applied by owner (hp %.0f)" % float(v217["hp"]),
+		float(v217["hp"]) == 25.0 and float(v217["flee"]) > 0.0)
+	v217["hp"] = 30.0
+	v217["flee"] = 0.0
+	_mp_receive(JSON.stringify({"t": "leave"}), "zzzzzz")
+	mp_room = saved_room217
+	# v0.218: shared rubble - announce own, mirror peer's,
+	# collect mirror into bag, rubgone removes/shrinks,
+	# remote dig makes no duplicate pile, leave clears
+	var saved_room218 := mp_room
+	mp_room = "TEST218"
+	mp_id = "mine218"
+	for pid218 in mp_peers.keys():
+		_mp_remove_peer(pid218)
+	mp_outbox.clear()
+	_mp_receive(JSON.stringify({"t": "pos",
+		"p": [2.2, height_at(2.2, 23.0) + 0.2, 23.0],
+		"yaw": 3.0, "pitch": 0.0, "tool": 0}), "guest218")
+	var own218 := _spawn_fragment(Vector3(-2.0, height_at(-2, 24) + 0.4, 24.0),
+		Color(0.6, 0.5, 0.4), Vector3.ZERO, 1.0)
+	own218.set_meta("rubble_kg", 5.0)
+	own218.set_meta("rubble_yen", 20)
+	own218.set_meta("rubble_material", "石")
+	own218.set_meta("rubble_born_frame", 0)
+	var out218 := mp_outbox.size()
+	_mp_scan_rubble()
+	var rub218: Dictionary = JSON.parse_string(String(mp_outbox[mp_outbox.size() - 1]))
+	var own_rid218 := String(own218.get_meta("mp_rid", ""))
+	check.call("mp own rubble announced (%s)" % own_rid218,
+		mp_outbox.size() == out218 + 1
+		and String(rub218.get("t", "")) == "rub"
+		and own_rid218.begins_with("mine218-r"))
+	out218 = mp_outbox.size()
+	_mp_scan_rubble()
+	check.call("mp rubble announced once only", mp_outbox.size() == out218)
+	var rub_list218 := [
+		{"id": "guest218-r1", "p": [0.0, height_at(0, 25.6) + 0.3, 25.6],
+			"v": [0, 0, 0], "s": [0.4, 0.3, 0.4], "c": [0.55, 0.45, 0.35],
+			"kg": 6.0, "yen": 24, "mat": "石"},
+		{"id": "guest218-r2", "p": [0.7, height_at(0.7, 25.2) + 0.3, 25.2],
+			"v": [0, 0, 0], "s": [0.35, 0.28, 0.35], "c": [0.6, 0.5, 0.38],
+			"kg": 4.0, "yen": 16, "mat": "石"}]
+	_mp_receive(JSON.stringify({"t": "rub", "list": rub_list218}), "guest218")
+	_mp_receive(JSON.stringify({"t": "rub", "list": rub_list218}), "guest218")
+	var mirrors218: Array = []
+	for piece218 in fragments:
+		if is_instance_valid(piece218) and piece218.has_meta("mp_mirror"):
+			mirrors218.append(piece218)
+	check.call("mp rubble mirrors appear once (%d)" % mirrors218.size(),
+		mirrors218.size() == 2)
+	# collect a mirror into the bag: credit here, rubgone out
+	var mir218: RigidBody3D = mirrors218[0]
+	mir218.set_meta("rubble_born_frame", 0)
+	mir218.freeze = true
+	player.position = Vector3(0, height_at(0, 25.6) + 0.2, 25.6)
+	mir218.global_position = _bag_mouth()
+	bag_level = 0
+	bag_kg = 0.0
+	bag_value = 0
+	out218 = mp_outbox.size()
+	_update_rubble_bag(0.016)
+	var gone218: Dictionary = JSON.parse_string(String(mp_outbox[mp_outbox.size() - 1]))
+	check.call("mp mirror collected + rubgone (bag %.1fkg)" % bag_kg,
+		bag_kg > 5.9 and not fragments.has(mir218)
+		and mp_outbox.size() == out218 + 1
+		and String(gone218.get("t", "")) == "rubgone"
+		and String(gone218.get("id", "")) == "guest218-r1")
+	bag_kg = 0.0
+	bag_value = 0
+	# peer collected part of the other mirror: shrink here
+	_mp_receive(JSON.stringify({"t": "rubgone", "id": "guest218-r2",
+		"left": 1.5}), "guest218")
+	var mir2_218: RigidBody3D = mirrors218[1]
+	check.call("mp rubgone split shrinks mirror (%.1fkg)" % float(mir2_218.get_meta("rubble_kg")),
+		absf(float(mir2_218.get_meta("rubble_kg")) - 1.5) < 0.01)
+	# peer collected our announced piece: it leaves this island
+	_mp_receive(JSON.stringify({"t": "rubgone", "id": own_rid218,
+		"left": 0.0}), "guest218")
+	check.call("mp peer collection removes own piece",
+		not fragments.has(own218))
+	# remote dig: hole syncs, no duplicate collectible pile
+	var before218 := {}
+	for piece218 in fragments:
+		before218[piece218.get_instance_id()] = true
+	_mp_receive(JSON.stringify({"t": "dig",
+		"p": [-3.0, height_at(-3, 22), 22.0], "r": 0.8, "pw": 3,
+		"tool": 2, "f": 0.0, "n": [0, 1, 0]}), "guest218")
+	var dup218 := 0
+	for piece218 in fragments:
+		if before218.has(piece218.get_instance_id()):
+			continue
+		if piece218.has_meta("rubble_kg") and not piece218.has_meta("mp_dup"):
+			dup218 += 1
+	check.call("mp remote dig makes no duplicate rubble (%d)" % dup218,
+		dup218 == 0)
+	_mp_receive(JSON.stringify({"t": "leave"}), "guest218")
+	var left218 := 0
+	for piece218 in fragments:
+		if is_instance_valid(piece218) and piece218.has_meta("mp_mirror"):
+			left218 += 1
+	check.call("mp leave clears rubble mirrors (%d)" % left218, left218 == 0)
+	mp_room = saved_room218
+	# v0.219: shared sheep - guest hides own flock, mirrors
+	# glide/graze, hit routes to owner, wool yen to hitter,
+	# owner snapshot, handover restores own flock
+	var saved_room219 := mp_room
+	mp_room = "TEST219"
+	mp_id = "zzzz219"
+	for pid219 in mp_peers.keys():
+		_mp_remove_peer(pid219)
+	_mp_set_vil_guest(false)
+	_mp_receive(JSON.stringify({"t": "pos",
+		"p": [1.7, height_at(1.7, 23.4) + 0.2, 23.4],
+		"yaw": 3.0, "pitch": 0.0, "tool": 0}), "aaaa219")
+	_mp_tick_villagers(0.016)
+	var own_sheep219: Dictionary = {}
+	for m219 in mobs:
+		if m219.has("wool_mats"):
+			own_sheep219 = m219
+			break
+	check.call("mp guest hides own flock",
+		mp_vil_guest
+		and not (own_sheep219["node"] as Node3D).visible)
+	_mp_receive(JSON.stringify({"t": "sheep", "list": [
+		{"id": 1, "p": [-1.5, height_at(-1.5, 23.0), 23.0],
+			"rot": 2.6, "mode": "graze", "hp": 12.0},
+		{"id": 2, "p": [0.3, height_at(0.3, 20.0), 20.0],
+			"rot": 0.0, "mode": "walk", "hp": 12.0}]}), "aaaa219")
+	check.call("mp sheep mirrors appear (%d)" % mp_sheep_mirrors.size(),
+		mp_sheep_mirrors.size() == 2)
+	var smir219: Dictionary = mp_sheep_mirrors[2]
+	var sz219 := (smir219["node"] as Node3D).position.z
+	_mp_receive(JSON.stringify({"t": "sheep", "list": [
+		{"id": 1, "p": [-1.5, height_at(-1.5, 23.0), 23.0],
+			"rot": 2.6, "mode": "graze", "hp": 12.0},
+		{"id": 2, "p": [0.3, height_at(0.3, 23.0), 23.0],
+			"rot": 0.0, "mode": "walk", "hp": 12.0}]}), "aaaa219")
+	for i219 in 40:
+		_mp_tick_sheep(1.0 / 60.0)
+	check.call("mp sheep mirror glides (z %.1f->%.1f)" % [sz219,
+		(smir219["node"] as Node3D).position.z],
+		(smir219["node"] as Node3D).position.z > sz219 + 1.5)
+	check.call("mp grazing mirror head down (pitch %.2f)"
+		% (mp_sheep_mirrors[1]["head"] as Node3D).rotation.x,
+		(mp_sheep_mirrors[1]["head"] as Node3D).rotation.x > 0.6)
+	_mp_receive(JSON.stringify({"t": "leave"}), "aaaa219")
+	_mp_tick_villagers(0.016)
+	check.call("mp sheep handover restores own flock",
+		not mp_vil_guest and mp_sheep_mirrors.is_empty()
+		and (own_sheep219["node"] as Node3D).visible)
+	_mp_receive(JSON.stringify({"t": "pos",
+		"p": [1.7, height_at(1.7, 23.4) + 0.2, 23.4],
+		"yaw": 3.0, "pitch": 0.0, "tool": 0}), "zzzzzz")
+	var out219 := mp_outbox.size()
+	mp_send_t = 0.0
+	mp_sheep_send_t = 0.0
+	_mp_tick(0.016)
+	var sent_sheep219 := false
+	for oi219 in range(out219, mp_outbox.size()):
+		if String(JSON.parse_string(String(mp_outbox[oi219])).get("t", "")) == "sheep":
+			sent_sheep219 = true
+	check.call("mp owner broadcasts flock snapshot", sent_sheep219)
+	own_sheep219["hp"] = 5.0
+	_mp_receive(JSON.stringify({"t": "sheephit",
+		"id": int(own_sheep219["mp_sid"]), "amt": 4.0,
+		"p": [0.0, height_at(0, 27), 27.0]}), "zzzzzz")
+	check.call("mp guest hit on sheep applied by owner (hp %.0f)"
+		% float(own_sheep219["hp"]),
+		float(own_sheep219["hp"]) == 1.0
+		and (own_sheep219["vel"] as Vector3).length() > 1.0)
+	own_sheep219["vel"] = Vector3.ZERO
+	_mp_receive(JSON.stringify({"t": "sheephit",
+		"id": int(own_sheep219["mp_sid"]), "amt": 4.0,
+		"p": [0.0, height_at(0, 27), 27.0]}), "zzzzzz")
+	var wool219: Dictionary = JSON.parse_string(
+		String(mp_outbox[mp_outbox.size() - 1]))
+	check.call("mp wool drop routed to hitter",
+		String(wool219.get("t", "")) == "sheepwool"
+		and String(wool219.get("to", "")) == "zzzzzz"
+		and float(own_sheep219["hp"]) == 12.0)
+	own_sheep219["vel"] = Vector3.ZERO
+	var money219 := money
+	_mp_receive(JSON.stringify({"t": "sheepwool",
+		"to": mp_id}), "aaaa219")
+	check.call("mp wool yen lands on hitter (money %d->%d)"
+		% [money219, money], money == money219 + 100)
+	_mp_receive(JSON.stringify({"t": "leave"}), "zzzzzz")
+	mp_room = saved_room219
+	check.call("gazebos have benches not counters (%d stalls)" % market_stalls.size(), market_stalls.size() == 3)
 	print("SELFTEST DONE fails=%d" % fails.size())
 	get_tree().quit(1 if fails.size() > 0 else 0)
 
 func _take_shot(place: String) -> void:
 	match place:
+		"mptown":
+			# v0.214: a peer ordered plaza scenery at the desk;
+			# scaffold stands here, notice says who ordered it
+			_mp_receive(JSON.stringify({"t": "town", "kind": "plaza"}), "guest9")
+			player.position = Vector3(0.0, height_at(0.0, 27.0) + 0.7, 27.0)
+			yaw = 0.0
+			pitch = -0.1
+		"gazebo":
+			var gz: Vector2 = MARKET_SPOTS[1]
+			player.position = Vector3(gz.x + 4.5, height_at(gz.x + 4.5, gz.y + 4.5) + 0.6, gz.y + 4.5)
+			yaw = atan2(-(gz.x - player.position.x), -(gz.y - player.position.z))
+			pitch = -0.12
+		"mppanel":
+			mp_room = "ABC234"
+			mp_state = "接続済"
+			mp_panel.visible = true
+			_mp_refresh_panel()
+			player.position = Vector3(0, height_at(0, 27) + 0.4, 27)
+			yaw = 0.0
+			pitch = -0.08
+		"mpwalk":
+			# v0.215: 2P mid-stride walking toward camera,
+			# 3P beside it chopping its tool (dig received)
+			_mp_receive(JSON.stringify({"t": "pos", "p": [-1.1, height_at(-1.1, 23.4) + 0.2, 23.4], "yaw": 3.14, "pitch": 0.0, "tool": 1}), "guest1")
+			mp_peers["guest1"]["freeze_pose"] = true
+			(mp_peers["guest1"]["leg_l"] as Node3D).rotation.x = 0.6
+			(mp_peers["guest1"]["leg_r"] as Node3D).rotation.x = -0.6
+			(mp_peers["guest1"]["arm_l"] as Node3D).rotation.x = -0.45
+			(mp_peers["guest1"]["arm_r"] as Node3D).rotation.x = 0.35
+			_mp_receive(JSON.stringify({"t": "pos", "p": [1.2, height_at(1.2, 23.6) + 0.2, 23.6], "yaw": 2.9, "pitch": 0.0, "tool": 0}), "guest2")
+			mp_peers["guest2"]["dig_t"] = 0.35
+			player.position = Vector3(0, height_at(0, 27) + 0.4, 27)
+			yaw = 0.0
+			pitch = -0.12
+		"mprub":
+			# v0.218: 2P beside a shared rubble pile - the
+			# pieces are mirrors of the peer's dig, collectible
+			# here, with the sync notice up
+			mp_id = "mine218"
+			mp_room = "TEST218"
+			_mp_receive(JSON.stringify({"t": "pos",
+				"p": [1.9, height_at(1.9, 23.2) + 0.2, 23.2],
+				"yaw": 3.1, "pitch": 0.0, "tool": 1}), "guest218")
+			var rub_shot: Array = []
+			for i218 in 16:
+				var rx218 := -1.3 + float(i218 % 5) * 0.55 + rng.randf_range(-0.12, 0.12)
+				var rz218 := 23.9 + float(i218 / 5) * 0.5 + rng.randf_range(-0.12, 0.12)
+				rub_shot.append({"id": "guest218-r%d" % (i218 + 1),
+					"p": [rx218, height_at(rx218, rz218) + 0.14 + float(i218 / 5) * 0.1, rz218],
+					"v": [0, 0, 0],
+					"s": [rng.randf_range(0.2, 0.38), rng.randf_range(0.15, 0.28), rng.randf_range(0.2, 0.38)],
+					"c": [0.58, 0.48, 0.36], "kg": 5.0, "yen": 20, "mat": "石"})
+			_mp_receive(JSON.stringify({"t": "rub", "list": rub_shot}), "guest218")
+			_show_notice("マルチ：瓦礫の山も同期中（相手の掘った分も拾える）")
+			player.position = Vector3(0, height_at(0, 27) + 0.4, 27)
+			yaw = 0.0
+			pitch = -0.18
+		"mpsheep":
+			# v0.219: guest view - 2P beside two mirror sheep
+			# (one grazing head-down), own flock hidden
+			mp_id = "zzzz219"
+			mp_room = "TEST219"
+			_mp_receive(JSON.stringify({"t": "pos",
+				"p": [1.7, height_at(1.7, 23.4) + 0.2, 23.4],
+				"yaw": 3.0, "pitch": 0.0, "tool": 1}), "aaaa219")
+			_mp_tick_villagers(0.016)
+			_mp_receive(JSON.stringify({"t": "sheep", "list": [
+				{"id": 1, "p": [-1.5, height_at(-1.5, 23.0), 23.0],
+					"rot": 2.6, "mode": "graze", "hp": 12.0},
+				{"id": 2, "p": [0.3, height_at(0.3, 22.2), 22.2],
+					"rot": 3.4, "mode": "walk", "hp": 12.0}]}),
+				"aaaa219")
+			for i219 in 40:
+				_mp_tick_sheep(1.0 / 60.0)
+			_show_notice("マルチ：羊も相手の島と同期中")
+			player.position = Vector3(0, height_at(0, 27) + 0.4, 27)
+			yaw = 0.0
+			pitch = -0.14
+		"mpvil":
+			# v0.217: guest view - 2P beside two mirror
+			# villagers (one hammering with a plank), own
+			# villagers hidden, sync notice up
+			mp_id = "zzzz217"
+			mp_room = "TEST217"
+			_mp_receive(JSON.stringify({"t": "pos",
+				"p": [1.7, height_at(1.7, 23.4) + 0.2, 23.4],
+				"yaw": 3.0, "pitch": 0.0, "tool": 1}), "aaaa217")
+			_mp_tick_villagers(0.016)
+			_mp_receive(JSON.stringify({"t": "vils", "list": [
+				{"id": 1, "p": [-1.6, height_at(-1.6, 23.2), 23.2],
+					"rot": 3.14, "shirt": [0.25, 0.5, 0.8],
+					"hp": 30.0, "down": false, "flee": false,
+					"job": true, "plank": true},
+				{"id": 2, "p": [0.2, height_at(0.2, 22.0), 22.0],
+					"rot": 2.6, "shirt": [0.3, 0.65, 0.35],
+					"hp": 30.0, "down": false, "flee": false,
+					"job": false, "plank": false}]}), "aaaa217")
+			for i217 in 30:
+				_mp_tick_villagers(1.0 / 60.0)
+			player.position = Vector3(0, height_at(0, 27) + 0.4, 27)
+			yaw = 0.0
+			pitch = -0.12
+		"mpmon":
+			# v0.216: 2P beside shared monsters - a slime and
+			# a goblin mirror from the peer's raid, notice up
+			_mp_receive(JSON.stringify({"t": "pos",
+				"p": [1.7, height_at(1.7, 23.4) + 0.2, 23.4],
+				"yaw": 3.0, "pitch": 0.0, "tool": 1}), "guest1")
+			_mp_receive(JSON.stringify({"t": "mons", "list": [
+				{"id": "guest1-1", "kind": "slime", "from": "south",
+					"p": [-1.6, height_at(-1.6, 23.2), 23.2],
+					"hp": 6, "rot": 3.14},
+				{"id": "guest1-2", "kind": "goblin", "from": "east",
+					"p": [0.2, height_at(0.2, 22.2), 22.2],
+					"hp": 9, "rot": 3.14}]}), "guest1")
+			player.position = Vector3(0, height_at(0, 27) + 0.4, 27)
+			yaw = 0.0
+			pitch = -0.12
+		"mpavatar":
+			_mp_make_room_code()
+			_mp_receive(JSON.stringify({"t": "pos", "p": [1.6, height_at(1.6, 24.2) + 0.2, 24.2], "yaw": 2.8, "pitch": 0.0, "tool": 0}), "guest1")
+			player.position = Vector3(0, height_at(0, 27) + 0.4, 27)
+			yaw = atan2(-1.6, 2.8)
+			pitch = -0.1
 		"dust", "dustwet":
 			# v0.142: a real scoop in dry vs soaked ground, caught
 			# while the fines still hang over the hollow
@@ -29796,7 +32031,7 @@ func _take_shot(place: String) -> void:
 	if place.begins_with("sheep"):
 		_set_hand_views_visible(false)
 	if debug_label:
-		debug_label.text = "DEBUG v0.210 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.220 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			_step_material(player.position.x, player.position.z),
 			mobs.size(), fish.size()]
