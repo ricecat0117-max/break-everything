@@ -1,4 +1,9 @@
 extends Node3D
+## v0.221 (186th): public v0.220 verified in browser
+## (DEBUG v0.220, HUD next = build bag shop), but the
+## multiplayer panel stayed 切断 on broker.emqx.io with
+## recv=0. Retry now rotates three public MQTT brokers
+## (emqx/hivemq/mosquitto) and the panel names the host.
 ## v0.220 full inspection round (185th): island 553 +
 ## planet 177 selftest PASS, shots spawn/spoon/guide/
 ## initialshops/eaststreet/combat/mppanel/sheepfront.
@@ -1373,6 +1378,16 @@ var mp_id := ""              # own sender id, drops our own echo
 var mp_ws: WebSocketPeer = null
 var mp_state := "未接続"      # 未接続/接続中/接続済/切断
 var mp_url := "wss://broker.emqx.io:8084/mqtt"
+# v0.221: public build stayed 切断 on the first broker in
+# the check browser; rotate public brokers on each retry
+# so one blocked/down broker does not kill the prototype.
+# Both players start at index 0 and advance on failure, so
+# they converge on the same working broker in practice.
+var mp_brokers := ["wss://broker.emqx.io:8084/mqtt",
+	"wss://broker.hivemq.com:8884/mqtt",
+	"wss://test.mosquitto.org:8081/mqtt"]
+var mp_broker_idx := 0
+var mp_url_override := false  # dev --mp-url= pins one broker
 var mp_buf := PackedByteArray()  # MQTT stream reassembly
 var mp_connect_sent := false
 var mp_ping_t := 0.0
@@ -17735,7 +17750,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.220 起動中…"
+	debug_label.text = "DEBUG v0.221 起動中…"
 	layer.add_child(debug_label)
 	# v0.188: the centre + IS the aim (user correction) - tap/hold
 	# starts digging, the crosshair point is what gets dug. Its
@@ -20436,7 +20451,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.220 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.221 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -20544,7 +20559,12 @@ func _mp_refresh_panel() -> void:
 	if mp_room == "":
 		mp_status_label.text = "マルチプレイ（試作）\n部屋を作ってコードを友達に教えるか、\nコードを入れて入る。最大4人。"
 	else:
-		mp_status_label.text = "部屋コード：%s\n状態：%s　相手：%d人\nこのコードを友達に教えてね" % [mp_room, mp_state, mp_peers.size()]
+		mp_status_label.text = "部屋コード：%s\n状態：%s　相手：%d人\n接続先：%s\nこのコードを友達に教えてね" % [mp_room, mp_state, mp_peers.size(), _mp_current_url().trim_prefix("wss://").split("/")[0]]
+
+func _mp_current_url() -> String:
+	if mp_url_override:
+		return mp_url
+	return String(mp_brokers[mp_broker_idx % mp_brokers.size()])
 
 func _mp_start(code: String) -> void:
 	_mp_ensure_id()
@@ -20556,12 +20576,14 @@ func _mp_start(code: String) -> void:
 	mp_buf = PackedByteArray()
 	mp_connect_sent = false
 	mp_state = "接続中"
-	var err := mp_ws.connect_to_url(mp_url)
+	var url := _mp_current_url()
+	var err := mp_ws.connect_to_url(url)
 	if err != OK:
 		mp_state = "切断"
 		mp_retry_t = 5.0
+		mp_broker_idx += 1
 	_show_notice("マルチ：部屋 %s に接続中…" % mp_room)
-	print("MP start room=%s url=%s err=%d" % [mp_room, mp_url, err])
+	print("MP start room=%s url=%s err=%d" % [mp_room, url, err])
 	_mp_refresh_panel()
 
 func _mp_leave() -> void:
@@ -20784,6 +20806,7 @@ func _mp_poll(delta: float) -> void:
 				print("MP closed code=%d reason=%s" % [mp_ws.get_close_code(), mp_ws.get_close_reason()])
 			mp_state = "切断"
 			mp_retry_t = 5.0
+			mp_broker_idx += 1  # v0.221 try next public broker
 			_mp_refresh_panel()
 		mp_ws = null
 
@@ -21751,6 +21774,7 @@ func _handle_dev_args() -> void:
 	for a in args:
 		if a.begins_with("--mp-url="):
 			mp_url = a.trim_prefix("--mp-url=")
+			mp_url_override = true
 		elif a.begins_with("--mp-room="):
 			mp_dev_room = a.trim_prefix("--mp-room=")
 		elif a == "--mp-autodig":
@@ -21783,6 +21807,12 @@ func _run_selftest() -> void:
 	var guide209 := String(_guide_target().get("kind", ""))
 	_update_hud()
 	check.call("v0.220 hud next follows shop sequence (%s)" % hud_label.text.split("\n")[1], hud_label.text.contains("次: 袋屋を建てる ¥10") and not hud_label.text.contains("（道具屋）"))
+	var broker_seq: Array = []
+	for i in 4:
+		mp_broker_idx = i
+		broker_seq.append(_mp_current_url())
+	mp_broker_idx = 0
+	check.call("v0.221 broker rotation %s" % str(broker_seq), broker_seq[0].contains("emqx") and broker_seq[1].contains("hivemq") and broker_seq[2].contains("mosquitto") and broker_seq[3] == broker_seq[0])
 	player.position = Vector3(BAG_SHOP_POS.x, height_at(BAG_SHOP_POS.x, BAG_SHOP_POS.y + 3.4) + 0.2, BAG_SHOP_POS.y + 3.4)
 	_update_shop_button(false)
 	var btn209: bool = shop_action == "buildshop:bag" and shop_btn.text.contains("¥10")
@@ -32031,7 +32061,7 @@ func _take_shot(place: String) -> void:
 	if place.begins_with("sheep"):
 		_set_hand_views_visible(false)
 	if debug_label:
-		debug_label.text = "DEBUG v0.220 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.221 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			_step_material(player.position.x, player.position.z),
 			mobs.size(), fish.size()]
