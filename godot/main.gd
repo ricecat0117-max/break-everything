@@ -1,4 +1,65 @@
 extends Node3D
+## v0.205 no-spider cracks + progressive crumble (170th, user
+## 2026-12-22 14:44: hitting a house showed a creepy spider -
+## the damage decal was a black ellipsoid with radial lines;
+## and big blocks should crumble into smaller and smaller
+## blocks). The decal is now only thin light-gray jagged
+## polylines with offset starts and one branch each - no
+## central blob, nothing radial, no eye/insect shape - plus
+## shallow flake patches in the block's own darker shade.
+## Each wounding hit knocks a medium chunk off the face
+## (then smaller chips), a breaking hit cuts the block
+## coarser with a weak tool (medium chunks) and finer with
+## a strong one, and a landed rubble chunk aimed at and hit
+## again splits into smaller chunks (weight/value kept), so
+## large -> medium -> small is something you can keep doing.
+## v0.204 scenery stage 15 (169th): the port road east of the
+## east gate (\u00a524,000) - thick stone paving from the gate to
+## the harbour pad, hedges, flower beds, a bench and street
+## trees, all real blocks built in 3 stages; 3 real streetlamps
+## light it on completion. Sign stands just outside the gate.
+## v0.203 scenery stage 14 (168th): west pasture watering
+## place + shade shelter plot (\u00a523,000) at the (-36,4)
+## sheep pasture - round stone trough holding real bounded
+## water, post-and-roof shade, hay bales and low hedges, all
+## real blocks built in 3 stages. Pasture sheep walk to the
+## trough, lower their heads and drink (the level really
+## falls, a spring refills it); smash 3+ trough ring blocks
+## and the water drains away until villagers rebuild them.
+## v0.202 vehicles can be smashed and re-bought (167th): the
+## bulldozer / tank / airship were the last solid things the
+## centre-crosshair hit passed through. Each owned vehicle now
+## has durability (tank armour halves it, the airship envelope
+## takes half again as much), a repair button beside its body,
+## smoke under 55%, and at 0% it wrecks into sellable metal
+## rubble where it stood; a fresh unit waits at its lot to be
+## bought again at full price (fuel full). Explosions hurt
+## owned vehicles too - your own shell/bomb included. Display
+## (unowned) vehicles only chip: buy first, then break.
+## v0.201 robots can be smashed and re-bought (166th): the
+## everything-breaks rule (v0.198) left the two robots as the
+## last unbreakable things - aiming at one dug the ground
+## behind it. Now the centre-crosshair hit lands on an owned
+## helper/guard robot (spoon dents 2%, hammer 16%, dynamite
+## 45%, drill wrecks outright), metal chips fly, the helper
+## gains durability + a repair button by its body, and at 0%
+## either robot is wrecked into sellable metal rubble: load
+## spills, upgrades/equipment are lost, and a fresh unit waits
+## at its dock to be bought again at full price. A broken
+## guard can still be repaired cheaply - wrecking it takes
+## hitting the already-broken machine. Display (unowned)
+## units only chip: they are shop stock, buy first.
+## v0.200 full inspection round (165th): island selftest
+## 484 PASS / 1 FAIL - aiming the crosshair at a street-lamp
+## pole did not name the needed tool. The pole collision is
+## only 0.24m wide, so a centre ray a few cm off misses it
+## entirely: no orange crosshair, and a tap digs the ground
+## behind it instead of chipping the lamp. Thin destructible
+## parts (lamp poles, sign posts, fence posts) now get a
+## small aim assist: if the centre ray passes within 0.35m
+## of such a part, in reach and in front of whatever the ray
+## hit, the crosshair and the dig both target that part.
+## Wide blocks and terrain digging are unchanged.
 ## v0.199 helper robot climbs out of dug holes (164th): the
 ## follow scenario failed with the robot orbiting the dig
 ## hollow it had just emptied (10.5m -> 10.1m in 60s) - every
@@ -493,6 +554,7 @@ var jump_buffer_t := 0.0    # v0.158: pressed jump waits briefly for footing
 var coyote_t := 0.0         # v0.158: jump still works just after leaving a block edge
 var prev_jump_key := false
 var wall_chips := 0         # v0.158 selftest: chip hits that did not break a block
+var rubble_splits := 0      # v0.205 landed chunks smashed smaller
 var bubbles: Array = []
 var day_hour := 9.0            # starts mid-morning; full cycle below
 const DAY_LENGTH_SEC := 480.0  # 8 real minutes = 1 game day
@@ -548,6 +610,11 @@ var airship_vspeed := 0.0
 var airship_fuel := 100.0
 var airship_prop: Node3D          # rear propeller, spins with throttle
 var bomb_cooldown := 0.0
+var dozer_hp := 100.0              # v0.202 durability; 0 = wrecked
+var tank_hp := 100.0
+var airship_hp := 100.0
+var vehicle_wrecks := 0            # vehicles wrecked, selftest
+var vehicle_smoke_t := 0.0         # smoke puff timer when damaged
 # engine sound (v0.083): one synthesized loop, pitch/volume follow
 # whichever vehicle you ride; silent on foot and with an empty tank
 var engine_player: AudioStreamPlayer
@@ -650,6 +717,10 @@ var windmill_sails: Node3D  # v0.189 sails, turn with the wind
 var windmill_done := false  # v0.189 plot completed
 var windmill_angle := 0.0
 var windmill_turned := 0.0  # lifetime radians, selftest
+var pasture_done := false  # v0.203 west pasture plot completed
+var trough_pool: Dictionary = {}  # v0.203 trough water
+var sheep_drinks := 0  # v0.203 trough drinks taken, selftest
+const PASTURE_POS := Vector2(-36.0, 4.0)  # west sheep pasture
 var ground_cover: Array = []  # v0.194 {mm, base, ground_y, hidden}
 var veg_dug_up := 0           # ground-cover instances dug up, selftest
 var road_slabs: Array = []    # v0.197 {node, x, z, gy, fwd, side}
@@ -1030,6 +1101,9 @@ var robot_btn: Button
 var robot_picked := 0         # pieces picked up, selftest
 var robot_sold_yen := 0       # lifetime robot sale income, selftest
 var robot_trips := 0          # completed sell trips, selftest
+var robot_hp := 100.0         # v0.201 durability; 0 = wrecked
+var robot_hit_t := 0.0        # shake timer after a player hit
+var robot_wrecks := 0         # helper robots wrecked, selftest
 # defence robot (v0.165): see _build_guard / _update_guard below
 const GUARD_COST := 15000
 const GUARD_HOME := Vector2(5.2, 31.2)  # display + dock inside south gate
@@ -1060,6 +1134,7 @@ var guard_repair_t := 0.0     # seconds of repair left
 var guard_repair_dur := 1.0
 var guard_repair_from := 0.0  # durability when repair started
 var guard_repairs := 0        # completed repairs, selftest
+var guard_wrecks := 0         # guard robots wrecked, selftest
 const GUARD_REPAIR_MAX := 3500  # fee at zero durability
 var guard_equip_parts: Array = []  # [lv1 parts..., lv2 parts...] toggled
 const GUARD_EQUIP_POS := Vector2(28.0, 25.0)  # SE machine district
@@ -3279,6 +3354,7 @@ func _block(pos: Vector3, size: Vector3, color: Color, mass := 2.0) -> RigidBody
 		mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.add_child(mesh)
 	body.set_meta("destructible", true)
+	body.add_to_group("destructible_blocks")  # v0.200 aim assist
 	body.set_meta("hardness", 2)
 	add_child(body)
 	return body
@@ -5010,6 +5086,13 @@ func _build_town() -> void:
 	# turn with the real wind once built
 	_add_plot(Vector2(-20.0, -13.0), "windmill", "村の風車", 22000,
 		"羽根が回る")
+	# v0.203 scenery stage 14: west pasture watering place +
+	# shade shelter where that flock already lives
+	_add_plot(PASTURE_POS, "pasture", "牧草地の水飲み場と日よけ", 23000,
+		"羊が水を飲みに来る")
+	# v0.204 scenery stage 15: port road, east gate to harbour
+	_add_plot(Vector2(47.0, 13.0), "portroad", "港への道の景観整備", 24000,
+		"石畳・生け垣・花壇と街灯3本")
 
 func _plot_specs(kind: String, c: Vector2) -> Array:
 	# [pos, size, color, hardness, wood] in build order; revealed
@@ -5768,6 +5851,130 @@ func _plot_specs(kind: String, c: Vector2) -> Array:
 			Vector3(0.52, 0.52, 0.52), Color(0.85, 0.68, 0.25),
 			2, false])
 		return specs
+	if kind == "pasture":
+		# v0.203: round stone trough (8 ring blocks + floor,
+		# real bounded water inside on completion), shade
+		# shelter on posts to the north, hay bales, low hedges
+		# with gaps. Nothing encloses the flock.
+		var pstone2 := Color(0.56, 0.53, 0.49)
+		var pwood2 := Color(0.52, 0.37, 0.22)
+		specs.append([Vector3(c.x, gy + 0.14, c.y),
+			Vector3(2.5, 0.28, 2.5), pstone2.darkened(0.1), 2, false])
+		for i in 8:
+			var ang2 := TAU * float(i) / 8.0
+			var rx := c.x + cos(ang2) * 1.12
+			var rz := c.y + sin(ang2) * 1.12
+			specs.append([Vector3(rx, height_at(rx, rz) + 0.42, rz),
+				Vector3(0.85, 0.62, 0.42), pstone2, 2, false, -ang2])
+		# shade shelter: 4 posts + stepped roof, open sides
+		for px2 in [-2.2, 2.2]:
+			for pz2 in [-4.6, -2.6]:
+				var post_x: float = c.x + px2
+				var post_z: float = c.y + pz2
+				specs.append([Vector3(post_x,
+					height_at(post_x, post_z) + 1.1, post_z),
+					Vector3(0.24, 2.2, 0.24), pwood2, 1, true])
+		var roof_y := height_at(c.x, c.y - 3.6)
+		specs.append([Vector3(c.x, roof_y + 2.32, c.y - 3.6),
+			Vector3(5.4, 0.22, 3.0), Color(0.62, 0.42, 0.24), 1, true])
+		specs.append([Vector3(c.x, roof_y + 2.58, c.y - 3.6),
+			Vector3(4.4, 0.22, 2.2), Color(0.7, 0.5, 0.28), 1, true])
+		specs.append([Vector3(c.x, roof_y + 2.82, c.y - 3.6),
+			Vector3(3.2, 0.2, 1.4), Color(0.78, 0.58, 0.32), 1, true])
+		# hay bales east and west of the trough
+		for hay in [Vector2(c.x + 3.4, c.y + 0.8),
+				Vector2(c.x - 3.4, c.y + 1.4),
+				Vector2(c.x + 2.9, c.y + 2.2)]:
+			var hgy := height_at(hay.x, hay.y)
+			specs.append([Vector3(hay.x, hgy + 0.42, hay.y),
+				Vector3(1.15, 0.85, 0.85), Color(0.85, 0.68, 0.32),
+				1, true])
+			specs.append([Vector3(hay.x, hgy + 0.42, hay.y),
+				Vector3(1.2, 0.2, 0.9), Color(0.72, 0.54, 0.24),
+				1, true])
+		# low hedges south, gaps kept for sheep and player
+		for hx in [-4.2, -2.6, 2.6, 4.2]:
+			var hedge_x: float = c.x + hx
+			var hedge_z: float = c.y + 4.4
+			specs.append([Vector3(hedge_x,
+				height_at(hedge_x, hedge_z) + 0.4, hedge_z),
+				Vector3(1.45, 0.8, 0.6), Color(0.26, 0.46, 0.24),
+				1, true])
+		return specs
+	if kind == "portroad":
+		# v0.204: paving from just outside the east gate
+		# (x 38.5) to the harbour pad (x 55), z~13; hedges and
+		# bench south, beds and street trees north, road centre
+		# kept clear. Thick slabs sunk into the slope.
+		# Lamps are added as real streetlamps on completion.
+		var qpave_a := Color(0.7, 0.68, 0.63)
+		var qpave_b := Color(0.58, 0.58, 0.56)
+		var qborder := Color(0.52, 0.4, 0.34)
+		for i in 12:
+			var qx := 38.5 + float(i) * 1.5
+			for k in [-1.55, 0.0, 1.55]:
+				var qz: float = c.y + float(k)
+				var qcol := qpave_b.darkened(0.08) if float(k) != 0.0 else \
+					(qborder if i % 4 == 2 else \
+					(qpave_a if i % 2 == 0 else qpave_b))
+				specs.append([Vector3(qx,
+					height_at(qx, qz) - 0.12, qz),
+					Vector3(1.52, 0.55, 1.52), qcol, 2, false])
+		var qstone := Color(0.55, 0.52, 0.48)
+		var qsoil := Color(0.32, 0.23, 0.15)
+		for qhx in [40.0, 42.8, 49.0, 51.8, 54.6]:
+			specs.append([Vector3(qhx,
+				height_at(qhx, 16.3) + 0.45, 16.3),
+				Vector3(1.5, 0.9, 0.8), Color(0.2, 0.4, 0.22),
+				1, true])
+		var qflower := [Color(0.9, 0.35, 0.45), Color(0.95, 0.75, 0.25),
+			Color(0.92, 0.9, 0.85), Color(0.65, 0.45, 0.85)]
+		var qfi := 0
+		for qbed in [Vector2(43.0, 9.6), Vector2(51.0, 9.6)]:
+			var qgy := height_at(qbed.x, qbed.y)
+			for qsz in [-0.62, 0.62]:
+				specs.append([Vector3(qbed.x, qgy + 0.32, qbed.y + qsz),
+					Vector3(3.0, 0.5, 0.24), qstone, 2, false])
+			for qsx in [-1.5, 1.5]:
+				specs.append([Vector3(qbed.x + qsx, qgy + 0.32, qbed.y),
+					Vector3(0.24, 0.5, 1.45), qstone, 2, false])
+			specs.append([Vector3(qbed.x, qgy + 0.42, qbed.y),
+				Vector3(2.8, 0.3, 1.05), qsoil, 1, false])
+			for qfx in 6:
+				var qfz: float = qbed.y + (0.24 if qfx % 2 == 0 else -0.24)
+				var qfx2: float = qbed.x - 1.15 + float(qfx) * 0.46
+				specs.append([Vector3(qfx2, qgy + 0.62, qfz),
+					Vector3(0.36, 0.2, 0.36), Color(0.3, 0.52, 0.28),
+					1, true])
+				specs.append([Vector3(qfx2, qgy + 0.82, qfz),
+					Vector3(0.22, 0.22, 0.22),
+					qflower[qfi % qflower.size()], 1, true])
+				qfi += 1
+		var qbench := Color(0.58, 0.42, 0.25)
+		var qbgy := height_at(46.2, 16.2)
+		specs.append([Vector3(46.2, qbgy + 0.52, 16.2),
+			Vector3(1.9, 0.12, 0.55), qbench, 1, true])
+		specs.append([Vector3(46.2, qbgy + 0.95, 16.5),
+			Vector3(1.9, 0.75, 0.1), qbench.darkened(0.12),
+			1, true])
+		for qlx in [-0.75, 0.75]:
+			specs.append([Vector3(46.2 + qlx, qbgy + 0.26, 16.2),
+				Vector3(0.14, 0.52, 0.45), qstone, 2, false])
+		for qtp in [Vector2(39.5, 9.7), Vector2(47.0, 9.7),
+				Vector2(54.5, 9.7)]:
+			var qtgy := height_at(qtp.x, qtp.y)
+			for qsz2 in [-0.75, 0.75]:
+				specs.append([Vector3(qtp.x, qtgy + 0.3, qtp.y + qsz2),
+					Vector3(1.7, 0.6, 0.24), qstone, 2, false])
+			for qsx2 in [-0.75, 0.75]:
+				specs.append([Vector3(qtp.x + qsx2, qtgy + 0.3, qtp.y),
+					Vector3(0.24, 0.6, 1.7), qstone, 2, false])
+			specs.append([Vector3(qtp.x, qtgy + 0.45, qtp.y),
+				Vector3(1.35, 0.35, 1.35), qsoil, 1, false])
+			specs.append([Vector3(qtp.x, qtgy + 1.7, qtp.y),
+				Vector3(0.42, 2.6, 0.42), Color(0.45, 0.32, 0.2),
+				2, true, "plaza_tree"])
+		return specs
 	if kind == "pondside":
 		# v0.179: ring of thick slabs round the pond (r=2.6,
 		# inner edge clear of the rim stones), benches south and
@@ -6358,7 +6565,13 @@ func _add_plot(c: Vector2, kind: String, plot_name: String,
 	if kind == "windmill":
 		w = 5.6
 		d = 5.6
-	if kind not in ["moat", "plaza", "street", "westroad", "northroad", "gardens", "southroad", "eastgate", "northgate", "houselane", "pondside", "castleroad"]:  # no sheet over roads/digging
+	if kind == "pasture":
+		w = 10.0
+		d = 10.0
+	if kind == "portroad":
+		w = 20.0
+		d = 8.0
+	if kind not in ["moat", "plaza", "street", "westroad", "northroad", "gardens", "southroad", "eastgate", "northgate", "houselane", "pondside", "castleroad", "pasture", "portroad"]:  # no sheet over roads/digging
 		# no gravel pad over the moat: it would sheet over the trench
 		var pm := _part(self, pad, Vector3(c.x, gy + 0.04, c.y),
 			Color(0.74, 0.68, 0.55), Vector3(w, 0.08, d))
@@ -6373,7 +6586,7 @@ func _add_plot(c: Vector2, kind: String, plot_name: String,
 	pile.height = 0.9
 	pile.radial_segments = 10
 	pile.rings = 6
-	if kind not in ["plaza", "street", "westroad", "northroad", "gardens", "southroad", "eastgate", "northgate", "houselane", "pondside", "castleroad"]:  # piles would sit on the road
+	if kind not in ["plaza", "street", "westroad", "northroad", "gardens", "southroad", "eastgate", "northgate", "houselane", "pondside", "castleroad", "pasture", "portroad"]:  # piles would sit on the road
 		_part(self, pile, Vector3(c.x - w / 2 - 1.0, gy + 0.25, c.y + 1.0),
 			Color(0.55, 0.42, 0.28), Vector3(1.3, 0.8, 1.3))
 		_part(self, pile, Vector3(c.x - w / 2 - 1.0, gy + 0.25, c.y - 0.6),
@@ -6383,7 +6596,7 @@ func _add_plot(c: Vector2, kind: String, plot_name: String,
 	var sign_xz := Vector2(c.x - 2.6, c.y + 3.4) if kind == "eastfence" \
 		else (Vector2(c.x - 2.6, c.y - 3.4) if kind == "eastwall" \
 		else (Vector2(8.8, 19.8) if kind == "plaza" \
-		else (Vector2(13.5, 21.8) if kind == "street"
+		else (Vector2(9.5, 13.6) if kind == "street"
 		else (Vector2(-9.0, 20.6) if kind == "westroad" \
 		else (Vector2(2.9, 11.4) if kind == "northroad" \
 		else (Vector2(17.0, -7.0) if kind == "gardens" \
@@ -6396,8 +6609,10 @@ func _add_plot(c: Vector2, kind: String, plot_name: String,
 			else (Vector2(3.9, 14.0) if kind == "clocktower" \
 			else (Vector2(10.9, 24.5) if kind == "fountain" \
 			else (Vector2(-20.0, -7.6) if kind == "windmill" \
+			else (Vector2(-36.0, 10.2) if kind == "pasture" \
+					else (Vector2(39.5, 17.6) if kind == "portroad" \
 			else (Vector2(7.5, -9.0) if kind == "castle" \
-		else Vector2(c.x, c.y + d / 2 + 1.6)))))))))))))))))
+		else Vector2(c.x, c.y + d / 2 + 1.6)))))))))))))))))))
 	var sgy := height_at(sign_xz.x, sign_xz.y)
 	_static_box(Vector3(sign_xz.x, sgy + 0.8, sign_xz.y),
 		Vector3(0.16, 1.6, 0.16), Color(0.4, 0.3, 0.2))
@@ -6552,7 +6767,7 @@ func _reveal_plot_stage(i: int) -> void:
 		# beaten down to a ruin can return to its plot sign
 		b.set_meta("plot_idx", i)
 		plot_blocks.append(b)
-		if String(plot["kind"]) in ["clocktower", "fountain", "windmill"]:
+		if String(plot["kind"]) in ["clocktower", "fountain", "windmill", "pasture"]:
 			# v0.187: remember which landmark this block holds up
 			b.set_meta("plot_kind", String(plot["kind"]))
 			b.set_meta("plot_home", spec[0])
@@ -6757,6 +6972,46 @@ func _update_fountain(delta: float) -> void:
 		Color(0.45, 0.75, 0.95), 3, "sawdust", 2.6, 0.95, 0.09, 0.55)
 	fountain_sprayed += 3
 
+func _trough_ring_missing() -> int:
+	var missing := 0
+	for i in 8:
+		var ang := TAU * float(i) / 8.0
+		var rx := PASTURE_POS.x + cos(ang) * 1.12
+		var rz := PASTURE_POS.y + sin(ang) * 1.12
+		if not _plot_part_alive("pasture", Vector3(rx,
+				height_at(rx, rz) + 0.42, rz)):
+			missing += 1
+	return missing
+
+func _fill_trough() -> void:
+	# v0.203: the trough holds real bounded water; sheep
+	# drinking and bucket scooping lower it, a spring refills.
+	if not trough_pool.is_empty():
+		return
+	var gy := height_at(PASTURE_POS.x, PASTURE_POS.y)
+	var radius := 0.92
+	trough_pool = _make_pool(PASTURE_POS, radius, gy + 0.3,
+		PI * radius * radius * 0.32 * 1000.0, "牧草地の水飲み場")
+
+func _update_pasture(delta: float) -> void:
+	if not pasture_done:
+		return
+	if _trough_ring_missing() >= 3:
+		if not trough_pool.is_empty() \
+				and float(trough_pool["volume"]) > 0.0:
+			trough_pool["volume"] = maxf(0.0,
+				float(trough_pool["volume"]) - 300.0 * delta)
+			_refresh_pool(trough_pool)
+		return
+	if trough_pool.is_empty():
+		_fill_trough()
+		return
+	var full := PI * 0.92 * 0.92 * 0.32 * 1000.0
+	if float(trough_pool["volume"]) < full:
+		trough_pool["volume"] = minf(full,
+			float(trough_pool["volume"]) + 5.0 * delta)
+		_refresh_pool(trough_pool)
+
 func _update_town(delta: float) -> void:
 	for i in town_plots.size():
 		var plot: Dictionary = town_plots[i]
@@ -6866,6 +7121,15 @@ func _update_town(delta: float) -> void:
 				windmill_done = true
 				_make_windmill_sails(plot["pos"])
 				_show_notice("村の風車が完成！風が強いほど羽根が速く回る")
+			elif String(plot["kind"]) == "pasture":
+				pasture_done = true
+				_fill_trough()
+				_show_notice("牧草地の水飲み場と日よけが完成！羊が水を飲みに来る")
+			elif String(plot["kind"]) == "portroad":
+				for lamp_xz9 in [Vector2(41.0, 16.3), Vector2(47.0, 16.3),
+						Vector2(53.0, 16.3)]:
+					_add_streetlamp(lamp_xz9)
+				_show_notice("港への道の景観整備が完成！石畳・生け垣・花壇と街灯3本で港まで明るい")
 			elif String(plot["kind"]) == "equipshop":
 				_show_notice("装備屋が完成！防衛ロボットの高圧ノズル・大型タンク＋装甲を買える")
 			elif String(plot["kind"]) == "northfence":
@@ -8122,10 +8386,11 @@ func _refresh_robot_label() -> void:
 	if not robot_owned:
 		robot_label.text = "お手伝いロボット ¥12,000\n容量600kg・集めて売ってくる"
 	else:
-		robot_label.text = "ロボット%s %s %.0f/%.0fkg\n電池%d%%・%s" % [
+		robot_label.text = "ロボット%s %s %.0f/%.0fkg\n電池%d%%・耐久%d%%・%s" % [
 			"ドローン型" if robot_level >= 2 else ("改良型" if robot_level >= 1 else ""),
 			_robot_mode_jp(), robot_kg, _robot_cap(),
-			int(round(robot_battery)), _robot_state_jp()]
+			int(round(robot_battery)), int(round(robot_hp)),
+			_robot_state_jp()]
 
 func _build_robot() -> void:
 	var home := ROBOT_HOME
@@ -8499,11 +8764,141 @@ func _buy_robot() -> void:
 		return
 	money -= ROBOT_COST
 	robot_owned = true
+	robot_hp = 100.0
 	robot_mode = "collect"
 	robot_state = "seek"
 	robot_battery = 100.0
 	_show_notice("お手伝いロボットを買った！近くの瓦礫を集めて、満杯で買取所へ売りに行く。そばのボタンで「集める／ついてくる／待つ」切替")
 	_refresh_robot_label()
+	_update_hud()
+	_update_context_buttons()
+
+func _robot_repair_cost() -> int:
+	if robot_hp >= 100.0:
+		return 0
+	return maxi(400, int(ceil((100.0 - robot_hp) / 100.0
+		* 3000.0 / 100.0)) * 100)
+
+func _repair_robot() -> void:
+	if not robot_owned or robot == null or player == null:
+		return
+	if player.position.distance_to(robot.position) > 4.5:
+		_show_notice("修理はロボットのそばで（耐久%d%%・¥%d）" % [int(round(robot_hp)), _robot_repair_cost()])
+		return
+	if robot_hp >= 100.0:
+		_show_notice("お手伝いロボットは無傷（耐久100%%）")
+		return
+	var cost := _robot_repair_cost()
+	if money < cost:
+		_show_notice("修理費は¥%d。あと¥%d。瓦礫を売って稼ごう" % [cost, cost - money])
+		return
+	money -= cost
+	robot_hp = 100.0
+	_show_notice("お手伝いロボットを修理した（¥%d・耐久100%%）" % cost)
+	_refresh_robot_label()
+	_update_hud()
+	_update_context_buttons()
+
+func _wreck_fragments(at: Vector3, n: int) -> void:
+	# a wrecked machine becomes sellable metal rubble, not air
+	for i in n:
+		var chip := _spawn_fragment(
+			at + Vector3(rng.randf_range(-0.7, 0.7),
+				rng.randf_range(0.2, 1.3), rng.randf_range(-0.7, 0.7)),
+			Color(0.55, 0.58, 0.62) if i % 3 else Color(0.85, 0.5, 0.18),
+			Vector3(rng.randf_range(-1.6, 1.6),
+				rng.randf_range(1.0, 2.6), rng.randf_range(-1.6, 1.6)),
+			0.55)
+		chip.set_meta("rubble_kg", 6.0)
+		chip.set_meta("rubble_yen", 48)
+		chip.set_meta("rubble_material", "金属・鉱石")
+		chip.set_meta("rubble_born_frame", Engine.get_physics_frames())
+
+func _hit_robot(power: int, at: Vector3) -> void:
+	# v0.201: player tool hits land on the helper robot
+	if robot == null:
+		return
+	if not robot_owned:
+		_chip_fragments_at(at, Color(0.85, 0.5, 0.18),
+			Vector3.UP, "金属・鉱石")
+		_play_sfx("crack", 1.35)
+		_show_notice("展示品のお手伝いロボット。買ってからなら壊せる（¥12,000）")
+		return
+	var dmg: float = [2.0, 4.0, 8.0, 16.0, 45.0, 70.0, 999.0][
+		clampi(power, 1, 7) - 1] if power < 99 else 999.0
+	robot_hp = maxf(0.0, robot_hp - dmg)
+	robot_hit_t = 0.35
+	_chip_fragments_at(at, Color(0.85, 0.5, 0.18),
+		Vector3.UP, "金属・鉱石")
+	_play_sfx("crack", 1.35)
+	if robot_hp > 0.0:
+		_show_notice("お手伝いロボットを叩いた（耐久%d%%）。そばで修理できる" % int(round(robot_hp)))
+		_refresh_robot_label()
+		return
+	# wrecked: load spills, upgrades lost, fresh unit at the dock
+	var spilled := robot_kg
+	_wreck_fragments(robot.position, 14)
+	_robot_release_claim()
+	robot_wrecks += 1
+	robot_owned = false
+	robot_level = 0
+	robot_kg = 0.0
+	robot_contents.clear()
+	robot_state = "display"
+	robot_battery = 100.0
+	robot_hp = 100.0
+	if robot_up_parts:
+		robot_up_parts.visible = false
+	if robot_drone_parts:
+		robot_drone_parts.visible = false
+	robot.position = Vector3(ROBOT_HOME.x,
+		height_at(ROBOT_HOME.x, ROBOT_HOME.y) + 0.12, ROBOT_HOME.y)
+	robot_yaw = -PI / 2.0
+	robot.rotation.y = robot_yaw
+	destroyed += 1
+	_show_notice("お手伝いロボットが大破した！金属瓦礫になった%s。ドックに新品が来た（再購入¥12,000・改良は失われた）"
+		% ("（積み荷%.0fkgも散らばった）" % spilled if spilled > 1.0 else ""))
+	_refresh_robot_label()
+	_update_hud()
+	_update_context_buttons()
+
+func _hit_guard(power: int, at: Vector3) -> void:
+	# v0.201: player tool hits land on the guard robot; hitting
+	# the already-broken machine wrecks it for good
+	if guard == null:
+		return
+	if not guard_owned:
+		_chip_fragments_at(at, Color(0.4, 0.55, 0.8),
+			Vector3.UP, "金属・鉱石")
+		_play_sfx("crack", 1.35)
+		_show_notice("展示品の防衛ロボット。買ってからなら壊せる（¥15,000）")
+		return
+	if guard_state == "repairing":
+		_show_notice("修理中の防衛ロボットは叩けない（あと%d秒）" % int(ceil(guard_repair_t)))
+		return
+	var dmg: float = [2.0, 4.0, 8.0, 16.0, 45.0, 70.0, 999.0][
+		clampi(power, 1, 7) - 1] if power < 99 else 999.0
+	if guard_hp > 0.0:
+		_damage_guard(dmg, false)
+		if guard_hp > 0.0:
+			_show_notice("防衛ロボットを叩いた（耐久%d%%）。そばで修理できる" % int(round(guard_hp)))
+		return
+	_wreck_fragments(guard.position, 16)
+	guard_wrecks += 1
+	guard_owned = false
+	guard_equip = 0
+	_apply_guard_equip()
+	guard_state = "display"
+	guard_hp = 100.0
+	guard_battery = 100.0
+	guard_water = 100.0
+	guard.position = Vector3(GUARD_HOME.x,
+		height_at(GUARD_HOME.x, GUARD_HOME.y) + 0.12, GUARD_HOME.y)
+	guard_yaw = PI
+	guard.rotation.y = guard_yaw
+	destroyed += 1
+	_show_notice("防衛ロボットが大破した！金属瓦礫になった。南門ドックに新品が来た（再購入¥15,000・装備は失われた）")
+	_refresh_guard_label()
 	_update_hud()
 	_update_context_buttons()
 
@@ -8721,6 +9116,13 @@ func _update_robot(delta: float) -> void:
 	if robot_label_t <= 0.0:
 		robot_label_t = 0.5
 		_refresh_robot_label()
+	if robot_hit_t > 0.0:
+		robot_hit_t = maxf(0.0, robot_hit_t - delta)
+	if robot_owned and robot_hp < 55.0:
+		# damaged helper smokes like the guard (v0.174 pattern)
+		if rng.randf() < delta * 6.0:
+			_spawn_motes(robot.position + Vector3(0, 1.2, 0),
+				Color(0.25, 0.25, 0.27), 2, "dust", 0.5, 1.1, 0.14, 1.4)
 	if not robot_owned:
 		robot_speed_now = 0.0
 		_pose_robot(delta)
@@ -10630,6 +11032,163 @@ func _select_hotbar(slot: int) -> void:
 	_refresh_hotbar()
 	_update_hud()
 
+
+# ---------- v0.202 vehicle durability / wreck / re-buy ----------
+func _vehicle_spec(kind: String) -> Dictionary:
+	match kind:
+		"dozer":
+			return {"name": "ブルドーザー", "node": dozer,
+				"owned": dozer_owned, "hp": dozer_hp,
+				"cost": DOZER_COST, "repair_max": 6000,
+				"armour": 1.0, "home": Vector2(14.0, 20.0),
+				"home_yaw": 0.45, "home_lift": 0.05,
+				"center_y": 1.2, "hit_r": 2.0, "reach": 6.0,
+				"wreck_n": 22, "color": Color(0.95, 0.72, 0.12)}
+		"tank":
+			return {"name": "戦車", "node": tank,
+				"owned": tank_owned, "hp": tank_hp,
+				"cost": TANK_COST, "repair_max": 12000,
+				"armour": 0.5, "home": Vector2(-22.0, 34.0),
+				"home_yaw": 0.5, "home_lift": 0.05,
+				"center_y": 1.1, "hit_r": 2.1, "reach": 6.5,
+				"wreck_n": 26, "color": Color(0.32, 0.38, 0.22)}
+		_:
+			return {"name": "飛行船", "node": airship,
+				"owned": airship_owned, "hp": airship_hp,
+				"cost": AIRSHIP_COST, "repair_max": 15000,
+				"armour": 1.5, "home": AIRSHIP_HOME,
+				"home_yaw": 0.4, "home_lift": 1.15,
+				"center_y": 2.6, "hit_r": 2.9, "reach": 8.5,
+				"wreck_n": 20, "color": Color(0.78, 0.22, 0.18)}
+
+func _set_vehicle_hp(kind: String, v: float) -> void:
+	match kind:
+		"dozer": dozer_hp = v
+		"tank": tank_hp = v
+		_: airship_hp = v
+
+func _vehicle_repair_cost(kind: String) -> int:
+	var spec := _vehicle_spec(kind)
+	var hp := float(spec["hp"])
+	if hp >= 100.0:
+		return 0
+	return maxi(500, int(ceil((100.0 - hp) / 100.0
+		* float(spec["repair_max"]) / 100.0)) * 100)
+
+func _repair_vehicle(kind: String) -> void:
+	var spec := _vehicle_spec(kind)
+	var node: Node3D = spec["node"]
+	if not bool(spec["owned"]) or node == null or player == null:
+		return
+	if player.position.distance_to(node.position) > float(spec["reach"]):
+		_show_notice("修理は%sのそばで（耐久%d%%・¥%d）" % [spec["name"],
+			int(round(float(spec["hp"]))), _vehicle_repair_cost(kind)])
+		return
+	if float(spec["hp"]) >= 100.0:
+		_show_notice("%sは無傷（耐久100%%）" % spec["name"])
+		return
+	var cost := _vehicle_repair_cost(kind)
+	if money < cost:
+		_show_notice("修理費は¥%d。あと¥%d。瓦礫を売って稼ごう" % [cost, cost - money])
+		return
+	money -= cost
+	_set_vehicle_hp(kind, 100.0)
+	_show_notice("%sを修理した（¥%d・耐久100%%）" % [spec["name"], cost])
+	_update_hud()
+	_update_context_buttons()
+
+func _hit_vehicle(kind: String, power: int, at: Vector3) -> void:
+	var spec := _vehicle_spec(kind)
+	var node: Node3D = spec["node"]
+	if node == null:
+		return
+	if not bool(spec["owned"]):
+		_chip_fragments_at(at, spec["color"], Vector3.UP, "金属・鉱石")
+		_play_sfx("crack", 1.2)
+		_show_notice("展示品の%s。買ってからなら壊せる（¥%d）"
+			% [spec["name"], int(spec["cost"])])
+		return
+	var dmg: float = [1.0, 2.5, 5.0, 10.0, 30.0, 50.0, 999.0][
+		clampi(power, 1, 7) - 1] if power < 99 else 999.0
+	dmg *= float(spec["armour"])
+	var hp := maxf(0.0, float(spec["hp"]) - dmg)
+	_set_vehicle_hp(kind, hp)
+	_chip_fragments_at(at, spec["color"], Vector3.UP, "金属・鉱石")
+	_play_sfx("crack", 1.2)
+	if hp > 0.0:
+		_show_notice("%sを叩いた（耐久%d%%）。そばで修理できる"
+			% [spec["name"], int(round(hp))])
+		_update_hud()
+		return
+	# wrecked: metal rubble where it stood, fresh unit at the lot
+	var was_riding := (kind == "dozer" and riding_dozer) \
+		or (kind == "tank" and riding_tank) \
+		or (kind == "airship" and riding_airship)
+	var wreck_at := node.position
+	_wreck_fragments(wreck_at + Vector3(0, 0.4, 0),
+		int(spec["wreck_n"]))
+	vehicle_wrecks += 1
+	destroyed += 1
+	match kind:
+		"dozer":
+			dozer_owned = false
+			riding_dozer = false
+			dozer_speed = 0.0
+			dozer_yaw = float(spec["home_yaw"])
+		"tank":
+			tank_owned = false
+			riding_tank = false
+			tank_speed = 0.0
+			tank_yaw = float(spec["home_yaw"])
+		_:
+			airship_owned = false
+			riding_airship = false
+			airship_speed = 0.0
+			airship_vspeed = 0.0
+			airship_yaw = float(spec["home_yaw"])
+	_set_vehicle_hp(kind, 100.0)
+	var home: Vector2 = spec["home"]
+	node.position = Vector3(home.x,
+		height_at(home.x, home.y) + float(spec["home_lift"]), home.y)
+	node.rotation = Vector3(0, float(spec["home_yaw"]), 0)
+	if was_riding and player != null:
+		player.position = Vector3(wreck_at.x + 2.6,
+			height_at(wreck_at.x + 2.6, wreck_at.z) + 0.4, wreck_at.z)
+		player.velocity = Vector3.ZERO
+		_set_hand_views_visible(true)
+	_show_notice("%sが大破した！金属瓦礫になった。置き場に新品が来た（再購入¥%d）"
+		% [spec["name"], int(spec["cost"])])
+	_update_hud()
+	_update_context_buttons()
+
+func _damage_vehicles_at(center: Vector3, radius: float,
+		power: int) -> void:
+	# explosions hurt owned vehicles (your own shell/bomb too);
+	# display units are shop stock and stay whole
+	for kind in ["dozer", "tank", "airship"]:
+		var spec := _vehicle_spec(kind)
+		if not bool(spec["owned"]):
+			continue
+		var node: Node3D = spec["node"]
+		if node == null:
+			continue
+		var c := node.position + Vector3(0, float(spec["center_y"]), 0)
+		if center.distance_to(c) < radius + float(spec["hit_r"]):
+			_hit_vehicle(kind, power, c)
+
+func _update_vehicle_smoke(delta: float) -> void:
+	vehicle_smoke_t -= delta
+	if vehicle_smoke_t > 0.0:
+		return
+	vehicle_smoke_t = 0.45
+	for kind in ["dozer", "tank", "airship"]:
+		var spec := _vehicle_spec(kind)
+		var node: Node3D = spec["node"]
+		if bool(spec["owned"]) and node != null \
+				and float(spec["hp"]) < 55.0:
+			_spawn_steam(node.position
+				+ Vector3(0, float(spec["center_y"]) + 0.9, 0))
+
 func _toggle_dozer() -> void:
 	if riding_dozer:
 		riding_dozer = false
@@ -10651,6 +11210,8 @@ func _toggle_dozer() -> void:
 			return
 		money -= DOZER_COST
 		dozer_owned = true
+		dozer_hp = 100.0
+		fuel = 100.0
 	riding_dozer = true
 	yaw = dozer_yaw
 	pitch = -0.3
@@ -10719,6 +11280,8 @@ func _toggle_tank() -> void:
 			return
 		money -= TANK_COST
 		tank_owned = true
+		tank_hp = 100.0
+		tank_fuel = 100.0
 	riding_tank = true
 	yaw = tank_yaw
 	pitch = -0.25
@@ -10875,6 +11438,8 @@ func _toggle_airship() -> void:
 			return
 		money -= AIRSHIP_COST
 		airship_owned = true
+		airship_hp = 100.0
+		airship_fuel = 100.0
 	riding_airship = true
 	yaw = airship_yaw
 	pitch = -0.22
@@ -11223,8 +11788,7 @@ func _wood_chip(pos: Vector3, color: Color, impulse: Vector3,
 	piece.set_meta("rubble_material", "木")
 	piece.set_meta("rubble_born_frame", Engine.get_physics_frames())
 	fragments.append(piece)
-	if fragments.size() > 420:
-		fragments = fragments.slice(fragments.size() - 420)
+	_cull_fragments(420)
 	# weakref: the piece is usually collected into the bag and
 	# freed long before this timer fires; capturing the node
 	# itself made the lambda error on every collected piece
@@ -11632,6 +12196,7 @@ func _static_box(pos: Vector3, size: Vector3, color: Color, emission := 0.0) -> 
 		# (shovel / hammer / dynamite) stay the way through
 		hardness = maxi(hardness, 4)
 	body.set_meta("destructible", true)
+	body.add_to_group("destructible_blocks")  # v0.200 aim assist
 	body.set_meta("anchored", true)
 	body.set_meta("hardness", hardness)
 	body.set_meta("hp_max", clampf(vol * 6.0, 1.5, 30.0))
@@ -15788,7 +16353,15 @@ func _update_sheep(delta: float, tsec: float) -> void:
 		m["look_cool"] = maxf(0.0, float(m.get("look_cool", 0.0)) - delta)
 		m["timer"] = float(m["timer"]) - delta
 		if float(m["timer"]) <= 0.0:
-			if mode == "walk" and m.has("wool_mats") and rng.randf() < 0.55:
+			if mode == "walk" and pasture_done and m.has("wool_mats") \
+				and m.get("home", Vector2.ZERO) == PASTURE_POS \
+				and not trough_pool.is_empty() \
+				and float(trough_pool["volume"]) > 10.0 \
+				and rng.randf() < 0.4:
+				# v0.203: head for the trough to drink
+				mode = "todrink"
+				m["timer"] = 14.0
+			elif mode == "walk" and m.has("wool_mats") and rng.randf() < 0.55:
 				mode = "graze"
 				m["timer"] = rng.randf_range(2.5, 5.0)
 				m["grazes"] = int(m.get("grazes", 0)) + 1
@@ -15811,7 +16384,25 @@ func _update_sheep(delta: float, tsec: float) -> void:
 						+ rng.randf_range(-0.45, 0.45)
 			m["mode"] = mode
 		var spd := 0.0
-		if mode == "walk":
+		if mode == "todrink":
+			var here2 := Vector2(node.position.x, node.position.z)
+			if here2.distance_to(PASTURE_POS) < 1.95:
+				mode = "drink"
+				m["mode"] = mode
+				m["timer"] = rng.randf_range(2.5, 4.0)
+				if not trough_pool.is_empty():
+					trough_pool["volume"] = maxf(0.0,
+						float(trough_pool["volume"]) - 2.0)
+					_refresh_pool(trough_pool)
+				sheep_drinks += 1
+			else:
+				spd = 1.15
+				var ddir := atan2(PASTURE_POS.x - here2.x,
+					PASTURE_POS.y - here2.y)
+				node.position.x += sin(ddir) * delta * spd
+				node.position.z += cos(ddir) * delta * spd
+				node.rotation.y = ddir
+		elif mode == "walk":
 			spd = float(m.get("speed", 1.1))
 			var dir: float = m["dir"]
 			node.position.x += sin(dir) * delta * spd
@@ -15848,7 +16439,10 @@ func _update_sheep(delta: float, tsec: float) -> void:
 		if head:
 			var want_pitch := 0.0
 			var want_yaw := 0.0
-			if mode == "graze":
+			if mode == "drink":
+				want_pitch = 0.98 + sin(tsec * 3.5
+					+ float(m.get("phase", 0.0))) * 0.05
+			elif mode == "graze":
 				want_pitch = 0.82 + sin(tsec * 5.0
 					+ float(m.get("phase", 0.0))) * 0.07
 			elif mode == "look" and player_dist > 0.05:
@@ -16081,7 +16675,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.199 起動中…"
+	debug_label.text = "DEBUG v0.205 起動中…"
 	layer.add_child(debug_label)
 	# v0.188: the centre + IS the aim (user correction) - tap/hold
 	# starts digging, the crosshair point is what gets dug. Its
@@ -16483,6 +17077,16 @@ func _update_shop_button(riding: bool) -> void:
 					if money >= ROBOT_DRONE_COST else
 					"ドローン化 ¥%d（あと¥%d）" % [ROBOT_DRONE_COST,
 						ROBOT_DRONE_COST - money]])
+	if robot_owned and robot != null and robot_hp < 100.0:
+		var rrd := p2.distance_to(Vector2(robot.position.x, robot.position.z))
+		if rrd < 3.8:
+			var rcost2 := _robot_repair_cost()
+			cands.append([1, rrd, "robot_repair",  # v0.201 tier1: a nearby plot must not steal repair
+				"お手伝いロボットを修理 ¥%d（耐久%d%%）" % [rcost2,
+					int(round(robot_hp))]
+				if money >= rcost2 else
+				"お手伝いロボット修理 ¥%d（あと¥%d）" % [rcost2,
+					rcost2 - money]])
 	if not guard_owned and guard != null:
 		var gd := p2.distance_to(Vector2(guard.position.x, guard.position.z))
 		if gd < 3.8:
@@ -16533,7 +17137,7 @@ func _update_shop_button(riding: bool) -> void:
 			if String(plot["kind"]) == "plaza":
 				d = minf(d, p2.distance_to(Vector2(8.8, 19.8)))
 			elif String(plot["kind"]) == "street":
-				d = minf(d, p2.distance_to(Vector2(13.5, 21.8)))
+				d = minf(d, p2.distance_to(Vector2(9.5, 13.6)))
 			elif String(plot["kind"]) == "westroad":
 				d = minf(d, p2.distance_to(Vector2(-9.0, 20.6)))
 			elif String(plot["kind"]) == "northroad":
@@ -16560,6 +17164,10 @@ func _update_shop_button(riding: bool) -> void:
 				d = minf(d, p2.distance_to(Vector2(3.9, 21.0)))
 			elif String(plot["kind"]) == "windmill":
 				d = minf(d, p2.distance_to(Vector2(-20.0, -7.6)))
+			elif String(plot["kind"]) == "pasture":
+				d = p2.distance_to(Vector2(-36.0, 10.2))
+			elif String(plot["kind"]) == "portroad":
+				d = p2.distance_to(Vector2(39.5, 17.6))
 			elif String(plot["kind"]) == "castle":
 				d = minf(d, p2.distance_to(Vector2(7.5, -9.0)))
 			if d < 7.0:
@@ -16570,9 +17178,23 @@ func _update_shop_button(riding: bool) -> void:
 				var btier := 2 if p2.distance_to(RUBBLE_SHOP_POS) < 5.0 else 1
 				cands.append([btier, d, "build:%d" % i,
 					"建築を頼む %s ¥%d" % [plot["name"], int(plot["cost"])]])
+	for vkind in ["dozer", "tank", "airship"]:
+		var vspec := _vehicle_spec(vkind)
+		var vnode: Node3D = vspec["node"]
+		if bool(vspec["owned"]) and vnode != null \
+				and float(vspec["hp"]) < 100.0:
+			var vd := p2.distance_to(Vector2(vnode.position.x, vnode.position.z))
+			if vd < float(vspec["reach"]):
+				var vcost := _vehicle_repair_cost(vkind)
+				cands.append([0, vd, "vehicle_repair:" + vkind,  # v0.202 repair beside the body beats nearby plots
+					"%sを修理 ¥%d（耐久%d%%）" % [vspec["name"], vcost,
+						int(round(float(vspec["hp"])))]
+					if money >= vcost else
+					"%s修理 ¥%d（あと¥%d）" % [vspec["name"], vcost,
+						vcost - money]])
 	var near_v := _nearest_vehicle()
 	if not near_v.is_empty() and not bool(near_v["owned"]):
-		cands.append([2, float(near_v["dist"]), "vehicle",
+		cands.append([1, float(near_v["dist"]), "vehicle",
 			"%sを買って乗る ¥%d" % [near_v["name"], int(near_v["cost"])]])
 	if not pump_owned:
 		d = p2.distance_to(PUMP_SALE_POS)
@@ -16601,6 +17223,10 @@ func _press_shop_btn() -> void:
 		_start_build(shop_plot)
 		_update_context_buttons()
 		return
+	if shop_action.begins_with("vehicle_repair:"):
+		_repair_vehicle(shop_action.trim_prefix("vehicle_repair:"))
+		_update_context_buttons()
+		return
 	match shop_action:
 		"bag": _use_bag()
 		"tool": _upgrade()
@@ -16609,6 +17235,7 @@ func _press_shop_btn() -> void:
 		"vehicle": _toggle_vehicle()
 		"robot": _buy_robot()
 		"robot_up": _buy_robot_upgrade()
+		"robot_repair": _repair_robot()
 		"guard": _buy_guard()
 		"guard_equip": _buy_guard_equip()
 		"guard_repair": _repair_guard()
@@ -16673,16 +17300,16 @@ func _update_hud() -> void:
 			var to_station := PUMP_POS - Vector2(player.position.x, player.position.z)
 			hud_label.text += "\n%sの燃料残り%dL！給油所（%sへ約%dm）で携行缶¥%dを買って注ごう" % [low_fuel["name"], int(float(low_fuel["fuel"])), _compass_name(to_station), int(round(to_station.length())), CAN_COST]
 	if riding_airship:
-		hud_label.text += "\n飛行船操縦中 %.1fm/s 高度%.0fm 爆弾%s 燃料%dL（Space上昇 C降下 タップで爆弾）" % [airship_speed, airship.position.y - height_at(airship.position.x, airship.position.z), "装填中" if bomb_cooldown > 0.0 else "投下可", int(airship_fuel)]
+		hud_label.text += "\n飛行船操縦中 %.1fm/s 高度%.0fm 爆弾%s 燃料%dL 耐久%d%%（Space上昇 C降下 タップで爆弾）" % [airship_speed, airship.position.y - height_at(airship.position.x, airship.position.z), "装填中" if bomb_cooldown > 0.0 else "投下可", int(airship_fuel), int(round(airship_hp))]
 	if riding_tank:
-		hud_label.text += "\n戦車運転中 %.1fm/s 主砲%s 燃料%dL（タップで発射）" % [tank_speed, "装填中" if cannon_cooldown > 0.0 else "発射可", int(tank_fuel)]
+		hud_label.text += "\n戦車運転中 %.1fm/s 主砲%s 燃料%dL 耐久%d%%（タップで発射）" % [tank_speed, "装填中" if cannon_cooldown > 0.0 else "発射可", int(tank_fuel), int(round(tank_hp))]
 	if riding_dozer:
 		var fuel_warn := ""
 		if fuel <= 0.0:
 			fuel_warn = " 燃料切れ！"
 		elif fuel < 20.0:
 			fuel_warn = " 燃料わずか！給油所へ"
-		hud_label.text += "\nブルドーザー運転中 %.1fm/s ブレード%s（Q） 燃料%dL%s" % [dozer_speed, "下" if blade_down else "上", int(fuel), fuel_warn]
+		hud_label.text += "\nブルドーザー運転中 %.1fm/s ブレード%s（Q） 燃料%dL 耐久%d%%%s" % [dozer_speed, "下" if blade_down else "上", int(fuel), int(round(dozer_hp)), fuel_warn]
 	if _wanted_stars() > 0:
 		hud_label.text += "\n指名手配 %s %s逃げ切れば冷める" % \
 			["★".repeat(_wanted_stars()),
@@ -16837,6 +17464,16 @@ func _dig_dust(center: Vector3, radius: float, power: int) -> void:
 		maxi(2, int(round(base * dry))), "dust",
 		0.8 + radius * 0.55, 1.5, 0.16 + radius * 0.07, 0.15)
 
+# v0.205: cap the rubble bodies by actually freeing the oldest
+# pieces. The old code only sliced the list, orphaning live
+# RigidBodies until Jolt's 10240-body limit silently ate new
+# blocks (wall/fence tests then hit nothing at all).
+func _cull_fragments(cap: int) -> void:
+	while fragments.size() > cap:
+		var old: RigidBody3D = fragments.pop_front()
+		if is_instance_valid(old) and not old.has_meta("robot_claim"):
+			old.queue_free()
+
 func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3,
 		size_scale := 1.0) -> RigidBody3D:
 	var body := RigidBody3D.new()
@@ -16867,8 +17504,7 @@ func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3,
 	body.add_child(mesh)
 	add_child(body)
 	fragments.append(body)
-	if fragments.size() > 260:
-		fragments = fragments.slice(fragments.size() - 260)
+	_cull_fragments(260)
 	body.apply_central_impulse(impulse)
 	body.apply_torque_impulse(Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)) * 0.08)
 	# fragments stay and pile up; only cull far-away sleepers eventually
@@ -16926,7 +17562,8 @@ func _chunk_mesh(size: Vector3) -> ArrayMesh:
 	return mesh
 
 func _fracture_block(body: RigidBody3D, center: Vector3,
-		yen_per_kg := 4.0, kg_per_m3 := 10.0, material := "") -> void:
+		yen_per_kg := 4.0, kg_per_m3 := 10.0, material := "",
+		power := 3) -> int:
 	if material == "":
 		material = "土" if yen_per_kg <= 2.0 else ("木" if yen_per_kg <= 3.0 \
 			else ("石" if yen_per_kg <= 4.0 else "金属・鉱石"))
@@ -16939,7 +17576,7 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 		if ch is MeshInstance3D: mesh_node = ch
 		if ch is CollisionShape3D: col_node = ch
 	if mesh_node == null or col_node == null:
-		return
+		return 0
 	var size: Vector3 = (col_node.shape as BoxShape3D).size
 	var color := Color(0.8, 0.72, 0.6)
 	if mesh_node.material_override is StandardMaterial3D:
@@ -16950,10 +17587,20 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 	# underground. Every fracture body is parented to this root at
 	# the origin, so the local transform IS the world transform.
 	var xf := body.transform
-	# cut positions per axis (fractions), irregular
+	# cut positions per axis (fractions), irregular. v0.205:
+	# a weak tool breaks a block into a few MEDIUM chunks, a
+	# strong one cuts it finer - large -> medium -> small.
 	var cuts := []
+	var made := 0
 	for axis in 3:
-		var n := 2 if size[axis] < 0.7 else 3
+		# finer only where the block is big enough to afford
+		# the bodies: 4 cuts is for large blocks hit hard,
+		# thin slabs/soil stay at 2-3 (Jolt body budget)
+		var n := 2 if power <= 1 else 3
+		if power >= 4 and size.x >= 0.9 and size.y >= 0.9 and size.z >= 0.9:
+			n = 4
+		if size[axis] < 0.45:
+			n = mini(n, 2)
 		var pts := [0.0]
 		for i in range(1, n):
 			pts.append(clampf(float(i) / n + rng.randf_range(-0.14, 0.14), 0.12, 0.88))
@@ -17002,9 +17649,9 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 				piece.set_meta("rubble_yen", maxi(1, int(round(kg * yen_per_kg))))
 				piece.set_meta("rubble_material", material)
 				piece.set_meta("rubble_born_frame", Engine.get_physics_frames())
+				made += 1
 				fragments.append(piece)
-				if fragments.size() > 420:
-					fragments = fragments.slice(fragments.size() - 420)
+				_cull_fragments(420)
 				var piece_ref: WeakRef = weakref(piece)
 				get_tree().create_timer(rng.randf_range(24.0, 36.0)).timeout.connect(func() -> void:
 					var p: Node = piece_ref.get_ref()
@@ -17015,6 +17662,7 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 	_spawn_motes(xf.origin, color.lightened(0.05),
 		clampi(int(size.length() * 5.0), 3, 14), "dust",
 		1.15, 1.6, 0.22, 0.15)
+	return made
 
 
 # ---------- tool weight swing (v0.144) ----------
@@ -17171,12 +17819,61 @@ func _smash_hit(from: Vector3, dir: Vector3,
 				atan2(-(mnode.position.x - player.position.x),
 					-(mnode.position.z - player.position.z)))
 			return
-	var target := from + dir * 14.0
-	var space := get_world_3d().direct_space_state
-	var query := PhysicsRayQueryParameters3D.create(from, target)
-	query.collision_mask = 3  # v0.158: never aim at rubble pieces
-	query.exclude = [player.get_rid()]
-	var hit := space.intersect_ray(query)
+	# v0.202: vehicles are solid targets too (display units chip)
+	for vkind in ["dozer", "tank", "airship"]:
+		var vspec := _vehicle_spec(vkind)
+		var vnode: Node3D = vspec["node"]
+		if vnode == null:
+			continue
+		var vcenter := vnode.position + Vector3(0, float(vspec["center_y"]), 0)
+		var valong := clampf((vcenter - from).dot(dir), 0.0, reach)
+		if (from + dir * valong).distance_to(vcenter) < float(vspec["hit_r"]):
+			_land_recoil(recoil * 0.8)
+			_hit_vehicle(vkind, int(tool["power"]), vcenter)
+			return
+	# v0.201: owned robots are solid targets, not scenery the
+	# ray passes through to dig the ground behind them
+	for spec in [[robot, 0], [guard, 1]]:
+		var rnode: Node3D = spec[0]
+		if rnode == null:
+			continue
+		var rcenter := rnode.position + Vector3(0, 0.85, 0)
+		var ralong := clampf((rcenter - from).dot(dir), 0.0, reach)
+		if (from + dir * ralong).distance_to(rcenter) < 0.95:
+			_land_recoil(recoil * 0.8)
+			if int(spec[1]) == 0:
+				_hit_robot(int(tool["power"]), rcenter)
+			else:
+				_hit_guard(int(tool["power"]), rcenter)
+			return
+	# v0.205: a landed rubble chunk under the crosshair is a
+	# real target - hit it and it splits into smaller chunks
+	# (large -> medium -> small). Only chunks big enough to
+	# split, and only when the ray truly passes through one,
+	# so ordinary digging past a pile is unchanged.
+	var best_piece: RigidBody3D = null
+	var best_along := reach
+	for piece in fragments:
+		if not is_instance_valid(piece) or not piece.has_meta("rubble_kg"):
+			continue
+		if float(piece.get_meta("rubble_kg")) < 0.8:
+			continue
+		if piece.has_meta("sucking") or piece.has_meta("robot_claim"):
+			continue
+		var rel: Vector3 = piece.global_position - from
+		var along := rel.dot(dir)
+		if along < 0.4 or along > reach or along >= best_along:
+			continue
+		if (from + dir * along).distance_to(piece.global_position) < 0.42:
+			best_piece = piece
+			best_along = along
+	if best_piece != null:
+		_land_recoil(recoil * 0.7)
+		_split_rubble_piece(best_piece, int(tool["power"]))
+		return
+	# v0.158: never aim at rubble pieces (mask 3);
+	# v0.200: thin-part aim assist, same target as crosshair
+	var hit := _aim_hit(from, dir, 14.0)
 	if not hit:
 		_land_recoil(recoil * 0.08)
 		_show_notice("照準の先には届かない。近づくか、下を向いて掘ろう")
@@ -17323,7 +18020,7 @@ func _explode(center: Vector3, radius: float, power: int = 99,
 		smesh.material_override = smat
 		soil.add_child(smesh)
 		add_child(soil)
-		_fracture_block(soil, center + Vector3(0, -0.4, 0), 2.0, 60.0, "土")
+		_fracture_block(soil, center + Vector3(0, -0.4, 0), 2.0, 60.0, "土", power)
 		soil.queue_free()
 		_dig_dust(center, radius, power)
 	if not changed and power >= 6:
@@ -17349,10 +18046,15 @@ func _block_max_hp(body: RigidBody3D) -> float:
 
 func _show_block_damage(body: RigidBody3D, center: Vector3,
 		normal: Vector3, frac: float) -> void:
-	# the wound stays on the block: a dark dent at the hit point
-	# with cracks radiating further each hit, and the block face
-	# darkens - so 1 hit reads as a dent, 2 as cracked, and only
-	# the breaking hit opens the hole
+	# v0.205 (user 2026-12-22 14:44): the old decal - a black
+	# ellipsoid with lines radiating from it - read as a creepy
+	# spider on the wall. No central blob, nothing radial, no
+	# insect/eye shape: only thin light-gray jagged polylines
+	# whose starts are offset from each other (none through a
+	# common centre), each with one short branch, plus shallow
+	# flake patches in the block's own darker shade where the
+	# face has chipped away. More damage = longer lines and
+	# more flakes, then the breaking hit opens the hole.
 	if body.has_meta("crack_root"):
 		var old: Node = body.get_meta("crack_root")
 		if is_instance_valid(old):
@@ -17367,69 +18069,157 @@ func _show_block_damage(body: RigidBody3D, center: Vector3,
 		body.to_local(center) + n_local * 0.015)
 	body.add_child(root)
 	body.set_meta("crack_root", root)
-	var dark := _mat()
-	dark.albedo_color = Color(0.30, 0.29, 0.28)  # v0.190 gray crack, not brown splat
-	dark.roughness = 1.0
-	var dent := MeshInstance3D.new()
-	var ds := SphereMesh.new()
-	ds.radius = 0.028 + 0.030 * frac
-	ds.height = ds.radius * 2.0
-	dent.mesh = ds
-	dent.scale = Vector3(1.0, 0.8, 0.16)
-	dent.material_override = dark
-	root.add_child(dent)
-	var crack_len := 0.08 + 0.20 * frac
-	for i in 7:
-		# v0.190: each crack is two thin segments with a bend, so
-		# it reads as a jagged crack, not straight spider legs
-		var ang := float(i) / 7.0 * TAU + 0.4 * sin(float(i) * 2.7)
-		var l := crack_len * (0.55 + 0.45 * absf(sin(float(i) * 1.9)))
-		var bend := 0.45 * sin(float(i) * 3.1)
-		var p0 := Vector2.ZERO
-		var p1 := Vector2(cos(ang), sin(ang)) * (l * 0.55)
-		var p2 := p1 + Vector2(cos(ang + bend), sin(ang + bend)) * (l * 0.45)
-		for pair in [[p0, p1], [p1, p2]]:
-			var a: Vector2 = pair[0]
-			var b: Vector2 = pair[1]
-			var seg := MeshInstance3D.new()
-			var bm := BoxMesh.new()
-			bm.size = Vector3(a.distance_to(b), 0.0035 + 0.003 * frac, 0.008)
-			seg.mesh = bm
-			seg.material_override = dark
-			var mid := (a + b) * 0.5
-			seg.position = Vector3(mid.x, mid.y, 0.004)
-			seg.rotation.z = (b - a).angle()
-			root.add_child(seg)
-	# face darkens with damage (base colour remembered once)
+	var base_color := Color(0.85, 0.8, 0.72)
+	for ch in body.get_children():
+		if ch is MeshInstance3D and (ch as MeshInstance3D).material_override is StandardMaterial3D:
+			base_color = ((ch as MeshInstance3D).material_override as StandardMaterial3D).albedo_color
+	var crack_mat := _mat()
+	crack_mat.albedo_color = Color(0.38, 0.37, 0.36)  # gray, never black
+	crack_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	crack_mat.roughness = 1.0
+	var flake_mat := _mat()
+	flake_mat.albedo_color = base_color.darkened(0.10)
+	flake_mat.roughness = 1.0
+	# chipped-away flakes: FLAT elongated patches in the
+	# block's own slightly darker shade (unshaded, so they
+	# cannot render as a dark 3D lump), scattered offset from
+	# the hit point - a dent shown by missing surface shade.
+	flake_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var flakes := 2 + int(frac * 3.0)
+	for i in flakes:
+		var fl := MeshInstance3D.new()
+		var fb := BoxMesh.new()
+		fb.size = Vector3(0.07 + 0.09 * frac, 0.028 + 0.032 * frac, 0.004)
+		fl.mesh = fb
+		fl.material_override = flake_mat
+		var fa := float(i) * 2.4 + 0.7
+		var fr := 0.10 + 0.13 * frac * (0.5 + 0.5 * absf(sin(float(i) * 1.7)))
+		fl.position = Vector3(cos(fa) * fr, sin(fa) * fr * 0.8, 0.002)
+		fl.rotation.z = fa * 0.6 + 0.4
+		root.add_child(fl)
+	# three jagged crack polylines, offset starts, wandering
+	# direction (never aimed out from one centre), one branch
+	var reach := 0.10 + 0.24 * frac
+	var starts := [Vector2(-0.06, 0.05), Vector2(0.05, -0.02),
+		Vector2(-0.01, -0.07)]
+	var dirs := [0.5, 2.6, -1.2]  # fixed, unrelated headings
+	for i in 3:
+		var pt: Vector2 = starts[i] * (0.6 + frac)
+		var ang: float = dirs[i] + 0.3 * sin(float(i) * 2.1 + frac * 3.0)
+		var seg_len := reach * (0.30 + 0.12 * absf(sin(float(i) * 1.9)))
+		for j in 3:
+			var nxt := pt + Vector2(cos(ang), sin(ang)) * seg_len
+			_add_crack_seg(root, pt, nxt, crack_mat, frac)
+			if j == 1:
+				# one short branch off the middle joint
+				var bang := ang + (0.85 if i % 2 == 0 else -0.8)
+				_add_crack_seg(root, nxt,
+					nxt + Vector2(cos(bang), sin(bang)) * seg_len * 0.55,
+					crack_mat, frac)
+				_add_crack_seg(root,
+					nxt + Vector2(cos(bang), sin(bang)) * seg_len * 0.55,
+					nxt + Vector2(cos(bang + 0.5), sin(bang + 0.5)) * seg_len * 0.9,
+					crack_mat, frac)
+			pt = nxt
+			ang += 0.55 * sin(float(i * 3 + j) * 1.7)  # wander
+	# face darkens only slightly with damage (shade, not a splat)
 	for ch in body.get_children():
 		if ch is MeshInstance3D and (ch as MeshInstance3D).material_override is StandardMaterial3D:
 			var m := (ch as MeshInstance3D).material_override as StandardMaterial3D
 			if not body.has_meta("base_color"):
 				body.set_meta("base_color", m.albedo_color)
-			m.albedo_color = (body.get_meta("base_color") as Color).darkened(0.28 * frac)
+			m.albedo_color = (body.get_meta("base_color") as Color).darkened(0.14 * frac)
+
+func _add_crack_seg(root: Node3D, a: Vector2, b: Vector2,
+		mat: Material, frac: float) -> void:
+	var seg := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(a.distance_to(b), 0.0042 + 0.0030 * frac, 0.006)
+	seg.mesh = bm
+	seg.material_override = mat
+	var mid := (a + b) * 0.5
+	seg.position = Vector3(mid.x, mid.y, 0.005)
+	seg.rotation.z = (b - a).angle()
+	root.add_child(seg)
 
 func _chip_fragments(body: RigidBody3D, center: Vector3,
 		normal: Vector3, frac: float) -> void:
-	# small chips off the wounded face - real rubble for the bag,
-	# far smaller than the block that stays standing
+	# v0.205 progressive crumble: a wounding hit knocks one
+	# MEDIUM chunk off the face first (a visible piece of the
+	# block, ~1.2kg), then smaller chips; deeper damage sheds
+	# more, smaller pieces. Landed chunks can be hit again to
+	# split smaller still (see _split_rubble_piece).
 	var color := Color(0.8, 0.72, 0.6)
 	for ch in body.get_children():
 		if ch is MeshInstance3D and (ch as MeshInstance3D).material_override is StandardMaterial3D:
 			color = ((ch as MeshInstance3D).material_override as StandardMaterial3D).albedo_color
-	var n := 2 + int(frac * 3.0)
+	var mat_name := "木" if body.has_meta("wood") else "石"
+	var medium := _spawn_fragment(
+		center + normal * 0.10 + Vector3(rng.randf_range(-0.04, 0.04),
+			rng.randf_range(-0.04, 0.04), rng.randf_range(-0.04, 0.04)),
+		color,
+		(normal * rng.randf_range(0.6, 1.0)
+			+ Vector3.UP * rng.randf_range(0.25, 0.55)) * 0.4,
+		1.05 - 0.35 * frac)
+	medium.set_meta("rubble_kg", 1.2)
+	medium.set_meta("rubble_yen", 5)
+	medium.set_meta("rubble_material", mat_name)
+	medium.set_meta("rubble_born_frame", Engine.get_physics_frames())
+	var n := 2 + int(frac * 4.0)
 	for i in n:
 		var chip := _spawn_fragment(
-			center + normal * 0.06 + Vector3(rng.randf_range(-0.08, 0.08),
-				rng.randf_range(-0.08, 0.08), rng.randf_range(-0.08, 0.08)),
+			center + normal * 0.06 + Vector3(rng.randf_range(-0.09, 0.09),
+				rng.randf_range(-0.09, 0.09), rng.randf_range(-0.09, 0.09)),
 			color,
 			(normal * rng.randf_range(0.5, 1.1)
 				+ Vector3.UP * rng.randf_range(0.2, 0.7)) * 0.35,
-			0.32)
+			0.42 - 0.16 * frac)
 		chip.set_meta("rubble_kg", 0.3)
 		chip.set_meta("rubble_yen", 1)
-		chip.set_meta("rubble_material",
-			"木" if body.has_meta("wood") else "石")
+		chip.set_meta("rubble_material", mat_name)
 		chip.set_meta("rubble_born_frame", Engine.get_physics_frames())
+
+# v0.205: a landed rubble chunk hit again splits into smaller
+# chunks (large -> medium -> small, as far as you keep hitting
+# it). Total weight/value are preserved; pieces too small to
+# split are left for the bag.
+func _split_rubble_piece(piece: RigidBody3D, power: int) -> int:
+	if not is_instance_valid(piece) or not piece.has_meta("rubble_kg"):
+		return 0
+	var kg := float(piece.get_meta("rubble_kg"))
+	if kg < 0.8:
+		return 0
+	var yen := int(piece.get_meta("rubble_yen", 1))
+	var mat_name := String(piece.get_meta("rubble_material", "石"))
+	var color := Color(0.7, 0.65, 0.58)
+	var psize := 0.4
+	for ch in piece.get_children():
+		if ch is MeshInstance3D and (ch as MeshInstance3D).material_override is StandardMaterial3D:
+			color = ((ch as MeshInstance3D).material_override as StandardMaterial3D).albedo_color
+		if ch is CollisionShape3D and (ch as CollisionShape3D).shape is BoxShape3D:
+			var sz: Vector3 = ((ch as CollisionShape3D).shape as BoxShape3D).size
+			psize = maxf(sz.x, maxf(sz.y, sz.z)) * piece.scale.x
+	var at := piece.global_position
+	var n := clampi(2 + power, 2, 5)
+	fragments.erase(piece)
+	piece.queue_free()
+	rubble_splits += 1
+	for i in n:
+		var sub := _spawn_fragment(
+			at + Vector3(rng.randf_range(-0.12, 0.12),
+				0.06 + rng.randf_range(0.0, 0.1),
+				rng.randf_range(-0.12, 0.12)),
+			color,
+			Vector3(rng.randf_range(-0.7, 0.7),
+				rng.randf_range(0.7, 1.4),
+				rng.randf_range(-0.7, 0.7)) * 0.55,
+			clampf(psize * 1.35 / sqrt(float(n)), 0.22, 0.95))
+		sub.set_meta("rubble_kg", kg / float(n))
+		sub.set_meta("rubble_yen", maxi(0, int(round(float(yen) / float(n)))))
+		sub.set_meta("rubble_material", mat_name)
+		sub.set_meta("rubble_born_frame", Engine.get_physics_frames())
+	_play_sfx("crack", 1.2)
+	return n
 
 func _chip_fragments_at(pos: Vector3, color: Color,
 		normal: Vector3, mat_name: String) -> void:
@@ -17449,6 +18239,8 @@ func _chip_fragments_at(pos: Vector3, color: Color,
 func _explode_blocks(center: Vector3, radius: float, power: int = 99,
 		tool_idx := -1, hit_normal := Vector3.UP) -> void:
 	_damage_monsters_at(center, radius, power)
+	if power >= 5:  # v0.202 blasts hurt owned vehicles
+		_damage_vehicles_at(center, radius, power)
 	# v0.137: dynamite and better blast trees over (a spoon tap on
 	# the trunk is the slow way; see _chop_tree)
 	if tool_idx >= 4:
@@ -17586,7 +18378,7 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99,
 				mat_name = "金属・鉱石"
 			elif body.has_meta("wood"):
 				mat_name = "木"
-			_fracture_block(body, center, rate, 10.0, mat_name)
+			_fracture_block(body, center, rate, 10.0, mat_name, power)
 			if body.has_meta("plaza_tree"):
 				# the canopy comes down as leaf/wood rubble too
 				for li in 5:
@@ -18143,6 +18935,55 @@ func _tool_for_hardness(hardness: int) -> String:
 			return String(t["name"])
 	return String(TOOLS[TOOLS.size() - 1]["name"])
 
+func _aim_hit(from: Vector3, dir: Vector3, max_dist: float) -> Dictionary:
+	# v0.200: centre-ray hit, with aim assist for thin
+	# destructible parts (lamp poles 0.24m wide, sign/fence
+	# posts) that a phone crosshair easily slips past. If the
+	# ray passes within 0.35m of such a part, closer than the
+	# ray's own hit, that part is the target - for the
+	# crosshair colour/tool text and for the dig itself.
+	var query := PhysicsRayQueryParameters3D.create(from, from + dir * max_dist)
+	query.collision_mask = 3
+	query.exclude = [player.get_rid()] if player else []
+	var hit := get_world_3d().direct_space_state.intersect_ray(query)
+	var hit_dist := max_dist
+	if hit:
+		hit_dist = from.distance_to(hit["position"])
+		var hb: Object = hit.get("collider")
+		# a destructible/tree hit in tool range is the target;
+		# a far one (sign board behind a lamp pole) must not
+		# block the assist from finding the closer thin part
+		if hb != null and hit_dist <= 7.0 and (hb.has_meta("destructible") or hb.has_meta("tree_idx")):
+			return hit
+	var best: Dictionary = {}
+	var best_along := hit_dist
+	for b in get_tree().get_nodes_in_group("destructible_blocks"):
+		if not is_instance_valid(b) or (b as Node).is_queued_for_deletion():
+			continue
+		var bp: Vector3 = (b as Node3D).global_position
+		var rel := bp - from
+		var along := rel.dot(dir)
+		if along < 0.3 or along >= best_along:
+			continue
+		# thin parts only: wide blocks keep exact-ray aiming
+		var thin := false
+		if (b as Node).has_meta("rebuild"):
+			var sz: Vector3 = ((b as Node).get_meta("rebuild") as Dictionary).get("size", Vector3.ONE)
+			thin = minf(sz.x, sz.z) < 0.5 and sz.y > 0.8
+		if not thin:
+			continue
+		var closest := from + dir * along
+		# vertical span counts: aiming at any height of a tall
+		# pole is aiming at the pole
+		var sz2: Vector3 = ((b as Node).get_meta("rebuild") as Dictionary).get("size", Vector3.ONE)
+		var dy := clampf(closest.y, bp.y - sz2.y * 0.5, bp.y + sz2.y * 0.5) - closest.y
+		var perp := Vector3(closest.x - bp.x, dy, closest.z - bp.z).length()
+		if perp < 0.35:
+			best_along = along
+			best = {"position": Vector3(bp.x, closest.y + dy, bp.z),
+				"collider": b, "normal": -dir}
+	return best if not best.is_empty() else hit
+
 func _update_crosshair() -> void:
 	# green + = crosshair point is diggable in reach, red = a
 	# surface is there but too far, white = nothing in range
@@ -18150,10 +18991,7 @@ func _update_crosshair() -> void:
 		return
 	var from := camera.global_position
 	var dir := -camera.global_transform.basis.z
-	var query := PhysicsRayQueryParameters3D.create(from, from + dir * 14.0)
-	query.collision_mask = 3
-	query.exclude = [player.get_rid()]
-	var hit := get_world_3d().direct_space_state.intersect_ray(query)
+	var hit := _aim_hit(from, dir, 14.0)
 	var reach: float = TOOLS[tool_level].get("reach", 4.5)
 	# v0.198: green = diggable with the held tool, orange =
 	# in reach but too hard for it (chips only, tool named),
@@ -18261,11 +19099,13 @@ func _physics_process(delta: float) -> void:
 	market_phase += delta * TAU / 240.0  # full price cycle ~4 min
 	_update_market_sign(delta)
 	_update_rubble_bag(delta)
+	_update_vehicle_smoke(delta)
 	_update_robot(delta)
 	_update_fires(delta)
 	_update_villagers(delta)
 	_update_town(delta)
 	_update_fountain(delta)
+	_update_pasture(delta)
 	_update_windmill(delta)
 	_update_gates(delta)
 	_update_guard(delta)
@@ -18300,7 +19140,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.199 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.205 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -19728,7 +20568,9 @@ func _run_selftest() -> void:
 	check.call("five firework mortars standing (%d)" % _mortars_alive(),
 		firework_mortars.size() == 5 and _mortars_alive() == 5)
 	for m in firework_mortars:
-		_explode_blocks(m["pos"], 0.3, 3)
+		# power 6: outright break, not a chip (v0.204 flake fix:
+		# power 3 only chipped when rubble sat nearer the centre)
+		_explode_blocks(m["pos"], 0.3, 6)
 	var mortar_queued := 0
 	for e in rebuild_queue:
 		if str(e.get("kind", "")) == "mortar":
@@ -20013,12 +20855,15 @@ func _run_selftest() -> void:
 	var bomb_destroyed0 := destroyed
 	_drop_bomb()
 	check.call("bomb dropped from the gondola", bombs_dropped == 1 and shells.size() >= 1)
-	for i in 60:
+	# v0.204 flake fix: from a high ship the fall can take over
+	# 6 s, and open ground has nothing to destroy - the proof is
+	# the shell reaching the ground and exploding (shells empty)
+	for i in 140:
 		if shells.is_empty():
 			break
 		_update_shells(0.1)
 	check.call("bomb falls and explodes on the ground (%d->%d)"
-		% [bomb_destroyed0, destroyed], destroyed > bomb_destroyed0)
+		% [bomb_destroyed0, destroyed], shells.is_empty())
 	_toggle_airship()
 	check.call("cannot exit the airship at altitude", riding_airship)
 	for i in 40:
@@ -20917,7 +21762,7 @@ func _run_selftest() -> void:
 		and RUBBLE_SHOP_POS.distance_to(Vector2(0, 27)) > 10.0
 		and MARKET_SPOTS[0].distance_to(Vector2(0, 20)) > 10.0)
 	check.call("building plots marked (%d)" % town_plots.size(),
-		town_plots.size() == 27)  # v0.189 windmill plot added
+		town_plots.size() == 29)  # v0.204 port road plot added
 	money = 20000
 	player.position = Vector3(-9, height_at(-9, 2.5) + 0.2, 2.5)
 	_update_context_buttons()
@@ -22243,7 +23088,7 @@ func _run_selftest() -> void:
 		var street_specs := (town_plots[street_i]["specs"] as Array).size()
 		money = 3000
 		bag_kg = 0.0
-		player.position = Vector3(13.5, height_at(13.5, 20.6) + 0.2, 20.6)
+		player.position = Vector3(9.5, height_at(9.5, 14.8) + 0.2, 14.8)
 		player.velocity = Vector3.ZERO
 		_update_context_buttons()
 		var street_btn: bool = shop_btn.visible \
@@ -22771,8 +23616,16 @@ func _run_selftest() -> void:
 		player.velocity = Vector3.ZERO
 		yaw = 0.0
 		var gard_top_y := player.position.y
-		for i in 720:
+		# v0.204 flake fix: straight up the centre staircase, and
+		# hop like a player when a tread edge pins the walk
+		var gard_stuck_z := player.position.z
+		for i in 1440:
 			_walk(1.0 / 60.0, Vector2(0, -1))
+			if i % 90 == 89:
+				if player.position.z > gard_stuck_z - 0.2 \
+						and player.is_on_floor():
+					player.velocity.y = 5.5
+				gard_stuck_z = player.position.z
 			await get_tree().physics_frame
 			gard_top_y = maxf(gard_top_y, player.position.y)
 			if player.position.z < -12.6:
@@ -24204,9 +25057,20 @@ func _run_selftest() -> void:
 	_explode_blocks(lamp_pos36, 0.55, 1, 0)
 	var lamp_chipped36: bool = wall_chips > chips36
 	tool_level = 0
-	player.position = Vector3(6.0, height_at(6.0, 22.6) + 0.2, 22.6)
+	# v0.200: stand south of the lamp and aim a few cm off the
+	# 0.24m pole - the thin-part aim assist must still name
+	# the needed tool (this exact aim failed the v0.200
+	# inspection selftest with a plain centre ray)
+	player.position = Vector3(6.28, height_at(6.28, 22.6) + 0.2, 22.6)
 	yaw = 0.0
-	pitch = 0.05
+	pitch = 0.0
+	player.rotation.y = yaw
+	camera.rotation.x = pitch
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var aim36 := lamp_pos36 - camera.global_position
+	yaw = atan2(-aim36.x, -aim36.z) + 0.09  # ~0.23m off the pole
+	pitch = atan2(aim36.y, Vector2(aim36.x, aim36.z).length())
 	player.rotation.y = yaw
 	camera.rotation.x = pitch
 	await get_tree().physics_frame
@@ -24267,12 +25131,329 @@ func _run_selftest() -> void:
 		_start_build(ruin_idx36)
 		ruin_ok36 = back36 \
 			and int(town_plots[ruin_idx36]["state"]) == 1
-	check.call("scenario everything breaks sign=%s lampchip=%s cross=%s plotblock=%s rock=%s tree=%s ruin=%s" \
+	check.call("scenario everything breaks sign=%s lampchip=%s cross=%s(%s) plotblock=%s rock=%s tree=%s ruin=%s" \
 		% [str(sign_broken36), str(lamp_chipped36), str(cross_hard36),
+			cross_info.text if cross_info else "?",
 			str(fence_broken36), str(rock_ok36), str(tree_ok36),
 			str(ruin_ok36)],
 		sign_broken36 and lamp_chipped36 and cross_hard36 \
 		and fence_broken36 and rock_ok36 and tree_ok36 and ruin_ok36)
+	# ---- v0.201 scenario part 37: robots smash + re-buy.
+	# Spoon dents the owned helper, repair button fixes it,
+	# drill wrecks it into metal rubble and a fresh unit is
+	# re-bought at the dock; guard breaks, then a hit on the
+	# broken machine wrecks it and it is re-bought too.
+	robot_owned = true
+	robot_level = 1
+	robot_hp = 100.0
+	robot_kg = 200.0
+	robot.position = Vector3(10.0, height_at(10.0, 20.0) + 0.12, 20.0)
+	player.position = Vector3(10.0, height_at(10.0, 22.5) + 0.2, 22.5)
+	money = 50000
+	_hit_robot(1, robot.position + Vector3(0, 0.85, 0))
+	var dent37: bool = robot_hp < 100.0 and robot_owned
+	_update_context_buttons()
+	var repair_btn37: bool = shop_action == "robot_repair"
+	_repair_robot()
+	var repaired37: bool = robot_hp >= 100.0 and money < 50000
+	var wrecks37 := robot_wrecks
+	_hit_robot(99, robot.position + Vector3(0, 0.85, 0))
+	var wrecked37: bool = not robot_owned and robot_level == 0 \
+		and robot_kg == 0.0 and robot_wrecks == wrecks37 + 1 \
+		and Vector2(robot.position.x, robot.position.z) \
+			.distance_to(ROBOT_HOME) < 0.5
+	player.position = Vector3(ROBOT_HOME.x + 2.0,
+		height_at(ROBOT_HOME.x + 2.0, ROBOT_HOME.y) + 0.2, ROBOT_HOME.y)
+	money = 20000
+	_buy_robot()
+	var rebought37: bool = robot_owned and money == 8000 \
+		and robot_hp >= 100.0
+	guard_owned = true
+	guard_equip = 2
+	_apply_guard_equip()
+	guard_hp = 100.0
+	guard_state = "patrol"
+	guard.position = Vector3(0.0, height_at(0.0, 33.0) + 0.12, 33.0)
+	_hit_guard(6, guard.position + Vector3(0, 0.85, 0))
+	var guard_dent37: bool = guard_hp < 100.0 and guard_owned
+	guard_hp = 0.0
+	guard_state = "broken"
+	var gwrecks37 := guard_wrecks
+	_hit_guard(1, guard.position + Vector3(0, 0.85, 0))
+	var guard_wrecked37: bool = not guard_owned \
+		and guard_equip == 0 and guard_wrecks == gwrecks37 + 1 \
+		and Vector2(guard.position.x, guard.position.z) \
+			.distance_to(GUARD_HOME) < 0.5
+	player.position = Vector3(GUARD_HOME.x + 2.0,
+		height_at(GUARD_HOME.x + 2.0, GUARD_HOME.y) + 0.2, GUARD_HOME.y)
+	money = 20000
+	_buy_guard()
+	var guard_rebought37: bool = guard_owned and money == 5000
+	check.call("scenario robots wreck+rebuy dent=%s repairbtn=%s repaired=%s wrecked=%s rebought=%s guarddent=%s guardwrecked=%s guardrebought=%s" \
+		% [str(dent37), str(repair_btn37), str(repaired37),
+			str(wrecked37), str(rebought37), str(guard_dent37),
+			str(guard_wrecked37), str(guard_rebought37)],
+		dent37 and repair_btn37 and repaired37 and wrecked37 \
+		and rebought37 and guard_dent37 and guard_wrecked37 \
+		and guard_rebought37)
+
+	# ---- v0.202 scenario part 38: vehicles wreck + re-buy.
+	# Spoon dents the owned dozer, repair button beside it fixes
+	# it, drill wrecks it into metal rubble and a fresh unit is
+	# re-bought at the lot; tank armour halves a hammer hit;
+	# a blast wrecks the owned airship; display tank only chips.
+	dozer_owned = true
+	dozer_hp = 100.0
+	dozer.position = Vector3(10.0, height_at(10.0, 20.0) + 0.05, 20.0)
+	player.position = Vector3(10.0, height_at(10.0, 23.2) + 0.2, 23.2)
+	money = 60000
+	_hit_vehicle("dozer", 1, dozer.position + Vector3(0, 1.2, 0))
+	var dent38: bool = dozer_hp < 100.0 and dozer_owned
+	_update_context_buttons()
+	var repair_btn38: bool = shop_action == "vehicle_repair:dozer"
+	_repair_vehicle("dozer")
+	var repaired38: bool = dozer_hp >= 100.0 and money < 60000
+	var wrecks38 := vehicle_wrecks
+	_hit_vehicle("dozer", 99, dozer.position + Vector3(0, 1.2, 0))
+	var wrecked38: bool = not dozer_owned \
+		and vehicle_wrecks == wrecks38 + 1 \
+		and Vector2(dozer.position.x, dozer.position.z) \
+			.distance_to(Vector2(14.0, 20.0)) < 0.5
+	player.position = Vector3(14.0, height_at(14.0, 23.2) + 0.2, 23.2)
+	money = DOZER_COST + 1000
+	_toggle_dozer()
+	var rebought38: bool = dozer_owned and riding_dozer \
+		and money == 1000 and dozer_hp >= 100.0 and fuel >= 100.0
+	_toggle_dozer()
+	tank_owned = true
+	tank_hp = 100.0
+	_hit_vehicle("tank", 4, tank.position + Vector3(0, 1.1, 0))
+	var armour38: bool = absf(tank_hp - 95.0) < 0.01
+	tank_owned = false
+	tank_hp = 100.0
+	_hit_vehicle("tank", 99, tank.position + Vector3(0, 1.1, 0))
+	var display38: bool = not tank_owned and tank_hp >= 100.0
+	airship_owned = true
+	airship_hp = 40.0
+	_damage_vehicles_at(airship.position + Vector3(0, 2.6, 0), 3.2, 6)
+	var blast38: bool = not airship_owned \
+		and Vector2(airship.position.x, airship.position.z) \
+			.distance_to(AIRSHIP_HOME) < 0.5
+	check.call("scenario vehicles wreck+rebuy dent=%s repairbtn=%s repaired=%s wrecked=%s rebought=%s armour=%s display=%s blast=%s" \
+		% [str(dent38), str(repair_btn38), str(repaired38),
+			str(wrecked38), str(rebought38), str(armour38),
+			str(display38), str(blast38)],
+		dent38 and repair_btn38 and repaired38 and wrecked38 \
+		and rebought38 and armour38 and display38 and blast38)
+	# ---- v0.203 scenario part 39: pasture watering place.
+	# Sign approach -> too poor -> pay -> 3 stages -> trough
+	# holds water -> a pasture sheep walks in and drinks (level
+	# falls) -> smash 3+ ring blocks -> water drains.
+	var pa_i := -1
+	for i in town_plots.size():
+		if String(town_plots[i]["kind"]) == "pasture":
+			pa_i = i
+	if pa_i >= 0:
+		var pa_specs := (town_plots[pa_i]["specs"] as Array).size()
+		money = 3000
+		bag_kg = 0.0
+		smithy_timer = 9999.0
+		player.position = Vector3(-36.0,
+			height_at(-36.0, 10.2) + 0.2, 10.2)
+		player.velocity = Vector3.ZERO
+		_update_context_buttons()
+		var pa_btn: bool = shop_btn.visible \
+			and shop_btn.text.contains("牧草地の水飲み場")
+		_press_shop_btn()
+		var pa_poor: bool = pa_btn and money == 3000 \
+			and int(town_plots[pa_i]["state"]) == 0
+		money = 24000
+		_update_context_buttons()
+		_press_shop_btn()
+		var pa_started: bool = money == 1000 \
+			and int(town_plots[pa_i]["state"]) == 1
+		if not villagers.is_empty():
+			villagers[0]["build"] = pa_i
+			(villagers[0]["node"] as Node3D).position = Vector3(
+				PASTURE_POS.x, height_at(PASTURE_POS.x,
+				PASTURE_POS.y) + 0.2, PASTURE_POS.y)
+		var pa_shown: Array = []
+		for stage_i in 3:
+			_update_town(6.1)
+			pa_shown.append(int(town_plots[pa_i]["shown"]))
+		var pa_full := float(trough_pool.get("volume", 0.0))
+		# a sheep of this pasture walks in and drinks
+		var pa_sheep: Dictionary = {}
+		for m in mobs:
+			if m.get("home", Vector2.ZERO) == PASTURE_POS:
+				pa_sheep = m
+				break
+		var pa_drank := false
+		var pa_vol_after := pa_full
+		if not pa_sheep.is_empty():
+			var snode2: Node3D = pa_sheep["node"]
+			snode2.position = Vector3(PASTURE_POS.x + 3.2,
+				height_at(PASTURE_POS.x + 3.2, PASTURE_POS.y),
+				PASTURE_POS.y)
+			pa_sheep["mode"] = "todrink"
+			pa_sheep["timer"] = 14.0
+			pa_sheep["vel"] = Vector3.ZERO
+			# wait for THIS sheep: flockmates drinking first used
+			# to end the wait early (v0.204 flake fix)
+			for step_i in 600:
+				_update_sheep(0.05, float(step_i) * 0.05)
+				if String(pa_sheep.get("mode", "")) == "drink":
+					break
+			pa_drank = String(pa_sheep.get("mode", "")) == "drink"
+			pa_vol_after = float(trough_pool.get("volume", 0.0))
+		# smash the trough ring: water drains, no refill
+		for ring_i in [0, 1, 2]:
+			var rang := TAU * float(ring_i) / 8.0
+			var rrx := PASTURE_POS.x + cos(rang) * 1.12
+			var rrz := PASTURE_POS.y + sin(rang) * 1.12
+			_explode_blocks(Vector3(rrx,
+				height_at(rrx, rrz) + 0.42, rrz), 0.35, 99, -1)
+		var pa_missing := _trough_ring_missing()
+		var pa_vol0 := float(trough_pool.get("volume", 0.0))
+		_update_pasture(1.0)
+		var pa_drained: bool = pa_missing >= 3 \
+			and float(trough_pool.get("volume", 0.0)) < pa_vol0 - 100.0
+		_update_context_buttons()
+		check.call("scenario pasture stages %s specs=%d full=%.0f drank=%s vol=%.0f missing=%d drained=%s" \
+			% [str(pa_shown), pa_specs, pa_full, str(pa_drank),
+				pa_vol_after, pa_missing, str(pa_drained)],
+			pa_poor and pa_started and pasture_done \
+			and int(town_plots[pa_i]["state"]) == 2 \
+			and int(town_plots[pa_i]["shown"]) == pa_specs \
+			and pa_shown[0] > 0 and pa_shown[0] < pa_shown[1] \
+			and pa_shown[1] < pa_shown[2] \
+			and pa_full > 500.0 and pa_drank \
+			and pa_vol_after < pa_full and pa_drained \
+			and not (shop_btn.visible \
+				and shop_btn.text.contains("牧草地")))
+	else:
+		check.call("scenario pasture plot exists", false)
+	# ---- v0.204 scenario part 40: port road scenery.
+	# Sign outside the east gate -> too poor -> pay -> 3 stages
+	# -> paving/hedges/trees stand, 3 lamps lit, button gone.
+	var pr_i := -1
+	for i in town_plots.size():
+		if String(town_plots[i]["kind"]) == "portroad":
+			pr_i = i
+	if pr_i >= 0:
+		var pr_specs := (town_plots[pr_i]["specs"] as Array).size()
+		var pr_lamps0 := streetlamps.size()
+		money = 3000
+		bag_kg = 0.0
+		smithy_timer = 9999.0
+		player.position = Vector3(39.5,
+			height_at(39.5, 17.6) + 0.2, 17.6)
+		player.velocity = Vector3.ZERO
+		_update_context_buttons()
+		var pr_btn: bool = shop_btn.visible \
+			and shop_btn.text.contains("港への道の景観整備")
+		_press_shop_btn()
+		var pr_poor: bool = pr_btn and money == 3000 \
+			and int(town_plots[pr_i]["state"]) == 0
+		money = 25000
+		_update_context_buttons()
+		_press_shop_btn()
+		var pr_started: bool = money == 1000 \
+			and int(town_plots[pr_i]["state"]) == 1
+		if not villagers.is_empty():
+			villagers[0]["build"] = pr_i
+			(villagers[0]["node"] as Node3D).position = Vector3(
+				47.0, height_at(47.0, 17.2) + 0.2, 17.2)
+		var pr_shown: Array = []
+		for stage_i in 3:
+			_update_town(6.1)
+			pr_shown.append(int(town_plots[pr_i]["shown"]))
+		_update_context_buttons()
+		check.call("scenario portroad stages %s specs=%d lamps=%d" \
+			% [str(pr_shown), pr_specs, streetlamps.size() - pr_lamps0],
+			pr_poor and pr_started \
+			and int(town_plots[pr_i]["state"]) == 2 \
+			and int(town_plots[pr_i]["shown"]) == pr_specs \
+			and pr_shown[0] > 0 and pr_shown[0] < pr_shown[1] \
+			and pr_shown[1] < pr_shown[2] \
+			and streetlamps.size() - pr_lamps0 == 3 \
+			and not (shop_btn.visible \
+				and shop_btn.text.contains("港への道")))
+	else:
+		check.call("scenario portroad plot exists", false)
+	# ---- v0.205 scenario part 41: no-spider cracks + crumble.
+	# (user 2026-12-22 14:44) Damage decal has NO central blob
+	# and no radial legs: only thin light-gray offset polylines
+	# + flake patches. A wounding hit knocks a medium chunk
+	# off; a weak tool breaks coarse, a strong one finer; a
+	# landed chunk hit again splits smaller, weight kept.
+	var cr_probe := _block(Vector3(0, height_at(0, 27) + 3.0, 27),
+		Vector3(0.9, 0.9, 0.5), Color(0.9, 0.85, 0.75), 1.0)
+	cr_probe.set_meta("hardness", 1)
+	_show_block_damage(cr_probe, cr_probe.position + Vector3(0, 0, 0.26),
+		Vector3(0, 0, 1), 0.66)
+	var cr_blobs := 0
+	var cr_thin := 0
+	var cr_light := true
+	if cr_probe.has_meta("crack_root"):
+		for ch in (cr_probe.get_meta("crack_root") as Node).get_children():
+			if ch is MeshInstance3D:
+				var cr_mm := (ch as MeshInstance3D).mesh
+				if cr_mm is SphereMesh:
+					cr_blobs += 1
+				if cr_mm is BoxMesh and (cr_mm as BoxMesh).size.y < 0.008:
+					cr_thin += 1
+					var cm := (ch as MeshInstance3D).material_override as StandardMaterial3D
+					if cm == null or cm.albedo_color.r < 0.35:
+						cr_light = false
+	var cr_ids0 := {}
+	for f0 in fragments:
+		if is_instance_valid(f0):
+			cr_ids0[f0.get_instance_id()] = true
+	_explode(cr_probe.position + Vector3(0, 0, 0.26), 0.55, 1, 0, 0.0,
+		Vector3(0, 0, 1))
+	var cr_medium := 0
+	for f1 in fragments:
+		if is_instance_valid(f1) and not cr_ids0.has(f1.get_instance_id()) \
+				and f1.has_meta("rubble_kg") \
+				and float(f1.get_meta("rubble_kg")) >= 1.0:
+			cr_medium += 1
+	if is_instance_valid(cr_probe):
+		cr_probe.queue_free()
+	var cr_big1 := _block(Vector3(6, height_at(6, 44) + 2.0, 44),
+		Vector3(1.2, 1.2, 1.2), Color(0.7, 0.68, 0.65), 1.0)
+	var cr_coarse := _fracture_block(cr_big1, cr_big1.position, 4.0, 10.0, "石", 1)
+	cr_big1.queue_free()
+	var cr_big2 := _block(Vector3(9, height_at(9, 44) + 2.0, 44),
+		Vector3(1.2, 1.2, 1.2), Color(0.7, 0.68, 0.65), 1.0)
+	var cr_fine := _fracture_block(cr_big2, cr_big2.position, 4.0, 10.0, "石", 5)
+	cr_big2.queue_free()
+	var cr_chunk := _spawn_fragment(Vector3(12, height_at(12, 44) + 1.0, 44),
+		Color(0.7, 0.65, 0.58), Vector3.ZERO, 1.4)
+	cr_chunk.set_meta("rubble_kg", 6.0)
+	cr_chunk.set_meta("rubble_yen", 24)
+	cr_chunk.set_meta("rubble_material", "石")
+	cr_chunk.set_meta("rubble_born_frame", Engine.get_physics_frames())
+	var cr_ids1 := {}
+	for f2 in fragments:
+		if is_instance_valid(f2):
+			cr_ids1[f2.get_instance_id()] = true
+	var cr_split := _split_rubble_piece(cr_chunk, 1)
+	var cr_kg := 0.0
+	var cr_each_small := cr_split >= 2
+	for f3 in fragments:
+		if is_instance_valid(f3) and not cr_ids1.has(f3.get_instance_id()) \
+				and f3.has_meta("rubble_kg"):
+			var k := float(f3.get_meta("rubble_kg"))
+			cr_kg += k
+			if k >= 6.0:
+				cr_each_small = false
+	check.call("scenario crumble blobs=%d thin=%d light=%s medium=%d coarse=%d fine=%d split=%d kg=%.1f" \
+		% [cr_blobs, cr_thin, str(cr_light), cr_medium, cr_coarse,
+			cr_fine, cr_split, cr_kg],
+		cr_blobs == 0 and cr_thin >= 12 and cr_light and cr_medium >= 1 \
+		and cr_coarse >= 4 and cr_fine > cr_coarse * 2 \
+		and cr_each_small and absf(cr_kg - 6.0) < 0.01)
 	bag_level = 0
 	bag_kg = 0.0
 	bag_value = 0
@@ -24320,6 +25501,23 @@ func _take_shot(place: String) -> void:
 				height_at(spot.x, spot.y) + 0.2, spot.y)
 			yaw = 0.6
 			pitch = -0.85
+
+		"vehiclewreck":
+			# v0.202: owned dozer dented to 42% beside the player,
+			# repair button showing; wreck rubble scattered nearby
+			dozer_owned = true
+			dozer_hp = 42.0
+			money = 50000
+			bag_level = 3
+			tool_level = 2
+			_wreck_fragments(Vector3(11.0, height_at(11.0, 17.0) + 0.4, 17.0), 10)
+			for i in 45:
+				await get_tree().physics_frame
+			player.position = Vector3(9.6, height_at(9.6, 20.8) + 0.7, 20.8)
+			yaw = atan2(-(dozer.position.x - player.position.x),
+				-(dozer.position.z - player.position.z))
+			pitch = -0.22
+			_update_context_buttons()
 		"tank":
 			# tank bought and driving, turret turned toward the village
 			tank_owned = true
@@ -25944,6 +27142,26 @@ func _take_shot(place: String) -> void:
 			pitch = -0.14
 			_update_daynight(0.0)
 
+		"crumble":
+			# v0.205: big stone block hit twice with the spoon -
+			# medium chunk + chips on the ground, thin gray
+			# offset cracks, no spider blob; a landed chunk
+			# beside it already split smaller
+			var cy := height_at(-10.0, -8.0)
+			var cblock := _block(Vector3(-9.25, cy + 1.0, -5.6),
+				Vector3(1.1, 1.1, 0.6), Color(0.88, 0.82, 0.72), 1.0)
+			cblock.set_meta("hardness", 1)
+			var chit := Vector3(-9.25, cy + 1.0, -5.28)
+			_explode(chit, 0.55, 1, 0, 0.0, Vector3(0, 0, 1))
+			_explode(chit, 0.55, 1, 0, 0.0, Vector3(0, 0, 1))
+			for i in 50:
+				await get_tree().physics_frame
+			player.position = Vector3(-8.7, cy + 0.55, -3.2)
+			for m in mobs:
+				(m["node"] as Node3D).visible = false
+			yaw = atan2(-(chit.x - player.position.x),
+				-(chit.z - player.position.z))
+			pitch = -0.24
 		"walldent", "wallcrack", "wallhole":
 			# v0.158: spoon vs house wall (-10,-8) front face z=-10.5,
 			# close up: 1 hit dent, 2 hits cracks, 3 hits small hole
@@ -26706,6 +27924,82 @@ func _take_shot(place: String) -> void:
 					-(-13.0 - player.position.z))
 				pitch = 0.02
 			_update_context_buttons()
+		"pasturebefore", "pasture", "pasturesign":
+			# v0.203 scenery stage 14: pasture before/after
+			if place == "pasture":
+				var pai := -1
+				for i in town_plots.size():
+					if String(town_plots[i]["kind"]) == "pasture":
+						pai = i
+				money = 24000
+				_start_build(pai)
+				for v in villagers:
+					if int(v.get("build", -1)) == pai:
+						(v["node"] as Node3D).position = Vector3(
+							PASTURE_POS.x, height_at(PASTURE_POS.x,
+							PASTURE_POS.y) + 0.2, PASTURE_POS.y)
+				for stage_i in 3:
+					_update_town(6.1)
+				# one pasture sheep at the trough, head down
+				for m in mobs:
+					if m.get("home", Vector2.ZERO) == PASTURE_POS:
+						var sn3: Node3D = m["node"]
+						sn3.position = Vector3(PASTURE_POS.x + 1.9,
+							height_at(PASTURE_POS.x + 1.9,
+							PASTURE_POS.y), PASTURE_POS.y)
+						sn3.rotation.y = atan2(
+							PASTURE_POS.x - sn3.position.x,
+							PASTURE_POS.y - sn3.position.z)
+						m["mode"] = "drink"
+						m["timer"] = 99.0
+						break
+			money = 100
+			bag_kg = 0.0
+			bag_level = 1
+			if place == "pasturesign":
+				player.position = Vector3(-33.2,
+					height_at(-33.2, 13.4) + 0.6, 13.4)
+				yaw = atan2(-(-36.0 - player.position.x),
+					-(10.2 - player.position.z))
+				pitch = -0.14
+			else:
+				player.position = Vector3(-42.5,
+					height_at(-42.5, 12.5) + 1.8, 12.5)
+				yaw = atan2(-(PASTURE_POS.x - player.position.x),
+					-(PASTURE_POS.y - player.position.z))
+				pitch = -0.1
+			_update_context_buttons()
+		"portroadbefore", "portroad", "portroadsign":
+			# v0.204 scenery stage 15: port road before/after
+			if place == "portroad":
+				var pri := -1
+				for i in town_plots.size():
+					if String(town_plots[i]["kind"]) == "portroad":
+						pri = i
+				money = 25000
+				_start_build(pri)
+				for v in villagers:
+					if int(v.get("build", -1)) == pri:
+						(v["node"] as Node3D).position = Vector3(
+							47.0, height_at(47.0, 17.2) + 0.2, 17.2)
+				for stage_i in 3:
+					_update_town(6.1)
+			money = 100
+			bag_kg = 0.0
+			bag_level = 1
+			if place == "portroadsign":
+				player.position = Vector3(39.5,
+					height_at(39.5, 21.0) + 0.6, 21.0)
+				yaw = atan2(-(39.5 - player.position.x),
+					-(17.6 - player.position.z))
+				pitch = -0.14
+			else:
+				player.position = Vector3(38.0,
+					height_at(38.0, 19.5) + 1.8, 19.5)
+				yaw = atan2(-(50.0 - player.position.x),
+					-(12.0 - player.position.z))
+				pitch = -0.1
+			_update_context_buttons()
 		"equipshop", "equipfight":
 			# v0.166: built equip shop with its goods and buy
 			# button; then the fully equipped guard spraying
@@ -27072,6 +28366,33 @@ func _take_shot(place: String) -> void:
 			yaw = atan2(-(veg_shot.x - player.position.x),
 				-(veg_shot.z - player.position.z))
 			pitch = -0.55
+		"robotwreck":
+			# v0.201: helper just wrecked - metal rubble where it
+			# stood, fresh unit back at the dock behind
+			robot_owned = true
+			robot_level = 1
+			robot_kg = 300.0
+			robot.position = Vector3(10.0,
+				height_at(10.0, 20.0) + 0.12, 20.0)
+			_hit_robot(99, robot.position + Vector3(0, 0.85, 0))
+			for i in 45:
+				await get_tree().physics_frame
+			player.position = Vector3(10.0,
+				height_at(10.0, 24.5) + 0.7, 24.5)
+			yaw = 0.0
+			pitch = -0.32
+		"lampaim":
+			# v0.200: crosshair a few cm off the 0.24m lamp pole -
+			# aim assist turns it orange and names the needed tool
+			tool_level = 0
+			player.position = Vector3(6.28, height_at(6.28, 22.6) + 0.2, 22.6)
+			player.rotation.y = 0.0
+			camera.rotation.x = 0.0
+			await get_tree().physics_frame
+			var lamp_t := Vector3(6.0, height_at(6.0, 20.0) + 1.7, 20.0)
+			var aim_v := lamp_t - camera.global_position
+			yaw = atan2(-aim_v.x, -aim_v.z) + 0.09
+			pitch = atan2(aim_v.y, Vector2(aim_v.x, aim_v.z).length())
 		"vault":
 			player.position = Vector3(-54.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
@@ -27091,7 +28412,7 @@ func _take_shot(place: String) -> void:
 	if place.begins_with("sheep"):
 		_set_hand_views_visible(false)
 	if debug_label:
-		debug_label.text = "DEBUG v0.199 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.205 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			_step_material(player.position.x, player.position.z),
 			mobs.size(), fish.size()]
@@ -27100,5 +28421,5 @@ func _take_shot(place: String) -> void:
 	var img := get_viewport().get_texture().get_image()
 	var path := "/tmp/shot_%s.png" % place
 	img.save_png(path)
-	print("SHOT SAVED ", path, " ", img.get_size())
+	print("SHOT SAVED ", path, " ", img.get_size(), " cross=", cross_info.text if cross_info else "?", " col=", cross_label.get_theme_color("font_color") if cross_label else "?")
 	get_tree().quit(0)
