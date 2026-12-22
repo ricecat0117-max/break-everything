@@ -4446,7 +4446,7 @@ func _update_hud() -> void:
 			shop_btn.text = "建築を頼む 家 ¥8,000"
 		else:
 			shop_btn.visible = false
-	debug_label.text = "DEBUG v0.209 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s 足元:%s" % [
+	debug_label.text = "DEBUG v0.210 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s 足元:%s" % [
 		int(radius), player_pos.length(), dir.x, dir.y, dir.z, LAYERS[lay]["name"], foot_material]
 	var open_n := 0
 	for cave in caves:

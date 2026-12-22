@@ -1,4 +1,22 @@
 extends Node3D
+## v0.210 full inspection round (175th): island selftest
+## found the north-front guard never firing - its route cut
+## diagonally from (32.5,-12) to (28,-20) across the east
+## edge of the hill gardens and wedged there (min_z -13,
+## 0 shots, twice). The north route now stays on the east
+## strip to z=-20.8, then runs west along the north strip
+## inside the fence, clear of the gardens. Also: aiming
+## steeply down to dig at your feet no longer whacks a
+## sheep/villager/monster standing beside the aim point -
+## the wide creature arc only steals the swing when the
+## ray truly passes through the body or the aim is level.
+## Deeper cause found by diagnosis: the north slime bites
+## through the gate, chases people south (v0.208), and the
+## guard's front stand point retreated ahead of it, then
+## the guard wedged on the gas station with no recovery.
+## Inside the lines it now intercepts the monster directly,
+## westbound routing no longer detours via the south fence
+## for in-town targets, and a wedged guard backs around.
 ## v0.209 shops are built, not pre-standing (user 18:15):
 ## only the rubble buyback exists at start. Bag shop ¥10,
 ## tool shop ¥50, then gas station ¥1000, pump shop ¥2000,
@@ -1201,6 +1219,7 @@ var guard_fire_t := 0.0
 var guard_shots := 0          # water-gun shots, selftest
 var guard_kills := 0          # monsters finished by the guard
 var guard_speed_now := 0.0
+var guard_stuck_t := 0.0  # v0.210 no-progress timer for detour recovery
 var guard_label_t := 0.0
 var guard_wheels: Array = []
 var guard_lamp_mat: StandardMaterial3D
@@ -10481,8 +10500,28 @@ func _guard_drive(delta: float, target: Vector2,
 			speed *= 0.5
 			break
 	if not found:
+		# v0.210 stuck recovery (same lesson as the helper robot
+		# v0.199): wedged against scenery, back around the corner
+		# instead of sitting there while a monster eats the town.
+		guard_stuck_t += delta
+		for ang in [2.4, -2.4, 3.0, -3.0, 1.9, -1.9]:
+			var cand := dir.rotated(float(ang))
+			var ahead := p2 + cand * 1.05
+			if not _robot_ground_ok(ahead):
+				continue
+			var ah := height_at(ahead.x, ahead.y)
+			if ah - cur_h > 1.35 or cur_h - ah > 1.35:
+				continue
+			if _guard_blocked(cand):
+				continue
+			chosen = cand
+			found = true
+			speed *= 0.6
+			break
+	if not found:
 		guard_speed_now = 0.0
 		return false
+	guard_stuck_t = maxf(0.0, guard_stuck_t - delta * 2.0)
 	var step := minf(speed * delta, dist)
 	guard.position.x += chosen.x * step
 	guard.position.z += chosen.y * step
@@ -10513,7 +10552,8 @@ const GUARD_EAST_ROUTE := [Vector2(10.0, 34.5), Vector2(17.0, 34.5),
 const GUARD_NORTH_ROUTE := [Vector2(10.0, 34.5), Vector2(17.0, 34.5),
 	Vector2(24.0, 34.5), Vector2(32.5, 31.0), Vector2(32.5, 20.0),
 	Vector2(32.5, 14.0), Vector2(32.5, 0.0), Vector2(32.5, -12.0),
-	Vector2(28.0, -20.0), Vector2(18.0, -21.0), Vector2(8.0, -21.0)]
+	Vector2(32.5, -20.8), Vector2(24.0, -21.0), Vector2(14.0, -21.0),
+	Vector2(8.0, -21.0)]
 
 func _guard_follow_route(delta: float, route: Array,
 		dest: Vector2, arrive: float, speed: float) -> bool:
@@ -10547,8 +10587,17 @@ func _guard_drive_routed(delta: float, dest: Vector2,
 		nroute.reverse()
 		return _guard_follow_route(delta, nroute, dest,
 			arrive, speed)
+	if dest.y > 26.0 and g2.y < 24.0 and g2.y >= -10.0 \
+			and g2.x <= 20.0:
+		# v0.210 returning south from inside town: follow the
+		# centre road instead of cutting diagonally through
+		# hedges, the fountain and the town desk (it wedged at
+		# (-2.4,14.8) and never got back to the south gate)
+		return _guard_follow_route(delta,
+			[Vector2(0.0, 16.0), Vector2(0.0, 24.0),
+			Vector2(0.0, 30.0)], dest, arrive, speed)
 	var eastbound := dest.x > 28.0 and g2.x < 31.0
-	var westbound := dest.x < 20.0 and g2.x > 20.0
+	var westbound := dest.x < 20.0 and g2.x > 20.0 and dest.y > 20.0
 	if eastbound:
 		return _guard_follow_route(delta, GUARD_EAST_ROUTE,
 			dest, arrive, speed)
@@ -10687,6 +10736,14 @@ func _update_guard(delta: float) -> void:
 					# north front: stand inside the north fence
 					stand = Vector2(clampf(n.position.x, -9.0, 9.0),
 						maxf(n.position.z + 4.6, -20.2))
+				if n.position.z > -23.0 and n.position.z < 35.0 \
+						and n.position.x < 35.0 and n.position.x > -35.0:
+					# v0.210 it is INSIDE the lines (bit through the
+					# gate and is chasing people): intercept it where
+					# it is - the drive stops at firing range anyway.
+					# The old front stand point kept retreating south
+					# ahead of it and the guard never got a shot off.
+					stand = Vector2(n.position.x, n.position.z)
 				var d := Vector2(guard.position.x, guard.position.z) \
 					.distance_to(Vector2(n.position.x, n.position.z))
 				if d > (8.6 if guard_equip >= 1 else 6.8):
@@ -17403,7 +17460,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.209 起動中…"
+	debug_label.text = "DEBUG v0.210 起動中…"
 	layer.add_child(debug_label)
 	# v0.188: the centre + IS the aim (user correction) - tap/hold
 	# starts digging, the crosshair point is what gets dug. Its
@@ -18542,6 +18599,9 @@ func _smash_hit(from: Vector3, dir: Vector3,
 	# whose body the crosshair ray passes within 1.4m of, or
 	# that stands within 2.4m in front of the player, takes
 	# the hit directly (no digging the ground under it).
+	# v0.210: digging steeply down at your feet must not be
+	# stolen by a creature standing beside the aim point
+	var steep_dig := dir.y < -0.45
 	var best_m: Dictionary = {}
 	var best_m_d := 1e9
 	for m in monsters:
@@ -18558,7 +18618,7 @@ func _smash_hit(from: Vector3, dir: Vector3,
 		var facing := Vector3(-sin(yaw), 0, -cos(yaw)).dot(
 			(mnode.position - player.position).normalized()) \
 			if front_d > 0.01 else 1.0
-		if perp < 1.4 or (front_d < 2.4 and facing > 0.25):
+		if perp < (0.55 if steep_dig else 1.4) or (not steep_dig and front_d < 2.4 and facing > 0.25):
 			if front_d < best_m_d:
 				best_m_d = front_d
 				best_m = m
@@ -18578,7 +18638,7 @@ func _smash_hit(from: Vector3, dir: Vector3,
 		var valong := vrel.dot(dir)
 		if valong > 0.0 and valong < reach + 0.4 and \
 				(from + dir * valong).distance_to(
-				vnode.position + Vector3(0, 0.9, 0)) < 1.1:
+				vnode.position + Vector3(0, 0.9, 0)) < (0.5 if steep_dig else 1.1):
 			_land_recoil(recoil * 0.7)
 			_hurt_villager(v, 3.0 + float(tool["power"]) * 2.0,
 				player.position, "住民を叩いてしまった")
@@ -18591,7 +18651,7 @@ func _smash_hit(from: Vector3, dir: Vector3,
 		var salong := srel.dot(dir)
 		if salong > 0.0 and salong < reach + 0.4 and \
 				(from + dir * salong).distance_to(
-				snode.position + Vector3(0, 0.55, 0)) < 1.2:
+				snode.position + Vector3(0, 0.55, 0)) < (0.5 if steep_dig else 1.2):
 			_land_recoil(recoil * 0.7)
 			sm["hp"] = float(sm.get("hp", 12.0)) \
 				- (2.0 + float(tool["power"]) * 2.0)
@@ -19970,7 +20030,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.209 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.210 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -24598,10 +24658,17 @@ func _run_selftest() -> void:
 	var north_shots0 := guard_shots
 	var north_min_z := guard.position.z
 	var north_hp := 6
+	var north_at_min := Vector2(guard.position.x, guard.position.z)
 	for i in 3600:
 		_update_guard(1.0 / 30.0)
 		_update_monsters(1.0 / 30.0)
-		north_min_z = minf(north_min_z, guard.position.z)
+		if guard.position.z < north_min_z:
+			north_min_z = guard.position.z
+			north_at_min = Vector2(guard.position.x, guard.position.z)
+		if i % 300 == 299:
+			var dm: Dictionary = monsters[0] if not monsters.is_empty() else {}
+			var dn: Node3D = dm.get("node", null)
+			print("NORTHDIAG i=%d guard=(%.1f,%.1f) state=%s equip=%d target=%s mon=%s from=%s hp=%s" % [i, guard.position.x, guard.position.z, guard_state, guard_equip, str(not _guard_target().is_empty()), str(dn.position) if dn else "none", String(dm.get("from", "?")), str(dm.get("hp", -1))])
 		north_hp = 0 if monsters.is_empty() \
 			else int(monsters[0]["hp"])
 		if guard_shots >= north_shots0 + 2 and north_hp < 6:
@@ -24622,10 +24689,10 @@ func _run_selftest() -> void:
 		if guard.position.z > 26.0:
 			north_back = true
 			break
-	check.call("scenario north defence poor=%s bought=%s min_z=%.1f shots=%d slime_hp=%d back=%s guard=(%.1f,%.1f)" \
+	check.call("scenario north defence poor=%s bought=%s min_z=%.1f shots=%d slime_hp=%d back=%s guard=(%.1f,%.1f) at_min=(%.1f,%.1f)" \
 		% [str(north_poor), str(north_bought), north_min_z,
 		guard_shots - north_shots0, north_hp, str(north_back),
-		guard.position.x, guard.position.z],
+		guard.position.x, guard.position.z, north_at_min.x, north_at_min.y],
 		north_poor and north_bought and north_fought and north_back)
 	# ---- v0.173 scenario part 15: drone helper as played.
 	# Beside the Lv1 robot -> drone button -> too poor -> pay
@@ -29729,7 +29796,7 @@ func _take_shot(place: String) -> void:
 	if place.begins_with("sheep"):
 		_set_hand_views_visible(false)
 	if debug_label:
-		debug_label.text = "DEBUG v0.209 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.210 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			_step_material(player.position.x, player.position.z),
 			mobs.size(), fish.size()]
