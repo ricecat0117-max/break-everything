@@ -1,4 +1,17 @@
 extends Node3D
+## v0.206 separate shops + town repair (user 2026-12-22 14:40/
+## 14:42): buy-back yard, bag shop and tool shop are three
+## separate shops on the east street, each readable without its
+## sign (container+scale+heap / green roof, giant bag, bag
+## display / red gable roof, giant scoop, tool display). Guide:
+## full -> yard, eco bag -> bag shop, scoop -> tool shop.
+## Town repair covers dug roads: a dug-up slab queues a
+## villager job (14 s grace, digging again resets it); the
+## villager walks there, works, fills the hole to its undug
+## height and lays the slab back. Sign text hides while its
+## board is broken. Repair priority: defence/pumps, then
+## roads/signs/lamps/shops, then houses/scenery. Fully ruined
+## built plots still return to their sign and are paid again.
 ## v0.205 no-spider cracks + progressive crumble (170th, user
 ## 2026-12-22 14:44: hitting a house showed a creepy spider -
 ## the damage decal was a black ellipsoid with radial lines;
@@ -948,7 +961,10 @@ var warehouse_expanded := false
 var warehouse_annex_blocks := 0  # annex blocks built, selftest
 var fork_dest := "warehouse"  # where the carried crate is bound
 var rebuild_queue: Array = []     # {pos,size,color,hardness,wood,wait} broken house parts
-var blocks_rebuilt := 0           # house parts villagers put back, selftest
+var blocks_rebuilt := 0
+var road_repaired := 0  # v0.206 dug road holes villagers filled
+var sign_label_sets: Array = []  # v0.206 {labels, pos}
+var sign_label_timer := 0.0           # house parts villagers put back, selftest
 var trees_regrown := 0            # trees fully regrown, selftest
 var raining := false               # weather (v0.041): rain douses fire, swells river
 var rain_level := 0.0              # 0..1 smoothed rain strength
@@ -1034,6 +1050,8 @@ const BAGS := [
 	{"name": "惑星回収バキューム", "cap": 30000.0, "range": 12.0, "speed": 24.0, "cost": 200000, "load": 0.06},
 ]
 const RUBBLE_SHOP_POS := Vector2(23.5, 19.0)  # east shopping street (v0.196)
+const BAG_SHOP_POS := Vector2(14.5, 10.8)  # v0.206 bag shop, north side of east road
+const TOOL_SHOP_POS := Vector2(28.0, 10.5)  # v0.206 tool shop, far east north side
 var bag_level := 0
 var bag_kg := 0.0              # rubble weight inside the bag right now
 var bag_value := 0             # base yen of contents, before market
@@ -1242,6 +1260,8 @@ func _ready() -> void:
 	_build_dam_lake()
 	_build_pump_sale()
 	_build_rubble_shop()
+	_build_bag_shop()
+	_build_tool_shop()
 	_build_robot()
 	_build_guard()
 	_build_waterwheel()
@@ -2833,6 +2853,69 @@ func _sink_road_slabs(center: Vector3, radius: float) -> void:
 		if broken:
 			node.visible = false
 			road_dug_up += 1
+			_queue_road_repair(Vector2(px, pz), gy, 1.5)
+
+func _queue_road_repair(at: Vector2, gy: float, radius: float) -> void:
+	# v0.206 (user 14:42): dug road holes are town repair jobs.
+	# One coalesced job per hole; digging again nearby resets
+	# the 14 s grace, so the hole stays while the player digs.
+	for entry in rebuild_queue:
+		if String(entry.get("kind", "")) == "road":
+			var ep: Vector3 = entry["pos"]
+			var dd := Vector2(ep.x, ep.z).distance_to(at)
+			if dd < 3.2:
+				entry["wait"] = 14.0
+				entry["radius"] = maxf(float(entry["radius"]), dd + radius)
+				return
+	for v in villagers:
+		var target: Dictionary = v["target"]
+		if not target.is_empty() and String(target.get("kind", "")) == "road":
+			var tp: Vector3 = target["pos"]
+			if Vector2(tp.x, tp.z).distance_to(at) < 3.2:
+				target["wait"] = 14.0
+				target["radius"] = maxf(float(target["radius"]),
+					Vector2(tp.x, tp.z).distance_to(at) + radius)
+				rebuild_queue.append(target)
+				v["target"] = {}
+				v["work_t"] = 0.0
+				return
+	rebuild_queue.append({"pos": Vector3(at.x, gy, at.y),
+		"size": Vector3.ONE, "color": Color(0.6, 0.55, 0.45),
+		"hardness": 1, "wood": false, "kind": "road",
+		"wait": 14.0, "radius": radius, "prio": 2,
+		"rot_y": 0.0, "value": 0})
+
+func _repair_road(entry: Dictionary) -> void:
+	# fill back to undug height (capped: never plug a deep
+	# cave mouth from the surface), then lay slabs back
+	var pos: Vector3 = entry["pos"]
+	var radius := float(entry.get("radius", 1.5))
+	var cell := WORLD / GRID
+	var min_ix := clampi(int(floor((pos.x - radius) / cell) + GRID / 2.0), 0, GRID)
+	var max_ix := clampi(int(ceil((pos.x + radius) / cell) + GRID / 2.0), 0, GRID)
+	var min_iz := clampi(int(floor((pos.z - radius) / cell) + GRID / 2.0), 0, GRID)
+	var max_iz := clampi(int(ceil((pos.z + radius) / cell) + GRID / 2.0), 0, GRID)
+	for iz in range(min_iz, max_iz + 1):
+		for ix in range(min_ix, max_ix + 1):
+			var x := (float(ix) / GRID - 0.5) * WORLD
+			var z := (float(iz) / GRID - 0.5) * WORLD
+			if Vector2(x - pos.x, z - pos.z).length() > radius:
+				continue
+			var idx := iz * (GRID + 1) + ix
+			var orig := original_heights[idx]
+			if orig - heights[idx] > 0.01 and orig - heights[idx] < 2.5:
+				heights[idx] = orig
+	_rebuild_terrain_region(pos, radius)
+	for slab in road_slabs:
+		var node: MeshInstance3D = slab["node"]
+		if node.visible:
+			continue
+		if Vector2(float(slab["x"]) - pos.x,
+				float(slab["z"]) - pos.z).length() > radius + 0.9:
+			continue
+		if height_at(float(slab["x"]), float(slab["z"])) >= float(slab["gy"]) - 0.04:
+			node.visible = true
+	road_repaired += 1
 
 func _update_terrain_lod(force := false) -> void:
 	# Fine 0.125 m chunks within ~30 m of the player (where digging
@@ -3370,7 +3453,17 @@ func _register_rebuild(body: RigidBody3D, pos: Vector3, size: Vector3, color: Co
 	elif body.has_meta("streetlamp"): kind = "streetlamp"
 	elif body.has_meta("mortar"): kind = "mortar"
 	elif body.has_meta("plaza_tree"): kind = "plaza_tree"
+	var prio := 3
+	if kind in ["dam", "pump", "jerrycan"]:
+		prio = 1
+	elif kind == "streetlamp" or body.has_meta("anchored"):
+		prio = 2
+	var pk := String(body.get_meta("plot_kind", ""))
+	if pk in ["fence", "stonewall", "eastfence", "eastwall",
+			"northfence", "moat", "watchtower"]:
+		prio = 1
 	body.set_meta("rebuild", {"pos": pos, "size": size, "color": color,
+		"prio": prio,
 		"plot_kind": String(body.get_meta("plot_kind", "")),
 		"plot_home": body.get_meta("plot_home", pos),
 		"hardness": int(body.get_meta("hardness", 2)),
@@ -4505,31 +4598,15 @@ func _build_rubble_shop() -> void:
 	_static_box(Vector3(cx, gy + 0.32, cz + 0.95), Vector3(3.4, 0.64, 0.12),
 		teal.darkened(0.15))
 	# a heap of bought rubble already in the container
-	var heap := BoxMesh.new()
-	heap.size = Vector3.ONE
-	for i in 16:
-		var chunk := _part(self, heap, Vector3(cx + rng.randf_range(-1.25, 1.25),
-			gy + 0.42 + rng.randf_range(0.0, 0.5),
-			cz + rng.randf_range(-0.55, 0.55)),
-			Color(0.52, 0.46, 0.4).darkened(rng.randf_range(0.0, 0.35)),
-			Vector3(rng.randf_range(0.35, 0.8), rng.randf_range(0.25, 0.55),
-				rng.randf_range(0.35, 0.8)))
-		chunk.rotation = Vector3(rng.randf_range(-0.5, 0.5),
-			rng.randf_range(0, TAU), rng.randf_range(-0.5, 0.5))
-	# next bags for sale, lined up beside the container
-	var sack_colors := [Color(0.55, 0.75, 0.95), Color(0.45, 0.75, 0.45),
-		Color(0.85, 0.35, 0.3), Color(0.9, 0.9, 0.86),
-		Color(0.95, 0.55, 0.15), Color(0.65, 0.4, 0.9)]
-	var sack_mesh := SphereMesh.new()
-	sack_mesh.radius = 0.5
-	sack_mesh.height = 1.0
-	sack_mesh.radial_segments = 10
-	sack_mesh.rings = 6
-	for i in sack_colors.size():
-		var sx := cx - 2.25
-		var sz := cz - 0.9 + float(i) * 0.62
-		_part(self, sack_mesh, Vector3(sx, height_at(sx, sz) + 0.3, sz),
-			sack_colors[i], Vector3(0.55, 0.62 + float(i) * 0.16, 0.55))
+	# (destructible blocks: villagers restack them, v0.206)
+	for i in 10:
+		var hs := Vector3(0.35 + 0.05 * float(i % 4), 0.3, 0.35 + 0.04 * float(i % 3))
+		var hpos := Vector3(cx - 1.1 + 0.55 * float(i % 5),
+			gy + 0.45 + 0.28 * float(i / 5), cz - 0.35 + 0.5 * float(i % 2))
+		var hcol := Color(0.52, 0.46, 0.4).darkened(0.06 * float(i % 4))
+		var chunk := _static_box(hpos, hs, hcol)
+		chunk.rotation.y = 0.4 * float(i)
+		_register_rebuild(chunk, hpos, hs, hcol)
 	# container ribs + corner posts so it reads as a steel container
 	for i in 7:
 		_static_box(Vector3(cx - 1.5 + float(i) * 0.5, gy + 0.75, cz - 1.04),
@@ -4547,11 +4624,120 @@ func _build_rubble_shop() -> void:
 			Vector3(0.14, 2.0, 0.14), Color(0.4, 0.3, 0.2))
 	_static_box(Vector3(cx, gy + 2.95, cz + 0.95),
 		Vector3(4.6, 1.0, 0.12), Color(0.1, 0.4, 0.38))
-	_sign("瓦礫買取・袋", Vector3(cx, gy + 2.95, cz + 1.03), 0.0, 0.85)
+	_sign("瓦礫買取所", Vector3(cx, gy + 2.95, cz + 1.03), 0.0, 0.85)
 	_static_box(Vector3(cx, gy + 1.95, cz + 0.95),
 		Vector3(4.4, 0.95, 0.12), Color(0.35, 0.25, 0.16))
 	market_sign_labels = _sign(_market_sign_text(),
 		Vector3(cx, gy + 1.95, cz + 1.02), 0.0, 0.4)
+
+func _shop_shell(c: Vector2, wall: Color, roof: Color, gable: bool) -> float:
+	# v0.206 open-front shop facing south (+z) to the road; every
+	# piece is an anchored destructible block villagers repair
+	var gy := height_at(c.x, c.y)
+	var wood := Color(0.5, 0.36, 0.22)
+	_static_box(Vector3(c.x, gy + 0.07, c.y), Vector3(5.2, 0.14, 4.2), Color(0.62, 0.58, 0.5))
+	_static_box(Vector3(c.x, gy + 1.5, c.y - 1.95), Vector3(5.0, 3.0, 0.18), wall)
+	for side in [-1.0, 1.0]:
+		_static_box(Vector3(c.x + side * 2.45, gy + 1.5, c.y), Vector3(0.18, 3.0, 4.0), wall.darkened(0.06))
+		_static_box(Vector3(c.x + side * 2.45, gy + 1.5, c.y + 1.95), Vector3(0.22, 3.0, 0.22), wood)
+	_static_box(Vector3(c.x, gy + 0.55, c.y + 1.55), Vector3(4.6, 1.1, 0.5), wood)
+	_static_box(Vector3(c.x, gy + 1.16, c.y + 1.55), Vector3(4.8, 0.12, 0.7), wood.lightened(0.12))
+	_static_box(Vector3(c.x, gy + 1.35, c.y - 1.55), Vector3(4.6, 0.12, 0.6), wood)
+	_static_box(Vector3(c.x, gy + 2.15, c.y - 1.55), Vector3(4.6, 0.12, 0.6), wood)
+	if gable:
+		for side in [-1.0, 1.0]:
+			var slab_pos := Vector3(c.x, gy + 3.55, c.y + side * 1.15)
+			var slab_size := Vector3(5.8, 0.16, 2.9)
+			var slab := _static_box(slab_pos, slab_size, roof)
+			slab.rotation.x = side * 0.52
+			_register_rebuild(slab, slab_pos, slab_size, roof)
+		_static_box(Vector3(c.x, gy + 4.18, c.y), Vector3(5.8, 0.22, 0.4), roof.darkened(0.18))
+	else:
+		_static_box(Vector3(c.x, gy + 3.15, c.y), Vector3(5.8, 0.3, 4.8), roof)
+		_static_box(Vector3(c.x, gy + 3.55, c.y), Vector3(4.2, 0.3, 3.4), roof.darkened(0.08))
+		_static_box(Vector3(c.x, gy + 3.92, c.y), Vector3(2.6, 0.28, 2.2), roof.darkened(0.16))
+	return gy
+
+func _display_bag(at: Vector3, sc: float, col: Color) -> void:
+	# sack: bulging body + tied knot, both rebuildable blocks
+	_static_box(at + Vector3(0, 0.39 * sc, 0), Vector3(0.78, 0.78, 0.62) * sc, col)
+	_static_box(at + Vector3(0, 0.86 * sc, 0), Vector3(0.3, 0.22, 0.26) * sc, col.darkened(0.25))
+
+func _build_bag_shop() -> void:
+	# v0.206: green stepped roof, giant bag on top, bags in
+	# growing sizes on counter/shelf/floor - readable w/o sign
+	var c := BAG_SHOP_POS
+	var green := Color(0.2, 0.55, 0.3)
+	var gy := _shop_shell(c, Color(0.92, 0.9, 0.8), green, false)
+	var cols := [Color(0.75, 0.85, 0.95), Color(0.45, 0.75, 0.45),
+		Color(0.85, 0.4, 0.35), Color(0.95, 0.6, 0.2),
+		Color(0.65, 0.45, 0.9), Color(0.3, 0.6, 0.85)]
+	for i in 6:
+		_display_bag(Vector3(c.x - 1.95 + float(i) * 0.78, gy + 0.14, c.y + 2.35),
+			0.55 + float(i) * 0.16, cols[i])
+	for i in 4:
+		_display_bag(Vector3(c.x - 1.65 + float(i) * 1.1, gy + 1.41, c.y - 1.55),
+			0.8 + float(i) * 0.18, cols[(i + 2) % 6])
+		_display_bag(Vector3(c.x - 1.65 + float(i) * 1.1, gy + 2.21, c.y - 1.55),
+			0.65 + float(i) * 0.15, cols[(i + 4) % 6])
+	_display_bag(Vector3(c.x - 2.9, gy, c.y + 1.7), 1.7, Color(0.45, 0.75, 0.45))
+	_display_bag(Vector3(c.x + 2.9, gy, c.y + 1.7), 2.1, Color(0.95, 0.6, 0.2))
+	_display_bag(Vector3(c.x, gy + 4.06, c.y), 2.6, green.lightened(0.15))
+	_static_box(Vector3(c.x, gy + 2.75, c.y + 2.02), Vector3(3.4, 0.8, 0.12), green.darkened(0.15))
+	_sign("袋屋\nエコバッグ ¥200〜", Vector3(c.x, gy + 2.75, c.y + 2.02), 0.0, 0.55, 0.1, 3.2)
+
+func _display_tool(at: Vector3, kind: int) -> void:
+	# spoon, scoop, shovel, hammer, dynamite, breaker, drill
+	var steel := Color(0.75, 0.78, 0.82)
+	var wood := Color(0.55, 0.38, 0.22)
+	var sc := 1.05 + float(kind) * 0.3
+	match kind:
+		0:
+			_static_box(at + Vector3(0, 0.32 * sc, 0), Vector3(0.07, 0.65, 0.05) * sc, steel)
+			_static_box(at + Vector3(0, 0.72 * sc, 0), Vector3(0.24, 0.34, 0.06) * sc, steel.lightened(0.1))
+		1, 2:
+			_static_box(at + Vector3(0, 0.55 * sc, 0), Vector3(0.09, 1.1, 0.07) * sc, wood)
+			_static_box(at + Vector3(0, 0.16 * sc, 0.05), Vector3(0.42, 0.5, 0.08) * sc,
+				Color(0.9, 0.55, 0.2) if kind == 1 else steel)
+		3:
+			_static_box(at + Vector3(0, 0.45 * sc, 0), Vector3(0.09, 0.9, 0.09) * sc, wood)
+			_static_box(at + Vector3(0, 0.95 * sc, 0), Vector3(0.55, 0.28, 0.28) * sc, Color(0.35, 0.35, 0.38))
+		4:
+			for i in 3:
+				_static_box(at + Vector3(-0.14 + float(i) * 0.14, 0.35 * sc, 0) * sc,
+					Vector3(0.13, 0.7, 0.13) * sc, Color(0.85, 0.2, 0.15))
+			_static_box(at + Vector3(0, 0.35 * sc, 0), Vector3(0.5, 0.12, 0.2) * sc, Color(0.3, 0.25, 0.2))
+		5:
+			_static_box(at + Vector3(0, 0.55 * sc, 0), Vector3(0.34, 0.8, 0.3) * sc, Color(0.95, 0.75, 0.15))
+			_static_box(at + Vector3(0, 0.08 * sc, 0), Vector3(0.09, 0.35, 0.09) * sc, steel)
+		6:
+			_static_box(at + Vector3(0, 0.6 * sc, 0), Vector3(0.4, 0.9, 0.4) * sc, Color(0.2, 0.4, 0.85))
+			_static_box(at + Vector3(0, 0.12 * sc, 0), Vector3(0.16, 0.5, 0.16) * sc, steel)
+			_static_box(at + Vector3(0, 1.12 * sc, 0), Vector3(0.5, 0.16, 0.5) * sc, Color(0.15, 0.3, 0.65))
+
+func _build_tool_shop() -> void:
+	# v0.206: red gable roof, giant scoop on the ridge, all
+	# seven tools in growing sizes on the counter rack
+	var c := TOOL_SHOP_POS
+	var red := Color(0.75, 0.25, 0.2)
+	var gy := _shop_shell(c, Color(0.9, 0.85, 0.72), red, true)
+	for i in 7:
+		_display_tool(Vector3(c.x - 2.1 + float(i) * 0.7, gy + 0.14, c.y + 2.35), i)
+	_display_tool(Vector3(c.x - 2.9, gy, c.y + 1.7), 2)
+	_display_tool(Vector3(c.x + 2.9, gy, c.y + 1.7), 3)
+	# giant scoop landmark
+	var handle_pos := Vector3(c.x - 0.7, gy + 5.0, c.y)
+	var handle_size := Vector3(0.22, 3.2, 0.18)
+	var handle := _static_box(handle_pos, handle_size, Color(0.55, 0.38, 0.22))
+	handle.rotation.z = 0.6
+	_register_rebuild(handle, handle_pos, handle_size, Color(0.55, 0.38, 0.22))
+	var blade_pos := Vector3(c.x + 0.55, gy + 3.95, c.y)
+	var blade_size := Vector3(1.3, 1.5, 0.18)
+	var blade := _static_box(blade_pos, blade_size, Color(0.9, 0.55, 0.2))
+	blade.rotation.z = 0.6
+	_register_rebuild(blade, blade_pos, blade_size, Color(0.9, 0.55, 0.2))
+	_static_box(Vector3(c.x, gy + 2.75, c.y + 2.02), Vector3(3.4, 0.8, 0.12), red.darkened(0.15))
+	_sign("道具屋\n子供用スコップ ¥300〜", Vector3(c.x, gy + 2.75, c.y + 2.02), 0.0, 0.55, 0.1, 3.2)
 
 func _waterwheel_flow() -> float:
 	# downstream flow strength at the wheel (v0.063): a full dam lake
@@ -4957,7 +5143,9 @@ func _build_town() -> void:
 		Color(0.42, 0.32, 0.2))
 	_static_box(Vector3(7.6, gy + 1.95, 23.5), Vector3(3.2, 1.15, 0.12),
 		Color(0.36, 0.26, 0.16))
-	_sign("広場\n西：池 東：買取・交番・給油所・ポンプ\n北：家・廃墟・建築予定地",
+	_sign("広場
+西：池 東：袋屋・買取・道具屋・交番
+北：家・廃墟・建築予定地",
 		Vector3(7.6, gy + 1.95, 23.58), 0.0, 0.4, 0.04, 3.0)
 	# ruins north of the plaza: broken stone walls, fallen blocks.
 	# Real destructible blocks - smash them and sell the rubble.
@@ -8257,7 +8445,7 @@ func _market_sign_text() -> String:
 	else:
 		var secs := int(info["next_secs"])
 		tail = "次の高値：%s（約%d分%02d秒後）" % [info["next"], secs / 60, secs % 60]
-	return "瓦礫買取所：入ると自動売却／空なら袋を買う\n今日の相場 %s %s\n%s %s\n%s" % [
+	return "瓦礫買取所：入ると自動売却\n今日の相場 %s %s\n%s %s\n%s" % [
 		parts[0], parts[1], parts[2], parts[3], tail]
 
 func _update_market_sign(delta: float) -> void:
@@ -8311,41 +8499,53 @@ func _clear_bag() -> void:
 	bag_value = 0
 	bag_contents.clear()
 
+func _buy_next_bag() -> void:
+	if bag_kg > 0.05:
+		_show_notice("袋屋：まず瓦礫買取所で売って空にしてから次の袋を買おう")
+		_update_hud()
+		return
+	if bag_level + 1 >= BAGS.size():
+		_show_notice("袋は最高級「%s」。瓦礫を詰めて売ろう" % BAGS[bag_level]["name"])
+		_update_hud()
+		return
+	var next_bag: Dictionary = BAGS[bag_level + 1]
+	if money < int(next_bag["cost"]):
+		_show_notice("次の袋「%s」は¥%d（容量%.0fkg・吸引%.1fm）。あと¥%d、瓦礫を売って稼ごう"
+			% [next_bag["name"], int(next_bag["cost"]), next_bag["cap"],
+			next_bag["range"], int(next_bag["cost"]) - money])
+	else:
+		money -= int(next_bag["cost"])
+		bag_level += 1
+		_refresh_bag_view()
+		_show_notice("袋屋で「%s」を買った！容量%.0fkg・吸引範囲%.1fm"
+			% [next_bag["name"], next_bag["cap"], next_bag["range"]])
+	_update_hud()
+
 func _use_bag() -> void:
+	# v0.206: sell at the yard, buy bags at the bag shop
 	if riding_dozer or riding_tank or player == null:
 		return
-	var near := Vector2(player.position.x, player.position.z) \
-		.distance_to(RUBBLE_SHOP_POS) < 5.0
+	var p2 := Vector2(player.position.x, player.position.z)
 	var bag: Dictionary = BAGS[bag_level]
-	if not near:
-		_show_notice("%s %.0f/%.0fkg（今売れば¥%d %s）。壊した破片は近づくと吸い込まれる。売るのは東の瓦礫買取所に入るだけ（自動売却）"
-			% [bag["name"], bag_kg, bag["cap"], _bag_payout(),
-			_bag_breakdown_text()])
-		return
-	if bag_kg > 0.05:
-		var payout := _bag_payout()
-		var breakdown := _bag_breakdown_text()
-		money += payout
-		rubble_sold_yen += payout
-		_show_notice("瓦礫%.0fkg（%s）を売って¥%d！袋は空になった"
-			% [bag_kg, breakdown, payout])
-		_clear_bag()
-		_refresh_bag_view()
-	elif bag_level + 1 < BAGS.size():
-		var next_bag: Dictionary = BAGS[bag_level + 1]
-		if money < int(next_bag["cost"]):
-			_show_notice("次の袋「%s」は¥%d（容量%.0fkg・吸引%.1fm）。あと¥%d、瓦礫を売って稼ごう"
-				% [next_bag["name"], next_bag["cost"], next_bag["cap"],
-				next_bag["range"], int(next_bag["cost"]) - money])
-		else:
-			money -= int(next_bag["cost"])
-			bag_level += 1
+	if p2.distance_to(RUBBLE_SHOP_POS) < 5.0:
+		if bag_kg > 0.05:
+			var payout := _bag_payout()
+			var breakdown := _bag_breakdown_text()
+			money += payout
+			rubble_sold_yen += payout
+			_show_notice("瓦礫%.0fkg（%s）を売って¥%d！袋は空になった"
+				% [bag_kg, breakdown, payout])
+			_clear_bag()
 			_refresh_bag_view()
-			_show_notice("「%s」を買った！容量%.0fkg・吸引範囲%.1fm"
-				% [next_bag["name"], next_bag["cap"], next_bag["range"]])
-	else:
-		_show_notice("袋は最高級「%s」。瓦礫を詰めて売ろう" % bag["name"])
-	_update_hud()
+		else:
+			_show_notice("瓦礫買取所：詰まった袋を持って入ると自動売却。袋を買うのは東の商店街・北側の袋屋")
+		_update_hud()
+		return
+	if p2.distance_to(BAG_SHOP_POS) < 3.6:
+		_buy_next_bag()
+		return
+	_show_notice("%s %.0f/%.0fkg（今売れば¥%d %s）。売るのは瓦礫買取所に入るだけ（自動売却）、袋は袋屋、道具は道具屋"
+		% [bag["name"], bag_kg, bag["cap"], _bag_payout(), _bag_breakdown_text()])
 
 
 # ---------- helper robot (v0.161, user proposal + price plan) ----------
@@ -9787,7 +9987,7 @@ func _guard_blocked(dir: Vector2) -> bool:
 		var from := guard.position + Vector3(0, float(spec[0]), 0)
 		var query := PhysicsRayQueryParameters3D.create(from,
 			from + Vector3(dir.x, 0, dir.y) * float(spec[1]))
-		query.collision_mask = 3
+		query.collision_mask = 1  # blocks only; terrain slope is height-checked
 		if player != null:
 			query.exclude = [player.get_rid()]
 		if space.intersect_ray(query):
@@ -9812,7 +10012,7 @@ func _guard_drive(delta: float, target: Vector2,
 		if not _robot_ground_ok(ahead):
 			continue
 		var ah := height_at(ahead.x, ahead.y)
-		if ah - cur_h > 0.55 or cur_h - ah > 0.95:
+		if ah - cur_h > 0.9 or cur_h - ah > 0.95:
 			continue
 		if _guard_blocked(cand):
 			continue
@@ -10702,7 +10902,8 @@ func _update_fires(delta: float) -> void:
 			for r in space.intersect_shape(q, 64):
 				var body: Object = r["collider"]
 				if body is RigidBody3D and (body.has_meta("pump") \
-						or body.has_meta("jerrycan") or body.has_meta("barrel")):
+						or body.has_meta("jerrycan") or body.has_meta("barrel")) \
+						and Time.get_ticks_msec() > int(body.get_meta("fire_grace_until", 0)):
 					var bp: Vector3 = body.global_position
 					_explode(bp, 3.2, 99)  # catches fire / blows via _explode_blocks
 					nearest_wood = null
@@ -12252,6 +12453,7 @@ func _sign(text: String, pos: Vector3, rot_y: float, scale_f := 1.0,
 			label.font = jp_font
 		add_child(label)
 		labels.append(label)
+	sign_label_sets.append({"labels": labels, "pos": pos})
 	return labels
 
 # wall along z at fixed x, with an optional door gap (gz0..gz1, top at -12.5)
@@ -16016,16 +16218,19 @@ func _build_villagers() -> void:
 		_add_villager(spots[i], shirts[i])
 
 func _assign_rebuild_job(v: Dictionary) -> bool:
-	# a fresh break stays yours for its wait (14 s for house parts);
-	# once the wait runs out a villager claims the lowest ready part
-	if not (v["target"] as Dictionary).is_empty() or rebuild_queue.is_empty():
+	if not (v["target"] as Dictionary).is_empty():
 		return false
-	var max_wait := 0.0
+	if int(v.get("build", -1)) >= 0:
+		return false  # construction first; repair after
 	var best_i := -1
+	var best_prio := 99
 	var best_y := 1e9
 	for qi in rebuild_queue.size():
 		var e: Dictionary = rebuild_queue[qi]
-		if float(e["wait"]) <= max_wait and (e["pos"] as Vector3).y < best_y:
+		var prio := int(e.get("prio", 3))
+		if float(e["wait"]) <= 0.0 and (prio < best_prio
+				or (prio == best_prio and (e["pos"] as Vector3).y < best_y)):
+			best_prio = prio
 			best_y = (e["pos"] as Vector3).y
 			best_i = qi
 	if best_i < 0:
@@ -16049,6 +16254,25 @@ func _update_villagers(delta: float) -> void:
 	# back in its exact place - breakable and burnable again.
 	for entry in rebuild_queue:
 		entry["wait"] = maxf(0.0, float(entry["wait"]) - delta)
+	sign_label_timer -= delta
+	if sign_label_timer <= 0.0:
+		sign_label_timer = 0.5
+		var broken_at: Array = []
+		for entry in rebuild_queue:
+			broken_at.append(entry["pos"])
+		for v0 in villagers:
+			var t0: Dictionary = v0["target"]
+			if not t0.is_empty():
+				broken_at.append(t0["pos"])
+		for set0 in sign_label_sets:
+			var hide := false
+			for bp in broken_at:
+				if (bp as Vector3).distance_to(set0["pos"]) < 0.75:
+					hide = true
+					break
+			for label in set0["labels"]:
+				if is_instance_valid(label):
+					(label as Label3D).visible = not hide
 	for v in villagers:
 		if float(v["flee"]) <= 0.0:
 			_assign_rebuild_job(v)
@@ -16091,7 +16315,15 @@ func _update_villagers(delta: float) -> void:
 					node.rotation.y = atan2(tp2.x - node.position.x, tp2.z - node.position.z)
 					(v["plank"] as MeshInstance3D).visible = true
 					v["work_t"] = float(v["work_t"]) + delta
-					if float(v["work_t"]) >= 2.2:
+					if float(v["work_t"]) >= 2.2 and String(target.get("kind", "")) == "road":
+						_repair_road(target)
+						blocks_rebuilt += 1
+						_show_notice("村人が掘れた道を埋め直した")
+						v["target"] = {}
+						v["work_t"] = 0.0
+						scaffold.visible = false
+						(v["plank"] as MeshInstance3D).visible = false
+					elif float(v["work_t"]) >= 2.2:
 						var size: Vector3 = target["size"]
 						var color: Color = target["color"]
 						var nb := _block(tp2, size, color, 1.0)
@@ -16111,10 +16343,12 @@ func _update_villagers(delta: float) -> void:
 								_show_notice("村人がダムを建て直した。ダム湖がまたたまっていく")
 						elif kind == "pump":
 							nb.set_meta("pump", true)
+							nb.set_meta("fire_grace_until", Time.get_ticks_msec() + 30000)
 							fuel_pumps.append(nb)
 							_show_notice("村人が給油ポンプを建て直した。給油できる")
 						elif kind == "jerrycan":
 							nb.set_meta("jerrycan", true)
+							nb.set_meta("fire_grace_until", Time.get_ticks_msec() + 30000)
 						elif kind == "streetlamp":
 							var li2 := int(target.get("lamp", -1))
 							nb.set_meta("streetlamp", li2)
@@ -16675,7 +16909,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.205 起動中…"
+	debug_label.text = "DEBUG v0.206 起動中…"
 	layer.add_child(debug_label)
 	# v0.188: the centre + IS the aim (user correction) - tap/hold
 	# starts digging, the crosshair point is what gets dug. Its
@@ -17030,27 +17264,27 @@ func _update_shop_button(riding: bool) -> void:
 	var fresh_guide := String(_guide_target().get("kind", ""))
 	var cands: Array = []  # [tier, dist, action, text]
 	var d := p2.distance_to(RUBBLE_SHOP_POS)
-	if d < 5.0:
-		if bag_kg > 0.05:
-			cands.append([0, d, "bag",
-				"自動売却 ¥%d（%.1fkg）" % [_bag_payout(), bag_kg]])
-		elif bag_level + 1 < BAGS.size():
-			# while the early guide points here, its purchase wins
-			# over the robot standing beside the yard (v0.181)
-			# v0.197: tier 1, not 5 - at the east yard the
-			# equip shop / east-gate plot must not steal the
-			# bag purchase; distance decides vs build plots
-			cands.append([0 if fresh_guide == "bag" else 1, d, "bag",
-				"買う %s ¥%d" % [
+	if d < 5.0 and bag_kg > 0.05:
+		cands.append([0, d, "bag",
+			"自動売却 ¥%d（%.1fkg）" % [_bag_payout(), bag_kg]])
+	var bd := p2.distance_to(BAG_SHOP_POS)
+	if bd < 3.6:
+		if bag_level + 1 < BAGS.size():
+			cands.append([0 if fresh_guide == "bag" else 1, bd,
+				"bagbuy", "買う %s ¥%d" % [
 				BAGS[bag_level + 1]["name"],
 				int(BAGS[bag_level + 1]["cost"])]])
 		else:
-			cands.append([5, d, "bag", "袋は最高級（詰めて売ろう）"])
-	if d < 5.0 and tool_level == 0 and bag_level >= 1 \
-			and money >= int(TOOLS[1]["cost"]):
-		cands.append([0 if fresh_guide == "tool" else 1, d, "tool",
-			"買う %s ¥%d" % [
-			TOOLS[1]["name"], int(TOOLS[1]["cost"])]])
+			cands.append([5, bd, "bagbuy", "袋は最高級（詰めて売ろう）"])
+	var td := p2.distance_to(TOOL_SHOP_POS)
+	if td < 3.6:
+		if tool_level + 1 < TOOLS.size():
+			cands.append([0 if fresh_guide == "tool" else 1, td,
+				"tool", "買う %s ¥%d" % [
+				TOOLS[tool_level + 1]["name"],
+				int(TOOLS[tool_level + 1]["cost"])]])
+		else:
+			cands.append([5, td, "tool", "道具は最高級（惑星破壊ドリル）"])
 	if not robot_owned and robot != null:
 		var rd := p2.distance_to(Vector2(robot.position.x, robot.position.z))
 		if rd < 3.8:
@@ -17175,7 +17409,7 @@ func _update_shop_button(riding: bool) -> void:
 				# own purchase outranks a neighbouring plot
 				# (equip shop / east gate) - found in the
 				# yardedge shot, build button stole the bag
-				var btier := 2 if p2.distance_to(RUBBLE_SHOP_POS) < 5.0 else 1
+				var btier := 2 if p2.distance_to(RUBBLE_SHOP_POS) < 5.0 or p2.distance_to(BAG_SHOP_POS) < 3.6 or p2.distance_to(TOOL_SHOP_POS) < 3.6 else 1
 				cands.append([btier, d, "build:%d" % i,
 					"建築を頼む %s ¥%d" % [plot["name"], int(plot["cost"])]])
 	for vkind in ["dozer", "tank", "airship"]:
@@ -17229,6 +17463,7 @@ func _press_shop_btn() -> void:
 		return
 	match shop_action:
 		"bag": _use_bag()
+		"bagbuy": _buy_next_bag()
 		"tool": _upgrade()
 		"pump": _use_pump()
 		"can": _use_jerrycan()
@@ -17246,7 +17481,7 @@ func _update_hud() -> void:
 	var tool: Dictionary = TOOLS[tool_level]
 	var next_text := ""
 	if tool_level + 1 < TOOLS.size():
-		next_text = "　次: %s ¥%d（E）" % [TOOLS[tool_level + 1]["name"], TOOLS[tool_level + 1]["cost"]]
+		next_text = "　次: %s ¥%d（道具屋）" % [TOOLS[tool_level + 1]["name"], TOOLS[tool_level + 1]["cost"]]
 	var place := "地上"
 	if player and player.position.y < -2.0:
 		place = "地下 %.0fm" % (-player.position.y)
@@ -17470,8 +17705,8 @@ func _dig_dust(center: Vector3, radius: float, power: int) -> void:
 # blocks (wall/fence tests then hit nothing at all).
 func _cull_fragments(cap: int) -> void:
 	while fragments.size() > cap:
-		var old: RigidBody3D = fragments.pop_front()
-		if is_instance_valid(old) and not old.has_meta("robot_claim"):
+		var old = fragments.pop_front()
+		if is_instance_valid(old) and old is RigidBody3D and not old.has_meta("robot_claim"):
 			old.queue_free()
 
 func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3,
@@ -17916,6 +18151,11 @@ func _explode(center: Vector3, radius: float, power: int = 99,
 	# (Surface only: underground rock walls are static, ore and
 	# structures down there break as rigid blocks instead.)
 	var changed := false
+	for entry in rebuild_queue:
+		if String(entry.get("kind", "")) == "road":
+			var ep: Vector3 = entry["pos"]
+			if Vector2(ep.x, ep.z).distance_to(Vector2(center.x, center.z)) < 3.2:
+				entry["wait"] = 14.0
 	# v0.158: hitting a wall face must not also scoop the ground
 	# under it - only downward-ish hits deform terrain
 	var digs_terrain := absf(hit_normal.y) > 0.45 or power >= 6
@@ -18497,14 +18737,14 @@ func _guide_target() -> Dictionary:
 			"hud": "袋が満杯！瓦礫買取所で売ろう"}
 	if bag_level == 0 and bag_kg <= 0.05 \
 			and money >= int(BAGS[1]["cost"]):
-		return {"kind": "bag", "pos": RUBBLE_SHOP_POS,
+		return {"kind": "bag", "pos": BAG_SHOP_POS,
 			"label": "%s ¥%d" % [BAGS[1]["name"], int(BAGS[1]["cost"])],
-			"hud": "%sが買える！瓦礫買取所へ" % BAGS[1]["name"]}
+			"hud": "%sが買える！袋屋へ" % BAGS[1]["name"]}
 	if tool_level == 0 and bag_level >= 1 \
 			and money >= int(TOOLS[1]["cost"]):
-		return {"kind": "tool", "pos": RUBBLE_SHOP_POS,
+		return {"kind": "tool", "pos": TOOL_SHOP_POS,
 			"label": "%s ¥%d" % [TOOLS[1]["name"], int(TOOLS[1]["cost"])],
-			"hud": "%sが買える！瓦礫買取所へ" % TOOLS[1]["name"]}
+			"hud": "%sが買える！道具屋へ" % TOOLS[1]["name"]}
 	return {}
 
 func _build_guide() -> void:
@@ -18765,12 +19005,22 @@ func _update_held_taps(delta: float) -> void:
 
 func _upgrade() -> void:
 	if tool_level + 1 >= TOOLS.size():
+		_show_notice("道具は最高級（惑星破壊ドリル）")
 		return
 	var cost: int = TOOLS[tool_level + 1]["cost"]
+	if player == null or Vector2(player.position.x,
+			player.position.z).distance_to(TOOL_SHOP_POS) >= 4.2:
+		_show_notice("次の道具「%s」¥%dは東の道具屋で買える"
+			% [TOOLS[tool_level + 1]["name"], cost])
+		return
 	if money >= cost:
 		money -= cost
 		tool_level += 1
+		_show_notice("道具屋で「%s」を買った！" % TOOLS[tool_level]["name"])
 		_update_hud()
+	else:
+		_show_notice("「%s」は¥%d。あと¥%d"
+			% [TOOLS[tool_level + 1]["name"], cost, cost - money])
 
 
 func _walk(delta: float, input_dir: Vector2) -> void:
@@ -19140,7 +19390,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.205 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.206 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -20256,8 +20506,11 @@ func _run_selftest() -> void:
 	check.call("rubble sold at yard (+¥%d)" % bag_yen,
 		money == 5000 + bag_yen and bag_kg == 0.0 and bag_value == 0
 		and bag_contents.is_empty())
+	player.position = Vector3(BAG_SHOP_POS.x,
+		height_at(BAG_SHOP_POS.x, BAG_SHOP_POS.y + 3.0) + 0.2,
+		BAG_SHOP_POS.y + 3.0)
 	_use_bag()
-	check.call("empty bag buys next size up (エコバッグ)",
+	check.call("empty bag buys next size up at bag shop (エコバッグ)",
 		bag_level == 1 and money == 5000 + bag_yen - 200
 		and float(BAGS[1]["cap"]) > float(BAGS[0]["cap"])
 		and float(BAGS[1]["range"]) > float(BAGS[0]["range"]))
@@ -21510,12 +21763,17 @@ func _run_selftest() -> void:
 		shop_btn.visible and shop_btn.text.begins_with("自動売却 ¥"))
 	var money_before_sell := money
 	_press_shop_btn()
-	check.call("sell button sells, then buy next bag offered (%s)"
+	check.call("sell button sells, yard offers no bag (%s)"
 		% shop_btn.text, money > money_before_sell and bag_kg == 0.0
-		and shop_btn.visible and shop_btn.text.begins_with("買う エコバッグ ¥200"))
+		and not (shop_btn.visible
+		and shop_btn.text.begins_with("買う エコバッグ")))
+	player.position = Vector3(BAG_SHOP_POS.x,
+		height_at(BAG_SHOP_POS.x, BAG_SHOP_POS.y + 3.0) + 0.2,
+		BAG_SHOP_POS.y + 3.0)
+	_update_context_buttons()
 	var money_before_bag := money
 	_press_shop_btn()
-	check.call("buy button buys the next bag",
+	check.call("bag shop button buys the next bag (%s)" % shop_btn.text,
 		bag_level == 1 and money == money_before_bag - 200)
 	player.position = Vector3(24, height_at(24, 42) + 0.2, 42)
 	_update_context_buttons()
@@ -22595,14 +22853,24 @@ func _run_selftest() -> void:
 		money > guide_money_before and bag_kg <= 0.05
 		and destroyed == guide_destroyed_before
 		and guide_kind == "bag" and guide_ring.visible
-		and shop_btn.visible and shop_btn.text.contains("エコバッグ"))
+		and not (shop_btn.visible and shop_btn.text.contains("エコバッグ")))
+	player.position = Vector3(BAG_SHOP_POS.x,
+		height_at(BAG_SHOP_POS.x, BAG_SHOP_POS.y + 3.0) + 0.2,
+		BAG_SHOP_POS.y + 3.0)
+	_update_guide(0.0)
+	_update_context_buttons()
 	await _test_tap_button(shop_btn, false)  # mouse click path too
 	_update_guide(0.0)
 	_update_context_buttons()
-	check.call("after eco bag: scoop guide + buy button (%s / %s)"
+	check.call("after eco bag: scoop guide, no scoop at bag shop (%s / %s)"
 		% [guide_kind, shop_btn.text],
 		bag_level == 1 and guide_kind == "tool" and guide_ring.visible
-		and shop_btn.visible and shop_btn.text.contains("子供用スコップ"))
+		and not (shop_btn.visible and shop_btn.text.contains("子供用スコップ")))
+	player.position = Vector3(TOOL_SHOP_POS.x,
+		height_at(TOOL_SHOP_POS.x, TOOL_SHOP_POS.y + 3.0) + 0.2,
+		TOOL_SHOP_POS.y + 3.0)
+	_update_guide(0.0)
+	_update_context_buttons()
 	await _test_tap_button(shop_btn, true)
 	_update_guide(0.0)
 	check.call("after scoop: guide finished and cleared (tool %d)"
@@ -24568,29 +24836,47 @@ func _run_selftest() -> void:
 		and shop_btn.text.begins_with("自動売却")
 	await _test_tap_button(shop_btn, true)
 	_update_context_buttons()  # no _update_guide: the real sequence
+	var yp_no_bag: bool = not (shop_btn.visible \
+		and shop_btn.text.contains("エコバッグ"))
+	player.position = Vector3(BAG_SHOP_POS.x,
+		height_at(BAG_SHOP_POS.x, BAG_SHOP_POS.y + 3.0) + 0.2,
+		BAG_SHOP_POS.y + 3.0)
+	_update_context_buttons()
 	var yp_bag_btn: bool = shop_btn.visible \
 		and shop_btn.text.contains("エコバッグ")
 	await _test_tap_button(shop_btn, true)
 	_update_context_buttons()
-	var yp_tool_btn: bool = bag_level == 1 and shop_btn.visible \
+	var yp_no_tool: bool = bag_level == 1 and not (shop_btn.visible \
+		and shop_btn.text.contains("子供用スコップ"))
+	player.position = Vector3(TOOL_SHOP_POS.x,
+		height_at(TOOL_SHOP_POS.x, TOOL_SHOP_POS.y + 3.0) + 0.2,
+		TOOL_SHOP_POS.y + 3.0)
+	_update_context_buttons()
+	var yp_tool_btn: bool = shop_btn.visible \
 		and shop_btn.text.contains("子供用スコップ")
 	await _test_tap_button(shop_btn, true)
-	money = 0
-	bag_kg = 0.0
-	bag_value = 0
-	_update_context_buttons()
-	var yp_plot_btn: bool = shop_btn.visible \
-		and shop_btn.text.contains("リュック")
+	# contents at the bag shop never auto-sell; at the yard they do
 	bag_kg = 10.0
 	bag_value = 150
+	player.position = Vector3(BAG_SHOP_POS.x,
+		height_at(BAG_SHOP_POS.x, BAG_SHOP_POS.y + 3.0) + 0.2,
+		BAG_SHOP_POS.y + 3.0)
+	yard_sell_t = 0.0
+	_update_yard_autosell(0.6)
+	var yp_no_autosell: bool = bag_kg > 9.0
+	player.position = Vector3(RUBBLE_SHOP_POS.x - 1.0,
+		height_at(RUBBLE_SHOP_POS.x - 1.0, RUBBLE_SHOP_POS.y + 3.4) + 0.2,
+		RUBBLE_SHOP_POS.y + 3.4)
 	_update_context_buttons()
 	var yp_contents_btn: bool = shop_btn.visible \
 		and shop_btn.text.begins_with("自動売却")
-	check.call("scenario yard priority sell=%s bag=%s tool=%s plot=%s contents=%s" \
-		% [str(yp_sell_btn), str(yp_bag_btn), str(yp_tool_btn),
-		str(yp_plot_btn), str(yp_contents_btn)],
-		yp_sell_btn and yp_bag_btn and yp_tool_btn and yp_plot_btn
-		and yp_contents_btn and tool_level == 1)
+	check.call("scenario three shops sell=%s nobag=%s bag=%s notool=%s tool=%s noauto=%s contents=%s" \
+		% [str(yp_sell_btn), str(yp_no_bag), str(yp_bag_btn),
+		str(yp_no_tool), str(yp_tool_btn), str(yp_no_autosell),
+		str(yp_contents_btn)],
+		yp_sell_btn and yp_no_bag and yp_bag_btn and yp_no_tool
+		and yp_tool_btn and yp_no_autosell and yp_contents_btn
+		and tool_level == 1)
 	# ---- v0.187 scenario part 26: landmark integrity as played.
 	# Clock tower + fountain are built (parts 23-24). Smash the
 	# clock face and 3 fountain ring blocks + the spout with real
@@ -24993,14 +25279,15 @@ func _run_selftest() -> void:
 		and not old_btn33.begins_with("自動売却")
 		and not old_btn33.begins_with("買う エコバッグ")
 		and money > 0 and bag_kg < 0.05
-		and east_btn33.begins_with("買う エコバッグ")
+		and not east_btn33.begins_with("買う エコバッグ")
+		and guide_kind == "bag"
 		and RUBBLE_SHOP_POS.x > 20.0
 		and ROBOT_HOME.distance_to(RUBBLE_SHOP_POS) < 8.0
 		and ROBOT_HOME.x > 15.0)
-	# ---- v0.197 scenario part 34: east-yard button priority.
-	# Empty bag, no guide: at the yard's SE edge (equip shop
-	# side) and E edge (east-gate plot side) the bag purchase
-	# must win; at the east-gate sign itself building wins.
+	# ---- v0.206 scenario part 34: three shops apart. Yard
+	# edge offers no purchase; bag shop offers next bag (not
+	# the rucksack already owned); tool shop offers the iron
+	# shovel; east-gate sign offers no purchase.
 	bag_level = 2
 	tool_level = 1
 	money = 0
@@ -25009,18 +25296,30 @@ func _run_selftest() -> void:
 	bag_contents.clear()
 	player.position = Vector3(25.2, height_at(25.2, 23.2) + 0.2, 23.2)
 	_update_context_buttons()
-	var se_btn34: String = shop_btn.text if shop_btn.visible else ""
-	player.position = Vector3(28.0, height_at(28.0, 19.0) + 0.2, 19.0)
+	var yard_btn34: String = shop_btn.text if shop_btn.visible else ""
+	player.position = Vector3(BAG_SHOP_POS.x,
+		height_at(BAG_SHOP_POS.x, BAG_SHOP_POS.y + 3.0) + 0.2,
+		BAG_SHOP_POS.y + 3.0)
 	_update_context_buttons()
-	var e_btn34: String = shop_btn.text if shop_btn.visible else ""
+	var bag_btn34: String = shop_btn.text if shop_btn.visible else ""
+	player.position = Vector3(TOOL_SHOP_POS.x,
+		height_at(TOOL_SHOP_POS.x, TOOL_SHOP_POS.y + 3.0) + 0.2,
+		TOOL_SHOP_POS.y + 3.0)
+	_update_context_buttons()
+	var tool_btn34: String = shop_btn.text if shop_btn.visible else ""
 	player.position = Vector3(30.5, height_at(30.5, 18.6) + 0.2, 18.6)
 	_update_context_buttons()
 	var sign_btn34: String = shop_btn.text if shop_btn.visible else ""
-	check.call("scenario yard button priority (se=%s e=%s sign=%s)" \
-		% [se_btn34, e_btn34, sign_btn34],
-		se_btn34.begins_with("買う ")
-		and e_btn34.begins_with("買う ")
-		and not sign_btn34.begins_with("買う "))
+	check.call("scenario shop separation (yard=%s bag=%s tool=%s sign=%s)" \
+		% [yard_btn34, bag_btn34, tool_btn34, sign_btn34],
+		not yard_btn34.begins_with("買う ")
+		and bag_btn34.begins_with("買う ")
+		and not bag_btn34.contains("リュック")
+		and tool_btn34.contains("鉄のシャベル")
+		and not sign_btn34.begins_with("買う ")
+		and BAG_SHOP_POS.distance_to(RUBBLE_SHOP_POS) > 8.0
+		and TOOL_SHOP_POS.distance_to(RUBBLE_SHOP_POS) > 8.0
+		and BAG_SHOP_POS.distance_to(TOOL_SHOP_POS) > 12.0)
 	# ---- v0.197 scenario part 35: digging the dirt road
 	# breaks its surface (user 2026-12-22 08:45). Dig the
 	# north road at (0,15): slabs over the hole are dug up,
@@ -25454,6 +25753,124 @@ func _run_selftest() -> void:
 		cr_blobs == 0 and cr_thin >= 12 and cr_light and cr_medium >= 1 \
 		and cr_coarse >= 4 and cr_fine > cr_coarse * 2 \
 		and cr_each_small and absf(cr_kg - 6.0) < 0.01)
+	# ---- v0.206 scenario part 42: town repair (user 14:42).
+	# Dig the north road: hole, job queued with grace wait,
+	# digging again resets it; villager walks, works, road
+	# filled + slab back. Bag-shop sign board + display bag
+	# and a streetlamp break and are rebuilt; sign text hides
+	# while its board is gone.
+	rebuild_queue.clear()
+	for v42 in villagers:
+		v42["target"] = {}
+		v42["flee"] = 0.0
+	var road_h42 := _original_height_at(0.0, 12.0)
+	for i42 in 3:
+		_explode(Vector3(0.0, height_at(0.0, 12.0), 12.0), 0.55, 1, 0, 0.0)
+	var hole42: bool = height_at(0.0, 12.0) < road_h42 - 0.05
+	var road_job42 := false
+	for e42 in rebuild_queue:
+		if String(e42.get("kind", "")) == "road":
+			road_job42 = true
+			e42["wait"] = 1.0
+	_explode(Vector3(0.3, height_at(0.3, 11.6), 11.6), 0.55, 1, 0, 0.0)
+	var wait_reset42 := false
+	for e42 in rebuild_queue:
+		if String(e42.get("kind", "")) == "road" and float(e42["wait"]) > 10.0:
+			wait_reset42 = true
+			e42["wait"] = 0.0
+	if not villagers.is_empty():
+		(villagers[0]["node"] as Node3D).position = Vector3(2.5,
+			height_at(2.5, 14.0), 14.0)
+	var repaired_before42 := road_repaired
+	for step42 in 900:
+		_update_villagers(0.1)
+		if road_repaired > repaired_before42:
+			break
+	var road_filled42: bool = road_repaired > repaired_before42 \
+		and height_at(0.0, 12.0) > road_h42 - 0.06
+	var slab_back42 := false
+	for slab42 in road_slabs:
+		if Vector2(float(slab42["x"]), float(slab42["z"])).distance_to(Vector2(0, 12)) < 1.6 \
+				and (slab42["node"] as MeshInstance3D).visible:
+			slab_back42 = true
+	rebuild_queue.clear()
+	for v42 in villagers:
+		v42["target"] = {}
+	var sign_pos42 := Vector3(BAG_SHOP_POS.x,
+		_original_height_at(BAG_SHOP_POS.x, BAG_SHOP_POS.y) + 2.75,
+		BAG_SHOP_POS.y + 2.02)
+	var destroyed42 := destroyed
+	for i42 in 6:
+		_explode_blocks(sign_pos42, 0.55, 99, -1)
+	var sign_broken42: bool = destroyed > destroyed42
+	sign_label_timer = 0.0
+	_update_villagers(0.01)
+	var sign_hidden42 := false
+	for set42 in sign_label_sets:
+		if (set42["pos"] as Vector3).distance_to(sign_pos42) < 0.75:
+			for label42 in set42["labels"]:
+				if is_instance_valid(label42) and not (label42 as Label3D).visible:
+					sign_hidden42 = true
+	for e42 in rebuild_queue:
+		e42["wait"] = 0.0
+	if not villagers.is_empty():
+		(villagers[0]["node"] as Node3D).position = Vector3(
+			BAG_SHOP_POS.x + 3.0,
+			height_at(BAG_SHOP_POS.x + 3.0, BAG_SHOP_POS.y + 4.0),
+			BAG_SHOP_POS.y + 4.0)
+	var rebuilt_before42 := blocks_rebuilt
+	for step42 in 900:
+		_update_villagers(0.1)
+		if rebuild_queue.is_empty() and villagers.all(
+				func(v): return (v["target"] as Dictionary).is_empty()):
+			break
+	sign_label_timer = 0.0
+	_update_villagers(0.01)
+	var sign_back42 := false
+	for set42 in sign_label_sets:
+		if (set42["pos"] as Vector3).distance_to(sign_pos42) < 0.75:
+			for label42 in set42["labels"]:
+				if is_instance_valid(label42) and (label42 as Label3D).visible:
+					sign_back42 = true
+	rebuild_queue.clear()
+	for v42 in villagers:
+		v42["target"] = {}
+	var lamp_pos42 := Vector3(6.0, height_at(6.0, 20.0) + 1.7, 20.0)
+	for i42 in 8:
+		_explode_blocks(lamp_pos42, 0.55, 99, -1)
+	var lamp_queued42 := rebuild_queue.any(
+		func(e): return String(e.get("kind", "")) == "streetlamp")
+	var bag_disp42 := Vector3(BAG_SHOP_POS.x - 1.95,
+		_original_height_at(BAG_SHOP_POS.x, BAG_SHOP_POS.y) + 0.45,
+		BAG_SHOP_POS.y + 2.35)
+	var destroyed42b := destroyed
+	var queue42b := rebuild_queue.size()
+	for i42 in 6:
+		_explode_blocks(bag_disp42, 0.5, 99, -1)
+	var shop_broken42: bool = destroyed > destroyed42b \
+		and rebuild_queue.size() > queue42b
+	for e42 in rebuild_queue:
+		e42["wait"] = 0.0
+	for vi42 in villagers.size():
+		(villagers[vi42]["node"] as Node3D).position = Vector3(
+			8.0 + float(vi42) * 2.0,
+			height_at(8.0 + float(vi42) * 2.0, 22.0), 22.0)
+	for step42 in 1800:
+		_update_villagers(0.1)
+		if rebuild_queue.is_empty() and villagers.all(
+				func(v): return (v["target"] as Dictionary).is_empty()):
+			break
+	var all_repaired42: bool = rebuild_queue.is_empty() \
+		and blocks_rebuilt > rebuilt_before42
+	check.call("scenario town repair hole=%s job=%s reset=%s filled=%s slab=%s sign=%s hidden=%s back=%s lampq=%s shop=%s all=%s" \
+		% [str(hole42), str(road_job42), str(wait_reset42),
+		str(road_filled42), str(slab_back42), str(sign_broken42),
+		str(sign_hidden42), str(sign_back42), str(lamp_queued42),
+		str(shop_broken42), str(all_repaired42)],
+		hole42 and road_job42 and wait_reset42 and road_filled42
+		and slab_back42 and sign_broken42 and sign_hidden42
+		and sign_back42 and lamp_queued42 and shop_broken42
+		and all_repaired42)
 	bag_level = 0
 	bag_kg = 0.0
 	bag_value = 0
@@ -25823,6 +26240,36 @@ func _take_shot(place: String) -> void:
 				height_at(6.0, 22.6) + 0.2, 22.6)
 			yaw = 0.0
 			pitch = 0.05
+		"bagshop", "toolshop":
+			var shop_c := BAG_SHOP_POS if place == "bagshop" else TOOL_SHOP_POS
+			bag_level = 0
+			tool_level = 0
+			money = 600
+			bag_kg = 0.0
+			player.position = Vector3(shop_c.x - 2.5,
+				height_at(shop_c.x - 2.5, shop_c.y + 8.5) + 0.7,
+				shop_c.y + 8.5)
+			yaw = atan2(-(shop_c.x - player.position.x),
+				-(shop_c.y - player.position.z))
+			pitch = -0.10
+			_update_guide(0.0)
+			_update_context_buttons()
+		"roadrepair":
+			rebuild_queue.clear()
+			for v in villagers:
+				v["target"] = {}
+			for i in 3:
+				_explode(Vector3(0.0, height_at(0.0, 12.0), 12.0), 0.55, 1, 0, 0.0)
+			for e in rebuild_queue:
+				e["wait"] = 0.0
+			if not villagers.is_empty():
+				(villagers[0]["node"] as Node3D).position = Vector3(
+					2.6, height_at(2.6, 14.2), 14.2)
+			for i in 30:
+				_update_villagers(0.1)
+			player.position = Vector3(-3.6, height_at(-3.6, 16.8) + 0.9, 16.8)
+			yaw = atan2(-(0.0 - player.position.x), -(12.0 - player.position.z))
+			pitch = -0.38
 		"yardedge":
 			# v0.197: SE edge of the east yard, empty bag -
 			# the bag-buy button must show, not equip/build
@@ -27195,17 +27642,17 @@ func _take_shot(place: String) -> void:
 			yaw = 0.0
 			pitch = -1.05
 		"guidesell", "guidebag", "guidetool":
-			# v0.158 guide sequence at the yard: ring + big button
 			bag_level = 1 if place == "guidetool" else 0
 			tool_level = 0
 			money = 600
 			bag_kg = float(BAGS[0]["cap"]) if place == "guidesell" else 0.0
 			bag_value = 600 if place == "guidesell" else 0
-			player.position = Vector3(RUBBLE_SHOP_POS.x + 3.4,
-				height_at(RUBBLE_SHOP_POS.x + 3.4, RUBBLE_SHOP_POS.y + 2.0) + 0.2,
-				RUBBLE_SHOP_POS.y + 2.0)
-			yaw = atan2(-(RUBBLE_SHOP_POS.x - player.position.x),
-				-(RUBBLE_SHOP_POS.y - player.position.z))
+			var guide_c := RUBBLE_SHOP_POS if place == "guidesell" else (BAG_SHOP_POS if place == "guidebag" else TOOL_SHOP_POS)
+			player.position = Vector3(guide_c.x - 1.0,
+				height_at(guide_c.x - 1.0, guide_c.y + 5.5) + 0.2,
+				guide_c.y + 5.5)
+			yaw = atan2(-(guide_c.x - player.position.x),
+				-(guide_c.y - player.position.z))
 			pitch = -0.30
 			_update_guide(0.0)
 			_update_context_buttons()
@@ -28412,7 +28859,7 @@ func _take_shot(place: String) -> void:
 	if place.begins_with("sheep"):
 		_set_hand_views_visible(false)
 	if debug_label:
-		debug_label.text = "DEBUG v0.205 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.206 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			_step_material(player.position.x, player.position.z),
 			mobs.size(), fish.size()]
