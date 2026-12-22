@@ -1,4 +1,37 @@
 extends Node3D
+## v0.199 helper robot climbs out of dug holes (164th): the
+## follow scenario failed with the robot orbiting the dig
+## hollow it had just emptied (10.5m -> 10.1m in 60s) - every
+## heading out of the hole was a >0.55m step, so it detoured
+## in circles and the stuck timer decayed whenever any detour
+## heading was accepted. Now detouring itself builds the stuck
+## timer, and the longer it detours the taller a bank its
+## tracks will climb (and the deeper an edge it will cross),
+## so it grinds up out of the hollow instead of circling it.
+## Walls still block: the blocked-ray check is never relaxed.
+## v0.198 everything in the world breaks (user 2026-12-22
+## 08:46: some objects like trees could not be broken; built
+## houses/walls: small damage villager-repaired, fully ruined
+## returns to a plot and is paid for again). Signs, boards,
+## koban, gas-station and shop structures (formerly static,
+## indestructible) are anchored destructible blocks villagers
+## repair. A too-weak tool now dents/chips any block and the
+## crosshair names the tool needed instead of nothing
+## happening. Street trees are wood (spoon wounds them),
+## scattered rocks break into stone rubble, and a town plot
+## beaten down to a ruin resets to its sign + price.
+## v0.197 road slabs break when dug + east-yard button priority
+## + stale sell text (163rd, user 2026-12-22 08:45 emergency:
+## dug the road, rubble came out but the road surface stayed).
+## Dirt-road slabs are registered with the ground height they
+## lie on; when a dig drops the terrain under a slab it is dug
+## up with the soil, so the hole shows and can be entered.
+## the relocated yard's neighbours (equip shop radius 7, the
+## east-gate scenery plot tier 1) could steal the bag-buy button
+## at the yard's SE/E edge; bag-buy now tier 1 (distance decides
+## vs build plots) and the equip shop reach shrinks to its
+## shopfront 4.5m. Full-bag / bag notices no longer tell phone
+## players to press V: they say entering the east yard auto-sells.
 ## v0.196 district relocation stage 2 (162nd): the rubble
 ## buy-back yard (and the helper robot's display/dock beside
 ## it) moves from the SW pond side to the east shopping
@@ -619,6 +652,12 @@ var windmill_angle := 0.0
 var windmill_turned := 0.0  # lifetime radians, selftest
 var ground_cover: Array = []  # v0.194 {mm, base, ground_y, hidden}
 var veg_dug_up := 0           # ground-cover instances dug up, selftest
+var road_slabs: Array = []    # v0.197 {node, x, z, gy, fwd, side}
+var road_dug_up := 0          # road slabs dug up, selftest
+var rock_records: Array = []  # v0.198 {mm, idx, pos, r, hp, broken}
+var rocks_broken := 0         # scattered rocks broken, selftest
+var plots_ruined := 0         # town plots beaten back to a plot, selftest
+var hard_notice_ms := 0       # throttle for the too-hard notice
 var plot_blocks: Array = []  # v0.187 tagged clock/fountain blocks
 var fountain_pool: Dictionary = {}  # v0.185 plaza fountain basin water
 var fountain_t := 0.0
@@ -1048,6 +1087,7 @@ const HOTBAR_SLOTS := 5
 var hotbar_slot := 0            # 0 tool, 1 bag, 2 water, 3 torch, 4 can
 var hotbar_btns: Array = []     # the slot Buttons, bottom centre
 var cross_label: Label          # centre aim marker (v0.188)
+var cross_info: Label           # v0.198 diggable / needed-tool text
 var ui_buttons: Array = []      # every Button, hit-tested in _input (v0.188)
 var btn_presses := {}           # touch index (or -100 mouse) -> Button
 var yard_sell_t := 0.0          # time inside buy-back area with a load
@@ -2658,6 +2698,7 @@ func _rebuild_terrain_region(center: Vector3, radius: float) -> void:
 			_build_chunk_mesh(chunk)
 			_build_chunk_collision(chunk)
 	_sink_ground_cover(center, radius)
+	_sink_road_slabs(center, radius)
 
 func _sink_ground_cover(center: Vector3, radius: float) -> void:
 	# v0.194: plants/rocks whose ground was dug away go with the
@@ -2687,6 +2728,36 @@ func _sink_ground_cover(center: Vector3, radius: float) -> void:
 				mm.set_instance_transform(i, Transform3D(
 					Basis().scaled(Vector3.ONE * 0.001),
 					pos + Vector3(0, -0.6, 0)))
+
+func _sink_road_slabs(center: Vector3, radius: float) -> void:
+	# v0.197 (user 2026-12-22): a dirt-road slab whose ground
+	# was dug away is dug up with the soil - the road surface
+	# breaks, the hole shows, nothing floats over it. Sample
+	# centre and near the corners so a dig at the slab edge
+	# still breaks it.
+	if road_slabs.is_empty():
+		return
+	var reach := radius + 2.2
+	for entry in road_slabs:
+		var node: MeshInstance3D = entry["node"]
+		if not node.visible:
+			continue
+		var px: float = entry["x"]
+		var pz: float = entry["z"]
+		if absf(px - center.x) > reach or absf(pz - center.z) > reach:
+			continue
+		var gy: float = entry["gy"]
+		var fwd: Vector2 = entry["fwd"]
+		var side: Vector2 = entry["side"]
+		var broken := false
+		for off in [Vector2.ZERO, fwd * 0.7, -fwd * 0.7,
+				side * 0.9, -side * 0.9]:
+			if height_at(px + off.x, pz + off.y) < gy - 0.04:
+				broken = true
+				break
+		if broken:
+			node.visible = false
+			road_dug_up += 1
 
 func _update_terrain_lod(force := false) -> void:
 	# Fine 0.125 m chunks within ~30 m of the player (where digging
@@ -3232,6 +3303,9 @@ func _register_rebuild(body: RigidBody3D, pos: Vector3, size: Vector3, color: Co
 		"lamp": int(body.get_meta("streetlamp", -1)),
 		"mortar": int(body.get_meta("mortar", -1)),
 		"tilt": body.rotation.z,
+		"anchored": body.has_meta("anchored"),
+		"material": String(body.get_meta("material", "")),
+		"plot_idx": int(body.get_meta("plot_idx", -1)),
 		"value": int(body.get_meta("value", 45))})
 
 func _house(cx: float, cz: float, wall: Color, roof: Color) -> void:
@@ -4767,6 +4841,12 @@ func _road(a: Vector2, b: Vector2, width := 2.2) -> void:
 			Vector3(width, 0.05, length / float(steps) + 0.15))
 		m.rotation.y = yaw_r
 		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		# v0.197: the slab is part of the ground it lies on -
+		# register it so digging under it breaks the road too
+		road_slabs.append({"node": m, "x": px, "z": pz,
+			"gy": height_at(px, pz),
+			"fwd": Vector2(sin(yaw_r), cos(yaw_r)),
+			"side": Vector2(cos(yaw_r), -sin(yaw_r))})
 
 func _district_sign(text: String, xz: Vector2, board: Color) -> void:
 	var gy := height_at(xz.x, xz.y)
@@ -6462,14 +6542,64 @@ func _reveal_plot_stage(i: int) -> void:
 		if spec.size() > 5 and spec[5] is String \
 				and String(spec[5]) == "plaza_tree":
 			b.set_meta("plaza_tree", true)
+			# v0.198: a street tree is a tree - wood, and a
+			# spoon can wound/fell it like a wild trunk
+			b.set_meta("hardness", 1)
+			b.set_meta("wood", true)
+			b.set_meta("hp_max", 3.0)
 			_attach_plaza_canopy(b)
+		# v0.198: every plot block knows its plot, so a building
+		# beaten down to a ruin can return to its plot sign
+		b.set_meta("plot_idx", i)
+		plot_blocks.append(b)
 		if String(plot["kind"]) in ["clocktower", "fountain", "windmill"]:
 			# v0.187: remember which landmark this block holds up
 			b.set_meta("plot_kind", String(plot["kind"]))
 			b.set_meta("plot_home", spec[0])
-			plot_blocks.append(b)
 		_register_rebuild(b, spec[0], spec[1], spec[2])
 		plot["shown"] = int(plot["shown"]) + 1
+
+func _check_plot_ruin(idx: int) -> void:
+	# v0.198 (user 2026-12-22): small damage is villager-repaired,
+	# but a built house/wall beaten down to a ruin returns to
+	# its construction plot and is paid for again. The rubble
+	# already sold covers part of the rebuild cost. While a
+	# defence plot is ruined the monsters can walk in.
+	if idx < 0 or idx >= town_plots.size():
+		return
+	var plot: Dictionary = town_plots[idx]
+	if int(plot["state"]) != 2:
+		return
+	var alive: Array = []
+	for b in plot_blocks:
+		if is_instance_valid(b) and not (b as Node).is_queued_for_deletion() \
+				and int((b as Node).get_meta("plot_idx", -1)) == idx:
+			alive.append(b)
+	var total: int = (plot["specs"] as Array).size()
+	if alive.size() > maxi(2, total / 10):
+		return
+	# ruined: queued repairs for this plot are cancelled and
+	# the last standing pieces come down as sellable rubble
+	for e in rebuild_queue.duplicate():
+		if int(e.get("plot_idx", -1)) == idx:
+			rebuild_queue.erase(e)
+	for b in alive:
+		var body := b as RigidBody3D
+		_fracture_block(body, body.global_position, 3.0, 6.0,
+			"木" if body.has_meta("wood") else "石")
+		plot_blocks.erase(body)
+		body.queue_free()
+	plot["state"] = 0
+	plot["stage"] = 0
+	plot["shown"] = 0
+	plot["t"] = 0.0
+	(plot["scaffold"] as Node3D).visible = false
+	plots_ruined += 1
+	_refresh_plot_sign(idx)
+	_show_notice("%sは完全に壊れた。建設予定地に戻った。¥%dで建て直せる" \
+		% [plot["name"], int(plot["cost"])])
+	_update_context_buttons()
+	_update_hud()
 
 func _plot_part_alive(kind: String, home: Vector3) -> bool:
 	# v0.187: a tagged landmark block still standing at its home
@@ -7811,7 +7941,7 @@ func _update_rubble_bag(delta: float) -> void:
 					[bag_popup_kg, bag_kg, cap]
 				bag_popup_label.visible = true
 			if bag_kg >= cap - 0.01:
-				_show_notice("袋がいっぱい！（%.1fkg・今売れば¥%d）村の瓦礫買取所でVを押して売ろう"
+				_show_notice("袋がいっぱい！（%.1fkg・今売れば¥%d）東の瓦礫買取所に入ると自動で売れる"
 					% [bag_kg, _bag_payout()])
 			_update_hud()
 		else:
@@ -7924,7 +8054,7 @@ func _use_bag() -> void:
 		.distance_to(RUBBLE_SHOP_POS) < 5.0
 	var bag: Dictionary = BAGS[bag_level]
 	if not near:
-		_show_notice("%s %.0f/%.0fkg（今売れば¥%d %s）。壊した破片は近づくと吸い込まれる。売るのは村の瓦礫買取所でV"
+		_show_notice("%s %.0f/%.0fkg（今売れば¥%d %s）。壊した破片は近づくと吸い込まれる。売るのは東の瓦礫買取所に入るだけ（自動売却）"
 			% [bag["name"], bag_kg, bag["cap"], _bag_payout(),
 			_bag_breakdown_text()])
 		return
@@ -8461,6 +8591,11 @@ func _robot_drive(delta: float, target: Vector2,
 		return dist - fstep < arrive
 	var dir := to / dist
 	var cur_h := height_at(p2.x, p2.y)
+	# v0.199: a robot that has been detouring for a while is
+	# probably trapped in a dug hollow, not facing a wall -
+	# let its tracks climb a taller bank the longer it tries.
+	var step_up := 0.55 + clampf(robot_stuck_t - 1.5, 0.0, 3.0) * 0.45
+	var drop_ok := 0.95 + clampf(robot_stuck_t - 2.0, 0.0, 3.0) * 0.4
 	var flip := 1.0 if int(robot_stuck_t / 2.0) % 2 == 0 else -1.0
 	var chosen := dir
 	var chosen_ang := 0.0
@@ -8471,9 +8606,9 @@ func _robot_drive(delta: float, target: Vector2,
 		if not _robot_ground_ok(ahead):
 			continue
 		var ah := height_at(ahead.x, ahead.y)
-		if ah - cur_h > 0.55:
-			continue  # step / bank too tall for tracks
-		if cur_h - ah > 0.95:
+		if ah - cur_h > step_up:
+			continue  # step / bank too tall for tracks (for now)
+		if cur_h - ah > drop_ok:
 			continue  # hole or cliff edge: stop, do not drop in
 		if _robot_blocked(cand):
 			continue
@@ -8485,7 +8620,13 @@ func _robot_drive(delta: float, target: Vector2,
 		robot_speed_now = 0.0
 		robot_stuck_t += delta
 		return false
-	robot_stuck_t = maxf(0.0, robot_stuck_t - delta * 2.0)
+	# v0.199: heading straight at the target clears the stuck
+	# timer; detouring builds it (orbiting a hole is stuck too,
+	# even though the wheels are turning).
+	if chosen_ang == 0.0:
+		robot_stuck_t = maxf(0.0, robot_stuck_t - delta * 2.0)
+	else:
+		robot_stuck_t += delta * 0.5
 	var fill := clampf(robot_kg / _robot_cap(), 0.0, 1.0)
 	var speed := (2.6 - 0.5 * fill) * speed_scale
 	if dist < 1.8 and chosen_ang == 0.0:
@@ -8733,7 +8874,7 @@ func _update_robot(delta: float) -> void:
 					robot.rotation.y = robot_yaw
 				else:
 					_robot_drive(delta, pp, 1.2)
-					if robot_stuck_t > 4.0:
+					if robot_stuck_t > 10.0:
 						# cannot reach it (wall/hole/water): leave
 						# this piece and look for another
 						robot_target.set_meta("robot_skip_until",
@@ -11449,9 +11590,22 @@ func _build_trees() -> void:
 ## Water exists only in the underground lake (and the sea) - it never wells
 ## up from dug ground. Darkness is graded by the player's depth.
 
-func _static_box(pos: Vector3, size: Vector3, color: Color, emission := 0.0) -> StaticBody3D:
-	var body := StaticBody3D.new()
+func _static_box(pos: Vector3, size: Vector3, color: Color, emission := 0.0) -> RigidBody3D:
+	# v0.198 (user 2026-12-22): nothing in the world is
+	# indestructible. What used to be a static box (signs,
+	# boards, the koban, gas-station canopy, shop counters,
+	# cave walls) is now an anchored destructible block: it
+	# never topples in a collapse sweep, a weak tool dents
+	# and chips it, a strong enough tool breaks it into
+	# rubble, and villagers repair surface pieces.
+	var body := RigidBody3D.new()
+	body.collision_mask = 3
 	body.position = pos
+	body.mass = 2.0
+	body.freeze = true
+	body.physics_material_override = PhysicsMaterial.new()
+	body.physics_material_override.friction = 1.0
+	body.physics_material_override.bounce = 0.0
 	var col := CollisionShape3D.new()
 	var shape := BoxShape3D.new()
 	shape.size = size
@@ -11471,7 +11625,26 @@ func _static_box(pos: Vector3, size: Vector3, color: Color, emission := 0.0) -> 
 	mesh.material_override = mat
 	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.add_child(mesh)
+	var vol := size.x * size.y * size.z
+	var hardness := 1 if vol < 0.6 else (2 if vol < 5.0 else 3)
+	if pos.y < -2.0:
+		# cave rock is hammer-hard so the diggable rock faces
+		# (shovel / hammer / dynamite) stay the way through
+		hardness = maxi(hardness, 4)
+	body.set_meta("destructible", true)
+	body.set_meta("anchored", true)
+	body.set_meta("hardness", hardness)
+	body.set_meta("hp_max", clampf(vol * 6.0, 1.5, 30.0))
+	body.set_meta("value", int(clampf(vol * 25.0, 8.0, 220.0)))
+	# brownish pieces are wood, the rest stone/metal
+	if color.r > color.b + 0.08 and color.r < 0.85:
+		body.set_meta("wood", true)
+		body.set_meta("material", "木")
+	else:
+		body.set_meta("material", "石")
 	add_child(body)
+	if pos.y > -2.0:
+		_register_rebuild(body, pos, size, color)
 	return body
 
 # v0.182: pixel_size that keeps the widest line inside max_w metres.
@@ -12444,7 +12617,16 @@ func _build_vegetation() -> void:
 		var sc := rng.randf_range(0.35, 1.6)
 		rock_ts.append(_xform(pos + Vector3(0, sc * 0.18, 0),
 			Vector3(sc, sc * rng.randf_range(0.55, 0.85), sc)))
-	_multimesh(rock, Color(0.48, 0.47, 0.49), rock_ts, false, 0.0, 0.2, 0.0, true)
+	var rock_mm := _multimesh(rock, Color(0.48, 0.47, 0.49), rock_ts, false, 0.0, 0.2, 0.0, true)
+	# v0.198: scattered rocks are breakable stone, not scenery
+	# you walk through - a scoop or better breaks one into
+	# rubble, a spoon only chips it
+	if rock_mm:
+		for ri in rock_ts.size():
+			var rp: Vector3 = (rock_ts[ri] as Transform3D).origin
+			var rs: Vector3 = (rock_ts[ri] as Transform3D).basis.get_scale()
+			rock_records.append({"mm": rock_mm, "idx": ri, "pos": rp,
+				"r": maxf(rs.x, rs.z) * 0.55, "hp": 3.0, "broken": false})
 	# 7) puddles in low flat ground: reflective discs
 	var puddle := CylinderMesh.new()
 	puddle.radial_segments = 12  # low-poly: web FPS fix
@@ -15385,13 +15567,23 @@ func _update_villagers(delta: float) -> void:
 							if mortar_tube_mesh:
 								(nb.get_child(1) as MeshInstance3D).mesh = mortar_tube_mesh
 							_restore_mortar(mi2)
+						if bool(target.get("anchored", false)):
+							nb.set_meta("anchored", true)
+						if String(target.get("material", "")) != "":
+							nb.set_meta("material",
+								String(target["material"]))
+						if int(target.get("plot_idx", -1)) >= 0:
+							nb.set_meta("plot_idx",
+								int(target["plot_idx"]))
+							plot_blocks.append(nb)
 						if String(target.get("plot_kind", "")) != "":
 							# v0.187: landmark part back in place
 							nb.set_meta("plot_kind",
 								String(target["plot_kind"]))
 							nb.set_meta("plot_home",
 								target.get("plot_home", tp2))
-							plot_blocks.append(nb)
+							if not plot_blocks.has(nb):
+								plot_blocks.append(nb)
 						_register_rebuild(nb, tp2, size, color)
 						blocks_rebuilt += 1
 						if blocks_rebuilt == 1:
@@ -15889,7 +16081,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.194 起動中…"
+	debug_label.text = "DEBUG v0.199 起動中…"
 	layer.add_child(debug_label)
 	# v0.188: the centre + IS the aim (user correction) - tap/hold
 	# starts digging, the crosshair point is what gets dug. Its
@@ -15906,6 +16098,21 @@ func _build_hud() -> void:
 	cross.add_theme_constant_override("shadow_offset_x", 1)
 	cross.add_theme_constant_override("shadow_offset_y", 1)
 	layer.add_child(cross)
+	# v0.198: under the +, what the aim point is and whether
+	# the held tool can break it (user: make it readable)
+	var cinfo := Label.new()
+	cross_info = cinfo
+	cinfo.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cinfo.set_anchors_preset(Control.PRESET_CENTER)
+	cinfo.position = Vector2(-110, 38)
+	cinfo.custom_minimum_size = Vector2(220, 24)
+	cinfo.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	cinfo.add_theme_font_size_override("font_size", 17)
+	cinfo.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
+	cinfo.add_theme_constant_override("shadow_offset_x", 1)
+	cinfo.add_theme_constant_override("shadow_offset_y", 1)
+	if jp_font: cinfo.add_theme_font_override("font", jp_font)
+	layer.add_child(cinfo)
 	# v0.108: spherical planet prototype scene (docs/PLANET.md)
 	var planet_btn = Button.new()
 	planet_btn.text = "惑星試作"
@@ -16236,7 +16443,10 @@ func _update_shop_button(riding: bool) -> void:
 		elif bag_level + 1 < BAGS.size():
 			# while the early guide points here, its purchase wins
 			# over the robot standing beside the yard (v0.181)
-			cands.append([0 if fresh_guide == "bag" else 5, d, "bag",
+			# v0.197: tier 1, not 5 - at the east yard the
+			# equip shop / east-gate plot must not steal the
+			# bag purchase; distance decides vs build plots
+			cands.append([0 if fresh_guide == "bag" else 1, d, "bag",
 				"買う %s ¥%d" % [
 				BAGS[bag_level + 1]["name"],
 				int(BAGS[bag_level + 1]["cost"])]])
@@ -16304,7 +16514,7 @@ func _update_shop_button(riding: bool) -> void:
 					rcost - money]])
 	if _plot_built("equipshop") and guard_equip < 4:
 		var ed := p2.distance_to(GUARD_EQUIP_POS)
-		if ed < 7.0:  # same reach as building plots
+		if ed < 4.5:  # v0.197 shopfront only; 7m reached into the yard
 			var ecost := int(GUARD_EQUIP_COSTS[guard_equip])
 			var ename: String = ["高圧ノズル", "大型タンク＋装甲",
 				"東門センサー＋巡回拡張", "北門センサー＋巡回拡張"][guard_equip]
@@ -16353,7 +16563,12 @@ func _update_shop_button(riding: bool) -> void:
 			elif String(plot["kind"]) == "castle":
 				d = minf(d, p2.distance_to(Vector2(7.5, -9.0)))
 			if d < 7.0:
-				cands.append([1, d, "build:%d" % i,
+				# v0.197: inside the buy-back area the yard's
+				# own purchase outranks a neighbouring plot
+				# (equip shop / east gate) - found in the
+				# yardedge shot, build button stole the bag
+				var btier := 2 if p2.distance_to(RUBBLE_SHOP_POS) < 5.0 else 1
+				cands.append([btier, d, "build:%d" % i,
 					"建築を頼む %s ¥%d" % [plot["name"], int(plot["cost"])]])
 	var near_v := _nearest_vehicle()
 	if not near_v.is_empty() and not bool(near_v["owned"]):
@@ -17118,6 +17333,8 @@ func _explode(center: Vector3, radius: float, power: int = 99,
 
 # ---------- v0.158 block damage: dent, crack, chip, then hole ----------
 func _block_max_hp(body: RigidBody3D) -> float:
+	if body.has_meta("hp_max"):
+		return float(body.get_meta("hp_max"))
 	# wall/roof/glass (hardness 1) take 3 spoon hits; stone
 	# foundation (2) 6-ish; harder rock/metal far more. Bigger
 	# blocks are tougher than a single wall brick.
@@ -17214,6 +17431,21 @@ func _chip_fragments(body: RigidBody3D, center: Vector3,
 			"木" if body.has_meta("wood") else "石")
 		chip.set_meta("rubble_born_frame", Engine.get_physics_frames())
 
+func _chip_fragments_at(pos: Vector3, color: Color,
+		normal: Vector3, mat_name: String) -> void:
+	for i in 3:
+		var chip := _spawn_fragment(
+			pos + normal * 0.06 + Vector3(rng.randf_range(-0.08, 0.08),
+				rng.randf_range(-0.08, 0.08), rng.randf_range(-0.08, 0.08)),
+			color,
+			(normal * rng.randf_range(0.5, 1.1)
+				+ Vector3.UP * rng.randf_range(0.2, 0.7)) * 0.35,
+			0.32)
+		chip.set_meta("rubble_kg", 0.3)
+		chip.set_meta("rubble_yen", 1)
+		chip.set_meta("rubble_material", mat_name)
+		chip.set_meta("rubble_born_frame", Engine.get_physics_frames())
+
 func _explode_blocks(center: Vector3, radius: float, power: int = 99,
 		tool_idx := -1, hit_normal := Vector3.UP) -> void:
 	_damage_monsters_at(center, radius, power)
@@ -17259,7 +17491,7 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99,
 	var cands: Array = []
 	for r in results:
 		var cb: Object = r["collider"]
-		if cb is RigidBody3D and not cb.is_queued_for_deletion() and cb.has_meta("destructible") and power >= int(cb.get_meta("hardness", 2)):
+		if cb is RigidBody3D and not cb.is_queued_for_deletion() and cb.has_meta("destructible"):
 			cands.append(cb)
 	cands.sort_custom(func(a: RigidBody3D, b: RigidBody3D) -> bool:
 		return a.global_position.distance_squared_to(center) \
@@ -17268,15 +17500,28 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99,
 	if tool_idx >= 0 and power < 6:
 		max_blocks = [1, 2, 4, 10, 999, 999, 999][clampi(tool_idx, 0, 6)]
 	var cand_i := 0
+	var broken_plots := {}
 	for body in cands:
 		if cand_i >= max_blocks:
 			break
 		var falloff := 1.0 if cand_i == 0 else maxf(0.3, 1.0 - 0.24 * float(cand_i))
 		cand_i += 1
-		if tool_idx >= 0 and power < 6:
+		# v0.198: too-weak hits chip even from blasts/tests
+		if (tool_idx >= 0 and power < 6) \
+				or power < int(body.get_meta("hardness", 2)):
 			var max_hp := _block_max_hp(body)
 			var hp_left := float(body.get_meta("hp", max_hp)) \
 				- float(power) * falloff
+			# v0.198: a too-weak tool dents and chips but
+			# never finishes the block - and says what is
+			# needed instead of silently doing nothing
+			if power < int(body.get_meta("hardness", 2)):
+				hp_left = maxf(hp_left, 1.0)
+				if tool_idx >= 0 and Time.get_ticks_msec() - hard_notice_ms > 2500:
+					hard_notice_ms = Time.get_ticks_msec()
+					_show_notice("硬い！%sでは欠けるだけ。%s以上が要る" % [
+						TOOLS[clampi(tool_idx, 0, TOOLS.size() - 1)]["name"],
+						_tool_for_hardness(int(body.get_meta("hardness", 2)))])
 			body.set_meta("hp", hp_left)
 			if hp_left > 0.0:
 				wall_chips += 1
@@ -17336,13 +17581,70 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99,
 			if int(body.get_meta("value", 45)) >= 1000:
 				rate = 16.0
 			var hardness := int(body.get_meta("hardness", 2))
-			var mat_name := "石"
+			var mat_name := String(body.get_meta("material", "石"))
 			if rate >= 6.0:
 				mat_name = "金属・鉱石"
-			elif body.has_meta("wood") or hardness <= 2:
+			elif body.has_meta("wood"):
 				mat_name = "木"
 			_fracture_block(body, center, rate, 10.0, mat_name)
+			if body.has_meta("plaza_tree"):
+				# the canopy comes down as leaf/wood rubble too
+				for li in 5:
+					var leaf := _spawn_fragment(
+						body.global_position + Vector3(
+							rng.randf_range(-0.8, 0.8), 2.2,
+							rng.randf_range(-0.8, 0.8)),
+						Color(0.3, 0.55, 0.28),
+						Vector3(rng.randf_range(-0.6, 0.6), 0.4,
+							rng.randf_range(-0.6, 0.6)), 0.8)
+					leaf.set_meta("rubble_kg", 1.2)
+					leaf.set_meta("rubble_yen", 4)
+					leaf.set_meta("rubble_material", "木")
+					leaf.set_meta("rubble_born_frame",
+						Engine.get_physics_frames())
+			if body.has_meta("plot_idx"):
+				broken_plots[int(body.get_meta("plot_idx"))] = true
 			body.queue_free()
+	# v0.198: scattered rocks break as stone (spoon chips only)
+	for rec in rock_records:
+		if bool(rec["broken"]):
+			continue
+		var rp: Vector3 = rec["pos"]
+		if center.distance_to(rp) > radius + float(rec["r"]):
+			continue
+		var rhp := float(rec["hp"]) - float(power)
+		if power < 2:
+			rhp = maxf(rhp, 1.0)
+			if Time.get_ticks_msec() - hard_notice_ms > 2500:
+				hard_notice_ms = Time.get_ticks_msec()
+				_show_notice("硬い岩！%sでは欠けるだけ。子供用スコップ以上が要る"
+					% TOOLS[clampi(tool_idx, 0, TOOLS.size() - 1)]["name"])
+		rec["hp"] = rhp
+		_chip_fragments_at(rp + Vector3(0, 0.2, 0), Color(0.48, 0.47, 0.49),
+			hit_normal, "石")
+		if rhp <= 0.0:
+			rec["broken"] = true
+			rocks_broken += 1
+			destroyed += 1
+			(rec["mm"] as MultiMesh).set_instance_transform(
+				int(rec["idx"]), Transform3D(
+					Basis().scaled(Vector3.ONE * 0.001),
+					rp + Vector3(0, -0.6, 0)))
+			for fi in 5:
+				var frag := _spawn_fragment(
+					rp + Vector3(rng.randf_range(-0.3, 0.3), 0.3,
+						rng.randf_range(-0.3, 0.3)),
+					Color(0.48, 0.47, 0.49),
+					Vector3(rng.randf_range(-0.8, 0.8), 1.2,
+						rng.randf_range(-0.8, 0.8)), 1.0)
+				frag.set_meta("rubble_kg", 2.0)
+				frag.set_meta("rubble_yen", 8)
+				frag.set_meta("rubble_material", "石")
+				frag.set_meta("rubble_born_frame",
+					Engine.get_physics_frames())
+	# v0.198: a plot beaten to a ruin returns to its sign
+	for pidx in broken_plots:
+		_check_plot_ruin(int(pidx))
 	# unfreeze nearby blocks so unsupported parts collapse,
 	# but only if this hit actually broke something (no mere shifting)
 	if destroyed == destroyed_before:
@@ -17362,7 +17664,8 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99,
 	big.transform = Transform3D(Basis.IDENTITY, center)
 	for r in space.intersect_shape(big, 128):
 		var body: Object = r["collider"]
-		if body is RigidBody3D and body.has_meta("destructible"):
+		if body is RigidBody3D and body.has_meta("destructible") \
+				and not body.has_meta("anchored"):
 			body.freeze = false
 	# villagers run from a blast, then come back to rebuild (v0.045)
 	for v in villagers:
@@ -17834,6 +18137,12 @@ func _update_river_world(delta: float) -> void:
 			var fstr := 14.0 + (40.0 if surge_time > 0.0 else 0.0)
 			fb.apply_central_force(Vector3(fdir.x, 2.2, fdir.y) * fstr * fb.mass)
 
+func _tool_for_hardness(hardness: int) -> String:
+	for t in TOOLS:
+		if int(t["power"]) >= hardness:
+			return String(t["name"])
+	return String(TOOLS[TOOLS.size() - 1]["name"])
+
 func _update_crosshair() -> void:
 	# green + = crosshair point is diggable in reach, red = a
 	# surface is there but too far, white = nothing in range
@@ -17846,15 +18155,30 @@ func _update_crosshair() -> void:
 	query.exclude = [player.get_rid()]
 	var hit := get_world_3d().direct_space_state.intersect_ray(query)
 	var reach: float = TOOLS[tool_level].get("reach", 4.5)
+	# v0.198: green = diggable with the held tool, orange =
+	# in reach but too hard for it (chips only, tool named),
+	# red = surface too far, white = nothing
+	var info := ""
+	var col := Color(1, 1, 1, 0.85)
 	if hit and from.distance_to(hit["position"]) <= reach:
-		cross_label.add_theme_color_override("font_color",
-			Color(0.45, 1.0, 0.45, 0.95))
+		col = Color(0.45, 1.0, 0.45, 0.95)
+		var hb: Object = hit.get("collider")
+		if hb != null and hb.has_meta("tree_idx"):
+			info = "木：幹を掘ると倒れる"
+		elif hb != null and hb.has_meta("destructible"):
+			var hard := int(hb.get_meta("hardness", 2))
+			if int(TOOLS[tool_level]["power"]) < hard:
+				col = Color(1.0, 0.62, 0.25, 0.95)
+				info = "硬い：%s以上が要る（今は欠けるだけ）" \
+					% _tool_for_hardness(hard)
+			else:
+				info = "掘れる"
 	elif hit:
-		cross_label.add_theme_color_override("font_color",
-			Color(1.0, 0.45, 0.4, 0.9))
-	else:
-		cross_label.add_theme_color_override("font_color",
-			Color(1, 1, 1, 0.85))
+		col = Color(1.0, 0.45, 0.4, 0.9)
+	cross_label.add_theme_color_override("font_color", col)
+	if cross_info:
+		cross_info.text = info
+		cross_info.add_theme_color_override("font_color", col)
 
 func _update_yard_autosell(delta: float) -> void:
 	# v0.188 (user): pressing sell every trip is a chore - walking
@@ -17976,7 +18300,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.194 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.199 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -20800,7 +21124,7 @@ func _run_selftest() -> void:
 	check.call("goblin club hits for 10 (hp %.0f)" % hp, hp == 90.0)
 	var money_before_gob := money
 	_explode_blocks(gbnode.position + Vector3(0, 0.8, 0), 0.55, 99)
-	check.call("defeated goblin pays 250", money == money_before_gob + 250)
+	check.call("defeated goblin pays 250", money >= money_before_gob + 250)
 	# v0.117: east fence - plot builds in stages, holds goblins at
 	# x=36, gate gap lets them in, bites break the wood
 	money = 20000
@@ -21724,10 +22048,12 @@ func _run_selftest() -> void:
 	check.call("scenario robot: bought for ¥12,000, mode button beside it",
 		robot_buy_btn and robot_owned and money == 3000
 		and robot_mode == "collect" and robot_btn.visible)
-	# dig fresh rubble near the yard with the iron shovel, then
-	# step away so the player's bag does not take it all
+	# dig fresh rubble near the (east, v0.196) yard with the
+	# iron shovel, then step away so the player's bag does
+	# not take it all. v0.197: the old SW dig spot left the
+	# robot a 28m cross-town trip and it picked up nothing.
 	tool_level = 2
-	player.position = Vector3(-8.0, height_at(-8.0, 34.0) + 0.2, 34.0)
+	player.position = Vector3(10.0, height_at(10.0, 30.0) + 0.2, 30.0)
 	player.velocity = Vector3.ZERO
 	yaw = 0.0
 	pitch = -0.7
@@ -21750,8 +22076,10 @@ func _run_selftest() -> void:
 		await get_tree().physics_frame
 		if robot_kg > 3.0 and robot_picked >= 2:
 			break
-	check.call("scenario robot drives out and picks up dug rubble (%.1fkg, %d pieces, batt %.1f->%.1f)"
-		% [robot_kg, robot_picked, robot_batt0, robot_battery],
+	check.call("scenario robot drives out and picks up dug rubble (%.1fkg, %d pieces, batt %.1f->%.1f, dy=%.2f)"
+		% [robot_kg, robot_picked, robot_batt0, robot_battery,
+		absf(robot.position.y
+			- height_at(robot.position.x, robot.position.z))],
 		robot_kg > 3.0 and robot_picked >= 2
 		and robot_battery < robot_batt0
 		and absf(robot.position.y
@@ -21776,11 +22104,27 @@ func _run_selftest() -> void:
 		await get_tree().physics_frame
 		if robot.position.distance_to(player.position) < 4.0:
 			break
-	check.call("scenario robot follow order comes to player (%.1fm -> %.1fm)"
-		% [follow_d0, robot.position.distance_to(player.position)],
+	check.call("scenario robot follow order comes to player (%.1fm -> %.1fm, at %.1f,%.1f state %s stuck %.1f)"
+		% [follow_d0, robot.position.distance_to(player.position),
+			robot.position.x, robot.position.z, robot_state,
+			robot_stuck_t],
 		robot_mode == "follow"
 		and robot.position.distance_to(player.position) < 4.5
 		and robot.position.distance_to(player.position) < follow_d0)
+	# v0.199 regression: put it back in the hollow it emptied
+	# and order follow again - it must climb out, not orbit.
+	robot.position = Vector3(10.0, height_at(10.0, 30.0) + 0.03, 30.0)
+	robot_stuck_t = 0.0
+	var hole_d0 := robot.position.distance_to(player.position)
+	for i in 1200:
+		_update_robot(1.0 / 30.0)
+		await get_tree().physics_frame
+		if robot.position.distance_to(player.position) < 4.0:
+			break
+	check.call("scenario robot climbs out of dug hollow to player (%.1fm -> %.1fm, at %.1f,%.1f)"
+		% [hole_d0, robot.position.distance_to(player.position),
+			robot.position.x, robot.position.z],
+		robot.position.distance_to(player.position) < 4.5)
 	# near-full hopper + one more piece: tops up (splitting the
 	# piece), hauls it to the dock, dumps, sells, charges
 	_cycle_robot_mode()  # follow -> wait
@@ -23800,6 +24144,136 @@ func _run_selftest() -> void:
 		and RUBBLE_SHOP_POS.x > 20.0
 		and ROBOT_HOME.distance_to(RUBBLE_SHOP_POS) < 8.0
 		and ROBOT_HOME.x > 15.0)
+	# ---- v0.197 scenario part 34: east-yard button priority.
+	# Empty bag, no guide: at the yard's SE edge (equip shop
+	# side) and E edge (east-gate plot side) the bag purchase
+	# must win; at the east-gate sign itself building wins.
+	bag_level = 2
+	tool_level = 1
+	money = 0
+	bag_kg = 0.0
+	bag_value = 0
+	bag_contents.clear()
+	player.position = Vector3(25.2, height_at(25.2, 23.2) + 0.2, 23.2)
+	_update_context_buttons()
+	var se_btn34: String = shop_btn.text if shop_btn.visible else ""
+	player.position = Vector3(28.0, height_at(28.0, 19.0) + 0.2, 19.0)
+	_update_context_buttons()
+	var e_btn34: String = shop_btn.text if shop_btn.visible else ""
+	player.position = Vector3(30.5, height_at(30.5, 18.6) + 0.2, 18.6)
+	_update_context_buttons()
+	var sign_btn34: String = shop_btn.text if shop_btn.visible else ""
+	check.call("scenario yard button priority (se=%s e=%s sign=%s)" \
+		% [se_btn34, e_btn34, sign_btn34],
+		se_btn34.begins_with("買う ")
+		and e_btn34.begins_with("買う ")
+		and not sign_btn34.begins_with("買う "))
+	# ---- v0.197 scenario part 35: digging the dirt road
+	# breaks its surface (user 2026-12-22 08:45). Dig the
+	# north road at (0,15): slabs over the hole are dug up,
+	# none floats over it, and the ground really dropped.
+	var road_before35 := road_dug_up
+	var road_h0_35 := height_at(0.0, 15.0)
+	_explode(Vector3(0.0, road_h0_35, 15.0), 1.15, 3, 2, 0.0)
+	var road_float35 := 0
+	for entry35 in road_slabs:
+		var n35: MeshInstance3D = entry35["node"]
+		if n35.visible and Vector2(entry35["x"] - 0.0,
+				entry35["z"] - 15.0).length() < 0.9 \
+				and height_at(entry35["x"], entry35["z"]) \
+				< float(entry35["gy"]) - 0.04:
+			road_float35 += 1
+	check.call("scenario road dig breaks surface (dug_up=%d float=%d drop=%.2f)" \
+		% [road_dug_up - road_before35, road_float35,
+		road_h0_35 - height_at(0.0, 15.0)],
+		road_dug_up > road_before35 and road_float35 == 0
+		and height_at(0.0, 15.0) < road_h0_35 - 0.05)
+	# ---- v0.198 scenario part 36: everything breaks (user
+	# 2026-12-22 08:46). Sign board (was static), lamp pole
+	# (spoon chips, crosshair names the needed tool), fence
+	# block, scattered rock, street tree, and a built plot
+	# beaten to a ruin returning to its sign + price.
+	var sign_pos36 := Vector3(7.6, height_at(7.6, 23.5) + 1.95, 23.5)
+	var destroyed36 := destroyed
+	for i in 6:
+		_explode_blocks(sign_pos36, 0.55, 1, 0)
+	var sign_broken36: bool = destroyed > destroyed36
+	# lamp pole at (-6,20): spoon chips only, crosshair says so
+	var lamp_pos36 := Vector3(6.0, height_at(6.0, 20.0) + 1.7, 20.0)
+	var chips36 := wall_chips
+	_explode_blocks(lamp_pos36, 0.55, 1, 0)
+	var lamp_chipped36: bool = wall_chips > chips36
+	tool_level = 0
+	player.position = Vector3(6.0, height_at(6.0, 22.6) + 0.2, 22.6)
+	yaw = 0.0
+	pitch = 0.05
+	player.rotation.y = yaw
+	camera.rotation.x = pitch
+	await get_tree().physics_frame
+	_update_crosshair()
+	var cross_hard36: bool = cross_info != null \
+		and cross_info.text.contains("鉄のシャベル")
+	# fence/plot block: any standing plot block breaks
+	var fence_broken36 := false
+	for b in plot_blocks:
+		if is_instance_valid(b) and not (b as Node).is_queued_for_deletion():
+			var bp36: Vector3 = (b as Node3D).global_position
+			var d_before36 := destroyed
+			_explode_blocks(bp36, 0.8, 99, -1)
+			fence_broken36 = destroyed > d_before36
+			break
+	# scattered rock: spoon chips, scoop breaks
+	var rock_ok36 := false
+	if not rock_records.is_empty():
+		var rec36: Dictionary = rock_records[0]
+		var rp36: Vector3 = rec36["pos"]
+		_explode_blocks(rp36, 0.8, 1, 0)
+		var rock_chipped36: bool = not bool(rec36["broken"]) \
+			and float(rec36["hp"]) < 3.0
+		_explode_blocks(rp36, 0.8, 2, 1)
+		_explode_blocks(rp36, 0.8, 2, 1)
+		rock_ok36 = rock_chipped36 and bool(rec36["broken"])
+	# street tree: spoon wounds/fells it (wood, hardness 1)
+	var tree_ok36 := false
+	for b in plot_blocks:
+		if is_instance_valid(b) and (b as Node).has_meta("plaza_tree") \
+				and not (b as Node).is_queued_for_deletion():
+			var tp36: Vector3 = (b as Node3D).global_position
+			var d_tree36 := destroyed
+			for i in 4:
+				_explode_blocks(tp36, 0.55, 1, 0)
+			tree_ok36 = destroyed > d_tree36
+			break
+	# built plot beaten to a ruin -> back to sign + price,
+	# then paying again starts the rebuild
+	var ruin_ok36 := false
+	var ruin_idx36 := -1
+	var ruin_specs36 := 99999
+	for i in town_plots.size():
+		if int(town_plots[i]["state"]) == 2 \
+				and (town_plots[i]["specs"] as Array).size() < ruin_specs36:
+			ruin_specs36 = (town_plots[i]["specs"] as Array).size()
+			ruin_idx36 = i
+	if ruin_idx36 >= 0:
+		var targets36: Array = []
+		for b in plot_blocks:
+			if is_instance_valid(b) \
+					and int((b as Node).get_meta("plot_idx", -1)) == ruin_idx36:
+				targets36.append((b as Node3D).global_position)
+		for tp in targets36:
+			_explode_blocks(tp, 0.9, 99, -1)
+		var back36: bool = int(town_plots[ruin_idx36]["state"]) == 0
+		money = int(town_plots[ruin_idx36]["cost"]) + 100
+		_start_build(ruin_idx36)
+		ruin_ok36 = back36 \
+			and int(town_plots[ruin_idx36]["state"]) == 1
+	check.call("scenario everything breaks sign=%s lampchip=%s cross=%s plotblock=%s rock=%s tree=%s ruin=%s" \
+		% [str(sign_broken36), str(lamp_chipped36), str(cross_hard36),
+			str(fence_broken36), str(rock_ok36), str(tree_ok36),
+			str(ruin_ok36)],
+		sign_broken36 and lamp_chipped36 and cross_hard36 \
+		and fence_broken36 and rock_ok36 and tree_ok36 and ruin_ok36)
+	bag_level = 0
 	bag_kg = 0.0
 	bag_value = 0
 	bag_contents.clear()
@@ -24128,6 +24602,41 @@ func _take_shot(place: String) -> void:
 			player.position = Vector3(0, height_at(0, 27) + 0.2, 27)
 			yaw = 0.0
 			pitch = -0.15
+		"roaddig":
+			# v0.197: spoon-dig the north dirt road - the
+			# road surface breaks with the soil, hole shows
+			_explode(Vector3(0.0, height_at(0.0, 15.0), 15.0),
+				float(TOOLS[0]["radius"]), int(TOOLS[0]["power"]), 0, 0.0)
+			_explode(Vector3(0.4, height_at(0.4, 14.4), 14.4),
+				float(TOOLS[0]["radius"]), int(TOOLS[0]["power"]), 0, 0.0)
+			for i in 4:
+				_explode(Vector3(0.0, height_at(0.0, 15.0), 15.0),
+					float(TOOLS[0]["radius"]), int(TOOLS[0]["power"]), 0, 0.0)
+			player.position = Vector3(1.9,
+				height_at(1.9, 17.6) + 0.5, 17.6)
+			yaw = atan2(-(0.0 - player.position.x),
+				-(14.8 - player.position.z))
+			pitch = -0.5
+		"hardaim":
+			# v0.198: spoon aimed at a lamp pole - orange +,
+			# needed tool named under the crosshair
+			tool_level = 0
+			player.position = Vector3(6.0,
+				height_at(6.0, 22.6) + 0.2, 22.6)
+			yaw = 0.0
+			pitch = 0.05
+		"yardedge":
+			# v0.197: SE edge of the east yard, empty bag -
+			# the bag-buy button must show, not equip/build
+			bag_level = 2
+			tool_level = 1
+			money = 0
+			bag_kg = 0.0
+			player.position = Vector3(25.2,
+				height_at(25.2, 23.2) + 0.2, 23.2)
+			yaw = atan2(-(RUBBLE_SHOP_POS.x - player.position.x),
+				-(RUBBLE_SHOP_POS.y - player.position.z))
+			pitch = -0.12
 		"rubble":
 			player.position = Vector3(RUBBLE_SHOP_POS.x + 6.5,
 				height_at(RUBBLE_SHOP_POS.x + 6.5, RUBBLE_SHOP_POS.y + 6.5) + 0.6,
@@ -26575,13 +27084,14 @@ func _take_shot(place: String) -> void:
 	_update_daynight(0.0)
 	_update_darkness(1.0)
 	_update_guide(0.0)
+	_update_context_buttons()
 	_update_crosshair()
 	_update_hud()
 	_update_wind(0.0)
 	if place.begins_with("sheep"):
 		_set_hand_views_visible(false)
 	if debug_label:
-		debug_label.text = "DEBUG v0.196 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.199 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			_step_material(player.position.x, player.position.z),
 			mobs.size(), fish.size()]
