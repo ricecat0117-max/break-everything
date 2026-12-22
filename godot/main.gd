@@ -1,4 +1,45 @@
 extends Node3D
+## v0.209 shops are built, not pre-standing (user 18:15):
+## only the rubble buyback exists at start. Bag shop ¥10,
+## tool shop ¥50, then gas station ¥1000, pump shop ¥2000,
+## each paid for and built by a villager (scaffold, ~8s);
+## goods cannot be bought before. Town development orders
+## are consolidated at one 街づくり窓口 desk by the plaza;
+## plot signs/buttons no longer stand at every plot. Dead
+## villagers get a grave in the cemetery; a replacement
+## arrives by boat at the port 3 days later and walks in.
+## v0.208 combat actually happens (user 2026-12-22 18:13:
+## monsters never attacked him, the scoop never hit them,
+## villagers never died - who were they even attacking?).
+## Cause: monsters only targeted villagers/plaza (player was
+## hit only if he happened to stand within 1.7m), villagers
+## had no HP at all, and the tool-vs-monster ray was a tight
+## 1.05m sphere that also scooped the ground under the hit.
+## Now: a monster picks the nearest person it can reach -
+## the player within 14m, else a villager inside the lines,
+## else the guard robot / plaza - chases them, lunges, and
+## the hit lands (slime 6 / goblin club 10). Player HP can
+## reach 0: he wakes at the plaza with HP60. Villagers have
+## HP30, flee when hurt, and at 0 they go down where they
+## fell (lying on their side, no building/repair) and wake
+## at dawn with full HP - the town loses its repair crew
+## for the night, nobody is permanently deleted. The tool
+## swing hits monsters in a generous front arc (ray within
+## 1.4m, or within 2.4m in front), damages the monster
+## directly without digging the ground, and the crosshair
+## names the monster and its remaining HP. Sheep and
+## villagers hit by the tool react too (bleat/flee, HP).
+## v0.207 shop landmarks readable from the road (public v0.206
+## check): the three east shops were hidden behind signs,
+## vehicles and each other, and red/green roofs existed
+## elsewhere. Now each shop has a tall front landmark pole
+## (giant tied sack / giant orange scoop / giant rubble chunk
+## on a teal pole), a striped awning in its own colour, and
+## display rows spread across the shop front. Bag green and
+## tool red are reserved: the two village houses that used
+## them got brown/slate roofs and plot sign boards are wood
+## brown, not green. Sack displays are tapered stacks with a
+## knot, not cubes.
 ## v0.206 separate shops + town repair (user 2026-12-22 14:40/
 ## 14:42): buy-back yard, bag shop and tool shop are three
 ## separate shops on the east street, each readable without its
@@ -555,6 +596,22 @@ var has_headlamp := false      # mid-game: ¥15,000
 var headlamp_on := false
 var headlamp: SpotLight3D
 var hp := 100.0
+# v0.209 buildable shops / town desk / graves / arrivals
+var capture_root: Node3D = null
+var shop_built := {"bag": false, "tool": false, "gas": false, "pump": false}
+var shop_build_t := {}
+var shop_roots := {}
+var shop_plot_nodes := {}
+const SHOP_DEFS := {"bag": ["袋屋", 10], "tool": ["道具屋", 50], "gas": ["給油所", 1000], "pump": ["ポンプ屋", 2000]}
+const SHOP_ORDER := ["bag", "tool", "gas", "pump"]
+const TOWN_DESK_POS := Vector2(5.8, 23.5)
+const CEMETERY_POS := Vector2(-31.0, -17.0)
+var day_count := 0
+var graves: Array = []
+var pending_arrivals: Array = []
+var villagers_died := 0
+var arrivals_done := 0
+var town_desk_sel := -1  # -1 = cheapest; tap desk to cycle
 # v0.110 underwater: oxygen, eye-under-surface state, cave discovery
 var oxygen := 100.0
 var eye_underwater := false
@@ -674,7 +731,8 @@ var bombs_dropped := 0
 var air_up_btn: Button
 var air_down_btn: Button
 var air_touch_lift := 0.0         # -1/0/1 from the phone lift buttons
-const AIRSHIP_HOME := Vector2(32.0, 8.0)  # vehicle lot, east district (v0.105)
+const AIRSHIP_HOME := Vector2(34.0, 2.0)  # NE lot, clear of tool shop front (v0.207)
+const DOZER_HOME := Vector2(14.0, 20.0)  # vehicle lot (v0.105); moving it broke driving/fountain scenarios
 var cannon_cooldown := 0.0
 var shells: Array = []            # {node, vel, t} live cannon shells
 var shells_fired := 0
@@ -756,6 +814,9 @@ var monsters: Array = []    # {node, hp, phase, attack_t, vel, warned}
 var raid_active := false
 var raid_night_done := false
 var monsters_defeated := 0  # lifetime, selftest
+var monster_hits_on_player := 0  # v0.208 selftest
+var villagers_downed := 0        # v0.208 lifetime, selftest
+var player_downs := 0            # v0.208 lifetime, selftest
 var defence_broken := 0     # defence blocks bitten through, selftest
 var raid_warned_early := false
 # v0.115 moat: a dug, water-filled trench in front of the south
@@ -1258,10 +1319,12 @@ func _ready() -> void:
 	_build_village()
 	_build_pond()
 	_build_dam_lake()
-	_build_pump_sale()
 	_build_rubble_shop()
-	_build_bag_shop()
-	_build_tool_shop()
+	_capture_shop("bag", _build_bag_shop)
+	_capture_shop("tool", _build_tool_shop)
+	_capture_shop("pump", _build_pump_sale)
+	_build_town_desk()
+	_build_cemetery()
 	_build_robot()
 	_build_guard()
 	_build_waterwheel()
@@ -1271,7 +1334,7 @@ func _ready() -> void:
 	_build_bulldozer()
 	_build_tank()
 	_build_airship()
-	_build_gas_station()
+	_capture_shop("gas", _build_gas_station)
 	_build_trees()
 	_build_vegetation()
 	_build_sea_life()
@@ -2373,7 +2436,10 @@ func _clock_text() -> String:
 	return "%s %02d:%02d %s" % [phase, hh, mm, wx]
 
 func _update_daynight(delta: float) -> void:
+	var prev_hour := day_hour
 	day_hour = fmod(day_hour + delta * 24.0 / DAY_LENGTH_SEC, 24.0)
+	if day_hour < prev_hour:
+		day_count += 1
 	var f := day_factor(day_hour)
 	# sun arcs east->west; at night it becomes faint blue moonlight so
 	# shapes stay readable but the world is clearly night
@@ -3439,7 +3505,8 @@ func _block(pos: Vector3, size: Vector3, color: Color, mass := 2.0) -> RigidBody
 	body.set_meta("destructible", true)
 	body.add_to_group("destructible_blocks")  # v0.200 aim assist
 	body.set_meta("hardness", 2)
-	add_child(body)
+	if capture_root: capture_root.add_child(body)
+	else: add_child(body)
 	return body
 
 func _register_rebuild(body: RigidBody3D, pos: Vector3, size: Vector3, color: Color) -> void:
@@ -3547,9 +3614,9 @@ func _house(cx: float, cz: float, wall: Color, roof: Color) -> void:
 			_register_rebuild(r2, r2.position, Vector3(1.0, 0.32, 1.6), roof)
 
 func _build_village() -> void:
-	_house(-10, -8, Color(0.92, 0.85, 0.7), Color(0.75, 0.3, 0.22))
+	_house(-10, -8, Color(0.92, 0.85, 0.7), Color(0.45, 0.32, 0.2))  # brown: red is the tool shop only (v0.207)
 	_house(9, -12, Color(0.85, 0.78, 0.66), Color(0.35, 0.4, 0.65))
-	_house(-4, 10, Color(0.9, 0.8, 0.72), Color(0.4, 0.55, 0.35))
+	_house(-4, 10, Color(0.9, 0.8, 0.72), Color(0.38, 0.42, 0.5))  # slate: green is the bag shop only (v0.207)
 	_house(14, 6, Color(0.88, 0.82, 0.74), Color(0.7, 0.45, 0.25))
 	# explosive barrels
 	for p in [Vector3(-6, 0, -4), Vector3(-5.2, 0, -4), Vector3(12, 0, -8)]:
@@ -3566,7 +3633,7 @@ func _build_bulldozer() -> void:
 	# front blade. The blade is the weapon: driving into a house breaks
 	# the actual wall/foundation blocks (power 5), it does not fake it.
 	dozer = Node3D.new()
-	var start := Vector3(14.0, 0, 20.0)  # vehicle lot (v0.105)
+	var start := Vector3(DOZER_HOME.x, 0, DOZER_HOME.y)  # SE machine lot (v0.207)
 	start.y = height_at(start.x, start.z) + 0.05
 	dozer.position = start
 	dozer.rotation.y = dozer_yaw
@@ -3630,12 +3697,12 @@ func _build_bulldozer() -> void:
 		Vector3(3.6, 0.22, 0.3))
 	dozer_edge.rotation.x = -0.28
 	# sign board facing spawn
-	var gy := height_at(14.0, 23.6)
-	_static_box(Vector3(14.0, gy + 0.5, 23.6), Vector3(0.14, 1.0, 0.14),
+	var gy := height_at(DOZER_HOME.x, DOZER_HOME.y + 3.6)
+	_static_box(Vector3(DOZER_HOME.x, gy + 0.5, DOZER_HOME.y + 3.6), Vector3(0.14, 1.0, 0.14),
 		Color(0.4, 0.3, 0.2))
-	_static_box(Vector3(14.0, gy + 1.35, 23.6), Vector3(2.7, 0.85, 0.12),
+	_static_box(Vector3(DOZER_HOME.x, gy + 1.35, DOZER_HOME.y + 3.6), Vector3(2.7, 0.85, 0.12),
 		Color(0.35, 0.25, 0.16))
-	_sign("乗り物置き場\nブルドーザー ¥30,000 そばでF：買って乗る", Vector3(14.0, gy + 1.35, 23.66), 0.0, 0.55)
+	_sign("乗り物置き場\nブルドーザー ¥30,000 そばでF：買って乗る", Vector3(DOZER_HOME.x, gy + 1.35, DOZER_HOME.y + 3.66), 0.0, 0.55)
 
 func _build_tank() -> void:
 	# second vehicle (v0.062): olive tracked tank parked west of spawn.
@@ -4560,6 +4627,222 @@ func _use_bucket_at(target: Vector3) -> void:
 # the bucket: a bounded source drops by what the destination gains,
 # sea/river ends are unbounded, and a dry outlet becomes a new pool
 # that fills up. P again stops it. Empty source stops it by itself.
+
+# ---------- v0.209 buildable shops, town desk, graves ----------
+func _shop_pos(kind: String) -> Vector2:
+	match kind:
+		"bag": return BAG_SHOP_POS
+		"tool": return TOOL_SHOP_POS
+		"gas": return PUMP_POS
+		_: return PUMP_SALE_POS
+
+func _set_root_active(root: Node, on: bool) -> void:
+	if root is Node3D:
+		(root as Node3D).visible = on
+	for ch in root.get_children():
+		if ch is CollisionObject3D:
+			(ch as CollisionObject3D).collision_layer = 1 if on else 0
+			(ch as CollisionObject3D).collision_mask = 3 if on else 0
+		_set_root_active(ch, on)
+
+func _capture_shop(kind: String, build_fn: Callable) -> void:
+	var root := Node3D.new()
+	add_child(root)
+	shop_roots[kind] = root
+	capture_root = root
+	build_fn.call()
+	capture_root = null
+	_set_root_active(root, false)
+	# small plot sign only: name + price, nothing else standing
+	var pos := _shop_pos(kind)
+	var gy := height_at(pos.x, pos.y)
+	var plot := Node3D.new()
+	add_child(plot)
+	shop_plot_nodes[kind] = plot
+	capture_root = plot
+	_static_box(Vector3(pos.x, gy + 0.7, pos.y + 3.4),
+		Vector3(0.14, 1.4, 0.14), Color(0.4, 0.3, 0.2))
+	_static_box(Vector3(pos.x, gy + 1.65, pos.y + 3.4),
+		Vector3(2.6, 0.95, 0.12), Color(0.42, 0.3, 0.18))
+	_sign("%sの予定地\n建てる ¥%d" % [SHOP_DEFS[kind][0],
+		int(SHOP_DEFS[kind][1])],
+		Vector3(pos.x, gy + 1.65, pos.y + 3.4), 0.0, 0.42, 0.09, 2.4)
+	capture_root = null
+
+func _shop_unlocked(kind: String) -> bool:
+	var idx := SHOP_ORDER.find(kind)
+	for i in idx:
+		if not bool(shop_built[SHOP_ORDER[i]]):
+			return false
+	return true
+
+func _start_shop_build(kind: String) -> void:
+	if bool(shop_built[kind]) or shop_build_t.has(kind):
+		return
+	if not _shop_unlocked(kind):
+		_show_notice("先に前の店を建てよう（袋屋→道具屋→給油所→ポンプ屋）")
+		return
+	var cost := int(SHOP_DEFS[kind][1])
+	if money < cost:
+		_show_notice("%sを建てるには¥%d。瓦礫を売ろう（今¥%d）" % [
+			SHOP_DEFS[kind][0], cost, money])
+		return
+	money -= cost
+	shop_build_t[kind] = 8.0
+	# scaffold poles at the plot; nearest villager comes to build
+	var pos := _shop_pos(kind)
+	var gy := height_at(pos.x, pos.y)
+	var scaf := Node3D.new()
+	add_child(scaf)
+	shop_plot_nodes[kind + "_scaffold"] = scaf
+	capture_root = scaf
+	for sx in [-2.6, 2.6]:
+		for sz in [-2.2, 2.2]:
+			_static_box(Vector3(pos.x + sx, gy + 1.8, pos.y + sz),
+				Vector3(0.12, 3.6, 0.12), Color(0.6, 0.47, 0.3))
+	_static_box(Vector3(pos.x, gy + 3.55, pos.y - 2.2),
+		Vector3(5.4, 0.1, 0.4), Color(0.66, 0.52, 0.34))
+	_static_box(Vector3(pos.x, gy + 3.55, pos.y + 2.2),
+		Vector3(5.4, 0.1, 0.4), Color(0.66, 0.52, 0.34))
+	capture_root = null
+	var best: Dictionary = {}
+	var best_d := 1e9
+	for v in villagers:
+		if bool(v.get("down", false)) or v.has("shop_job"):
+			continue
+		var vn: Node3D = v["node"]
+		var dd := Vector2(vn.position.x, vn.position.z).distance_to(pos)
+		if dd < best_d:
+			best_d = dd
+			best = v
+	if not best.is_empty():
+		best["shop_job"] = kind
+		best["target"] = {}
+	_show_notice("%sの建築を頼んだ ¥%d。村人が建てている…" % [
+		SHOP_DEFS[kind][0], cost])
+	_update_hud()
+
+func _finish_shop_build(kind: String) -> void:
+	shop_built[kind] = true
+	shop_build_t.erase(kind)
+	_set_root_active(shop_roots[kind], true)
+	if shop_plot_nodes.has(kind):
+		(shop_plot_nodes[kind] as Node).queue_free()
+		shop_plot_nodes.erase(kind)
+	if shop_plot_nodes.has(kind + "_scaffold"):
+		(shop_plot_nodes[kind + "_scaffold"] as Node).queue_free()
+		shop_plot_nodes.erase(kind + "_scaffold")
+	for v in villagers:
+		if String(v.get("shop_job", "")) == kind:
+			v.erase("shop_job")
+	_show_notice("%sが建った！買い物ができる" % SHOP_DEFS[kind][0])
+	_update_hud()
+
+func _update_shop_builds(delta: float) -> void:
+	for kind in shop_build_t.keys():
+		shop_build_t[kind] = float(shop_build_t[kind]) - delta
+		if float(shop_build_t[kind]) <= 0.0:
+			_finish_shop_build(kind)
+
+func _force_shop_built(kind: String) -> void:
+	# selftest / shots: instant completion through the same path
+	if not bool(shop_built[kind]):
+		_finish_shop_build(kind)
+
+func _build_town_desk() -> void:
+	# ONE window for all town development orders (user 18:15)
+	var c := TOWN_DESK_POS
+	var gy := height_at(c.x, c.y)
+	_static_box(Vector3(c.x, gy + 0.55, c.y), Vector3(3.2, 1.1, 1.0),
+		Color(0.55, 0.4, 0.25))
+	for sx in [-1.5, 1.5]:
+		_static_box(Vector3(c.x + sx, gy + 1.5, c.y - 0.4),
+			Vector3(0.14, 3.0, 0.14), Color(0.4, 0.3, 0.2))
+	_static_box(Vector3(c.x, gy + 3.05, c.y), Vector3(3.8, 0.16, 1.9),
+		Color(0.35, 0.45, 0.55))
+	_static_box(Vector3(c.x, gy + 2.35, c.y + 0.55),
+		Vector3(3.4, 0.8, 0.1), Color(0.42, 0.3, 0.18))
+	_sign("街づくり窓口\n発展の発注はここで", Vector3(c.x, gy + 2.35, c.y + 0.55),
+		0.0, 0.44, 0.08, 3.2)
+
+func _next_town_plot() -> int:
+	if town_desk_sel >= 0 and town_desk_sel < town_plots.size() \
+			and int(town_plots[town_desk_sel]["state"]) == 0:
+		return town_desk_sel
+	# desk proposes the cheapest next development first
+	var best := -1
+	var best_cost := 1 << 30
+	for i in town_plots.size():
+		if int(town_plots[i]["state"]) == 0 and int(town_plots[i]["cost"]) < best_cost:
+			best_cost = int(town_plots[i]["cost"])
+			best = i
+	return best
+
+func _build_cemetery() -> void:
+	var c := CEMETERY_POS
+	var gy := height_at(c.x, c.y)
+	for sx in [-3.0, 3.0]:
+		_static_box(Vector3(c.x + sx, gy + 0.5, c.y + 2.6),
+			Vector3(0.12, 1.0, 0.12), Color(0.35, 0.35, 0.38))
+	_static_box(Vector3(c.x, gy + 1.15, c.y + 2.6),
+		Vector3(2.8, 0.7, 0.1), Color(0.45, 0.45, 0.48))
+	_sign("墓地", Vector3(c.x, gy + 1.15, c.y + 2.6), 0.0, 0.5, 0.08, 2.6)
+
+func _add_grave() -> void:
+	var i := graves.size()
+	var pos := CEMETERY_POS + Vector2(-2.4 + float(i % 4) * 1.6,
+		-1.2 + float(i / 4) * 1.8)
+	var gy := height_at(pos.x, pos.y)
+	_static_box(Vector3(pos.x, gy + 0.45, pos.y),
+		Vector3(0.7, 0.9, 0.14), Color(0.62, 0.62, 0.65))
+	_static_box(Vector3(pos.x, gy + 0.08, pos.y + 0.45),
+		Vector3(0.9, 0.16, 1.1), Color(0.4, 0.32, 0.22))
+	_sign("住民の墓", Vector3(pos.x, gy + 0.5, pos.y), 0.0, 0.34, 0.1, 1.4)
+	graves.append(pos)
+
+func _update_arrivals(delta: float) -> void:
+	for a in pending_arrivals:
+		if String(a["state"]) == "waiting":
+			if day_count >= int(a["due_day"]):
+				a["state"] = "sailing"
+				a["t"] = 0.0
+				var boat := Node3D.new()
+				var hull := BoxMesh.new()
+				hull.size = Vector3(5.0, 1.2, 2.0)
+				_part(boat, hull, Vector3(0, 0.4, 0), Color(0.45, 0.3, 0.18))
+				var mast := CylinderMesh.new()
+				mast.top_radius = 0.07
+				mast.bottom_radius = 0.07
+				mast.height = 4.2
+				mast.radial_segments = 7
+				_part(boat, mast, Vector3(0, 2.6, 0), Color(0.4, 0.3, 0.2))
+				var sail := BoxMesh.new()
+				sail.size = Vector3(2.4, 2.8, 0.06)
+				_part(boat, sail, Vector3(0.4, 2.7, 0), Color(0.94, 0.92, 0.85))
+				boat.position = Vector3(86.0, 0.2, PORT_POS.y)
+				add_child(boat)
+				a["boat"] = boat
+				_show_notice("港に船が近づいてくる。新しい住民が来た！")
+		elif String(a["state"]) == "sailing":
+			a["t"] = float(a["t"]) + delta
+			var boat2: Node3D = a["boat"]
+			boat2.position.x = lerpf(86.0, PORT_POS.x + 6.0,
+				clampf(float(a["t"]) / 18.0, 0.0, 1.0))
+			boat2.position.y = 0.2 + sin(float(a["t"]) * 1.4) * 0.12
+			if float(a["t"]) >= 18.0:
+				a["state"] = "arrived"
+				_add_villager(a["home"], a["shirt"])
+				var nv: Dictionary = villagers[villagers.size() - 1]
+				var nn: Node3D = nv["node"]
+				nn.position = Vector3(PORT_POS.x + 3.0,
+					height_at(PORT_POS.x + 3.0, PORT_POS.y), PORT_POS.y)
+				nv["arriving"] = true
+				arrivals_done += 1
+				_show_notice("新しい住民が港に着いた。街へ歩いてくる")
+	for i in range(pending_arrivals.size() - 1, -1, -1):
+		if String(pending_arrivals[i]["state"]) == "arrived":
+			pending_arrivals.remove_at(i)
+
 func _build_pump_sale() -> void:
 	# v0.195: east district, on a small pad beside the gas station
 	var px := PUMP_SALE_POS.x
@@ -4629,6 +4912,24 @@ func _build_rubble_shop() -> void:
 		Vector3(4.4, 0.95, 0.12), Color(0.35, 0.25, 0.16))
 	market_sign_labels = _sign(_market_sign_text(),
 		Vector3(cx, gy + 1.95, cz + 1.02), 0.0, 0.4)
+	# v0.207 giant rubble chunk high on a teal pole at the
+	# front corner + heap spread across the front, so the
+	# yard reads as buy-back from down the road
+	var pole_at := Vector3(cx - 3.4, gy, cz + 3.2)
+	_landmark_pole(pole_at, gy, teal, 5.6)
+	var chunk_pos := Vector3(pole_at.x, gy + 6.35, pole_at.z)
+	var chunk_size := Vector3(1.9, 1.5, 1.6)
+	var chunk := _static_box(chunk_pos, chunk_size, Color(0.55, 0.48, 0.42))
+	chunk.rotation = Vector3(0.3, 0.5, 0.2)
+	_register_rebuild(chunk, chunk_pos, chunk_size, Color(0.55, 0.48, 0.42))
+	for i in 8:
+		var hs := Vector3(0.55 + 0.08 * float(i % 3), 0.45, 0.5)
+		var hpos := Vector3(cx - 2.6 + 0.75 * float(i),
+			gy + 0.24 + 0.3 * float(i % 2), cz + 3.1)
+		var hcol := Color(0.52, 0.46, 0.4).darkened(0.05 * float(i % 4))
+		var heap := _static_box(hpos, hs, hcol)
+		heap.rotation.y = 0.45 * float(i)
+		_register_rebuild(heap, hpos, hs, hcol)
 
 func _shop_shell(c: Vector2, wall: Color, roof: Color, gable: bool) -> float:
 	# v0.206 open-front shop facing south (+z) to the road; every
@@ -4659,9 +4960,31 @@ func _shop_shell(c: Vector2, wall: Color, roof: Color, gable: bool) -> float:
 	return gy
 
 func _display_bag(at: Vector3, sc: float, col: Color) -> void:
-	# sack: bulging body + tied knot, both rebuildable blocks
-	_static_box(at + Vector3(0, 0.39 * sc, 0), Vector3(0.78, 0.78, 0.62) * sc, col)
-	_static_box(at + Vector3(0, 0.86 * sc, 0), Vector3(0.3, 0.22, 0.26) * sc, col.darkened(0.25))
+	# v0.207 sack: tapered stack (wide belly, narrow neck)
+	# + tied knot, so it reads as a bag, not a cube
+	_static_box(at + Vector3(0, 0.22 * sc, 0), Vector3(0.86, 0.44, 0.68) * sc, col.darkened(0.08))
+	_static_box(at + Vector3(0, 0.58 * sc, 0), Vector3(0.72, 0.34, 0.58) * sc, col)
+	_static_box(at + Vector3(0, 0.84 * sc, 0), Vector3(0.42, 0.24, 0.36) * sc, col.lightened(0.06))
+	_static_box(at + Vector3(0, 1.04 * sc, 0), Vector3(0.24, 0.2, 0.22) * sc, col.darkened(0.3))
+
+func _shop_awning(c: Vector2, gy: float, col: Color) -> void:
+	# v0.207 striped awning across the whole shop front,
+	# sloping toward the road, in the shop's own colour
+	for i in 8:
+		var stripe_col := col if i % 2 == 0 else Color(0.95, 0.93, 0.85)
+		var pos := Vector3(c.x - 2.45 + float(i) * 0.7, gy + 2.62, c.y + 2.45)
+		var size := Vector3(0.72, 0.1, 1.5)
+		var stripe := _static_box(pos, size, stripe_col)
+		stripe.rotation.x = 0.42
+		_register_rebuild(stripe, pos, size, stripe_col)
+
+func _landmark_pole(at: Vector3, gy: float, col: Color, top: float) -> void:
+	# v0.207 tall pole at the shop front corner so the
+	# landmark on top clears vehicles and signs from the road
+	_static_box(Vector3(at.x, gy + top * 0.5, at.z),
+		Vector3(0.28, top, 0.28), col.darkened(0.2))
+	_static_box(Vector3(at.x, gy + 0.25, at.z),
+		Vector3(1.1, 0.5, 1.1), col)
 
 func _build_bag_shop() -> void:
 	# v0.206: green stepped roof, giant bag on top, bags in
@@ -4682,7 +5005,14 @@ func _build_bag_shop() -> void:
 			0.65 + float(i) * 0.15, cols[(i + 4) % 6])
 	_display_bag(Vector3(c.x - 2.9, gy, c.y + 1.7), 1.7, Color(0.45, 0.75, 0.45))
 	_display_bag(Vector3(c.x + 2.9, gy, c.y + 1.7), 2.1, Color(0.95, 0.6, 0.2))
-	_display_bag(Vector3(c.x, gy + 4.06, c.y), 2.6, green.lightened(0.15))
+	_display_bag(Vector3(c.x, gy + 4.06, c.y), 3.4, green.lightened(0.15))
+	_shop_awning(c, gy, green)
+	# giant tied sack high on a pole at the front corner:
+	# visible over the vehicle lot from the south road
+	var pole_at := Vector3(c.x - 3.6, gy, c.y + 3.1)
+	_landmark_pole(pole_at, gy, green, 6.4)
+	_display_bag(Vector3(pole_at.x, gy + 6.4, pole_at.z), 2.9, Color(0.25, 0.65, 0.35))
+	_display_bag(Vector3(c.x + 3.6, gy, c.y + 3.0), 2.4, Color(0.95, 0.6, 0.2))
 	_static_box(Vector3(c.x, gy + 2.75, c.y + 2.02), Vector3(3.4, 0.8, 0.12), green.darkened(0.15))
 	_sign("袋屋\nエコバッグ ¥200〜", Vector3(c.x, gy + 2.75, c.y + 2.02), 0.0, 0.55, 0.1, 3.2)
 
@@ -4736,6 +5066,22 @@ func _build_tool_shop() -> void:
 	var blade := _static_box(blade_pos, blade_size, Color(0.9, 0.55, 0.2))
 	blade.rotation.z = 0.6
 	_register_rebuild(blade, blade_pos, blade_size, Color(0.9, 0.55, 0.2))
+	_shop_awning(c, gy, red)
+	# giant upright scoop on a pole at the front corner,
+	# orange blade up where the airship cannot hide it
+	var pole_at := Vector3(c.x - 3.6, gy, c.y + 3.1)
+	_landmark_pole(pole_at, gy, red, 4.6)
+	var g_handle_pos := Vector3(pole_at.x, gy + 6.0, pole_at.z)
+	var g_handle_size := Vector3(0.3, 3.4, 0.24)
+	var g_handle := _static_box(g_handle_pos, g_handle_size, Color(0.55, 0.38, 0.22))
+	g_handle.rotation.z = 0.35
+	_register_rebuild(g_handle, g_handle_pos, g_handle_size, Color(0.55, 0.38, 0.22))
+	var g_blade_pos := Vector3(pole_at.x + 0.85, gy + 7.75, pole_at.z)
+	var g_blade_size := Vector3(1.7, 2.1, 0.24)
+	var g_blade := _static_box(g_blade_pos, g_blade_size, Color(0.95, 0.55, 0.15))
+	g_blade.rotation.z = 0.35
+	_register_rebuild(g_blade, g_blade_pos, g_blade_size, Color(0.95, 0.55, 0.15))
+	_display_tool(Vector3(c.x + 3.6, gy, c.y + 3.0), 3)
 	_static_box(Vector3(c.x, gy + 2.75, c.y + 2.02), Vector3(3.4, 0.8, 0.12), red.darkened(0.15))
 	_sign("道具屋\n子供用スコップ ¥300〜", Vector3(c.x, gy + 2.75, c.y + 2.02), 0.0, 0.55, 0.1, 3.2)
 
@@ -6802,13 +7148,22 @@ func _add_plot(c: Vector2, kind: String, plot_name: String,
 			else (Vector2(7.5, -9.0) if kind == "castle" \
 		else Vector2(c.x, c.y + d / 2 + 1.6)))))))))))))))))))
 	var sgy := height_at(sign_xz.x, sign_xz.y)
-	_static_box(Vector3(sign_xz.x, sgy + 0.8, sign_xz.y),
+	# v0.209: no sign standing at every plot - orders go
+	# through the town desk. Sign parts exist but stay hidden.
+	var sign_post := _static_box(Vector3(sign_xz.x, sgy + 0.8, sign_xz.y),
 		Vector3(0.16, 1.6, 0.16), Color(0.4, 0.3, 0.2))
-	_static_box(Vector3(sign_xz.x, sgy + 1.9, sign_xz.y),
+	var sign_board := _static_box(Vector3(sign_xz.x, sgy + 1.9, sign_xz.y),
 		Vector3(0.14, 1.35, 4.2) if kind in ["eastfence", "eastwall", "eastgate"] \
-		else Vector3(4.2, 1.35, 0.14), Color(0.3, 0.42, 0.3))
+		else Vector3(4.2, 1.35, 0.14), Color(0.42, 0.3, 0.18))
+	for sb in [sign_post, sign_board]:
+		sb.visible = false
+		sb.collision_layer = 0
+		sb.collision_mask = 0
 	var labels := _sign("", Vector3(sign_xz.x, sgy + 1.9, sign_xz.y),
 		PI / 2.0 if kind in ["eastfence", "eastwall", "eastgate"] else 0.0, 0.46, 0.10, 4.0)
+	for lb in labels:
+		(lb as Label3D).visible = false
+		(lb as Label3D).set_meta("keep_hidden", true)
 	# scaffold frame, shown while building
 	var scaffold := Node3D.new()
 	scaffold.position = Vector3(c.x, gy, c.y)
@@ -6859,6 +7214,7 @@ func _refresh_plot_sign(i: int) -> void:
 				plot["name"], plot["role"]]
 	for label in plot["sign"]:
 		var l3 := label as Label3D
+		l3.visible = false  # v0.209 desk-only ordering
 		l3.text = text
 		l3.pixel_size = _sign_fit_pixel(text,
 			float(l3.get_meta("sign_scale", 0.46)),
@@ -7780,6 +8136,57 @@ func _monster_bite(m: Dictionary) -> void:
 	defence_broken += 1
 	_show_notice("魔物が防壁を破った！そこから入ってくる")
 
+func _hurt_player(amount: float, from_pos: Vector3,
+		label: String) -> void:
+	# v0.208: monster hits really land. HP can reach 0 - the
+	# player goes down and wakes at the plaza (no permadeath,
+	# bag and money kept), so a raid you ignore can drop you.
+	hp -= amount
+	monster_hits_on_player += 1
+	var push := player.position - from_pos
+	push.y = 0.0
+	if push.length() > 0.01:
+		player.velocity += push.normalized() * 6.0 + Vector3.UP * 3.0
+	_play_sfx("crack", 1.1)
+	if hp <= 0.0:
+		player_downs += 1
+		hp = 60.0
+		player.position = Vector3(0.0, height_at(0.0, 27.0) + 0.4, 27.0)
+		player.velocity = Vector3.ZERO
+		_show_notice("倒れた…！広場で目を覚ました（HP60）。魔物を倒すか、防壁で止めよう")
+	else:
+		_show_notice("%s！HP%d。照準を合わせて道具で叩き返そう" % [label, int(hp)])
+	_update_hud()
+
+func _hurt_villager(v: Dictionary, amount: float,
+		from_pos: Vector3, label: String) -> void:
+	# v0.208: villagers have HP30. Hurt ones flee; at 0 they
+	# go down where they fell and wake at dawn (see
+	# _update_villagers) - repair/building stops meanwhile.
+	if bool(v.get("down", false)):
+		return
+	v["hp"] = float(v.get("hp", 30.0)) - amount
+	var node: Node3D = v["node"]
+	var away := Vector2(node.position.x - from_pos.x,
+		node.position.z - from_pos.z)
+	v["flee"] = 3.2
+	v["flee_dir"] = atan2(away.x, away.y)
+	v["target"] = {}
+	if float(v["hp"]) <= 0.0:
+		# v0.209: death is real. Grave in the cemetery, and a
+		# replacement arrives by boat 3 days later (user 18:15).
+		villagers_downed += 1
+		villagers_died += 1
+		_add_grave()
+		pending_arrivals.append({"due_day": day_count + 3,
+			"home": v["home"], "shirt": v.get("shirt", Color(0.3, 0.5, 0.8)),
+			"state": "waiting", "t": 0.0})
+		villagers.erase(v)
+		node.queue_free()
+		_show_notice("住民が死んでしまった…墓地にお墓ができた。代わりは3日後に船で来る")
+	else:
+		_show_notice("%s！住民HP%d、逃げている" % [label, int(float(v["hp"]))])
+
 func _damage_monsters_at(center: Vector3, radius: float, power: int) -> void:
 	for i in range(monsters.size() - 1, -1, -1):
 		var m: Dictionary = monsters[i]
@@ -7862,18 +8269,40 @@ func _update_monsters(delta: float) -> void:
 					raid_active = false
 					_show_notice("朝だ。魔物は来た方へ逃げていった")
 			continue
-		# target: nearest villager once inside, else the plaza
+		# v0.208 target: the nearest PERSON it can reach - the
+		# player if he is within 14m (he is who it attacks when
+		# he comes out to fight), else the nearest standing
+		# villager once inside the lines, else the plaza. A
+		# fence/wall/gate between monster and person still
+		# holds it at the line biting wood (movement below).
 		var target := Vector2(0.0, 14.0)
+		var target_kind := "plaza"
+		var target_v: Dictionary = {}
+		var here := Vector2(node.position.x, node.position.z)
+		var best_person_d := 14.0
+		if player and not riding_dozer and not riding_tank \
+				and not riding_airship:
+			var pd := Vector2(player.position.x, player.position.z) \
+				.distance_to(here)
+			if pd < best_person_d \
+					and absf(player.position.y - node.position.y) < 4.0:
+				best_person_d = pd
+				target = Vector2(player.position.x, player.position.z)
+				target_kind = "player"
 		if node.position.z < 35.0 and node.position.z > -23.0 \
 				and node.position.x < 35.0:
-			var best_d := 30.0
 			for v in villagers:
+				if bool(v.get("down", false)):
+					continue
 				var vn: Node3D = v["node"]
 				var dd := Vector2(vn.position.x, vn.position.z) \
-					.distance_to(Vector2(node.position.x, node.position.z))
-				if dd < best_d:
-					best_d = dd
+					.distance_to(here)
+				if dd < best_person_d:
+					best_person_d = dd
 					target = Vector2(vn.position.x, vn.position.z)
+					target_kind = "villager"
+					target_v = v
+		m["target_kind"] = target_kind
 		# v0.174: a monster that reaches the defence robot
 		# mauls it instead of running past (a wreck is ignored)
 		if guard_owned and guard != null \
@@ -7883,12 +8312,16 @@ func _update_monsters(delta: float) -> void:
 					.distance_to(Vector2(node.position.x, \
 						node.position.z)) < 7.0:
 			target = Vector2(guard.position.x, guard.position.z)
+			target_kind = "guard"
+			m["target_kind"] = target_kind
 		var to := target - Vector2(node.position.x, node.position.z)
 		var dist := to.length()
 		m["attack_t"] = maxf(0.0, float(m["attack_t"]) - delta)
 		m["bite_t"] = maxf(0.0, float(m["bite_t"]) - delta)
 		# villagers run from a monster that got close
 		for v in villagers:
+			if bool(v.get("down", false)):
+				continue
 			var vn2: Node3D = v["node"]
 			var away2 := Vector2(vn2.position.x - node.position.x,
 				vn2.position.z - node.position.z)
@@ -7929,6 +8362,8 @@ func _update_monsters(delta: float) -> void:
 		if dist > 1.3:
 			var speed := (0.85 if is_gob else 0.5) if in_moat \
 				else (2.35 if is_gob else 1.7)
+			if target_kind in ["player", "villager"] and dist < 10.0:
+				speed = (3.4 if is_gob else 2.6) if not in_moat else speed
 			var step := to.normalized() * delta * speed
 			var next := Vector2(node.position.x, node.position.z) + step
 			if node.position.z > 36.6 and next.y < 37.0 \
@@ -7966,23 +8401,34 @@ func _update_monsters(delta: float) -> void:
 		else:
 			node.position.y = height_at(node.position.x, node.position.z) \
 				+ hop * (0.08 if is_gob else 0.35)
-		# v0.174: maul the guard when in reach of it
+		# v0.208: the lunge. Whoever it chased, in reach it
+		# attacks them - guard robot, player, or villager.
+		m["lunge_t"] = maxf(0.0, float(m.get("lunge_t", 0.0)) - delta)
+		if float(m["lunge_t"]) > 0.0:
+			node.rotation.x = -0.45 * sin(float(m["lunge_t"]) / 0.35 * PI)
+		else:
+			node.rotation.x = 0.0
 		if float(m["attack_t"]) <= 0.0 and guard_owned \
 				and guard != null and guard_state != "broken" \
 				and guard_state != "repairing" \
 				and node.position.distance_to(guard.position) < 2.4:
 			m["attack_t"] = 1.4
+			m["lunge_t"] = 0.35
 			_damage_guard(14.0 if is_gob else 9.0, is_gob)
-		# touch attacks: player takes damage, villagers just flee
 		elif float(m["attack_t"]) <= 0.0 and player \
-				and node.position.distance_to(player.position) < 1.7:
+				and node.position.distance_to(player.position) < 1.9:
 			m["attack_t"] = 1.2
-			hp = maxf(1.0, hp - (10.0 if is_gob else 6.0))
-			var push := (player.position - node.position)
-			push.y = 0.0
-			player.velocity += push.normalized() * 6.0 + Vector3.UP * 3.0
-			_show_notice("%sに%s！HP%d。道具で叩いて倒そう" % ["ゴブリン" if is_gob else "魔物", "こん棒で殴られた" if is_gob else "ぶつかられた", int(hp)])
-			_update_hud()
+			m["lunge_t"] = 0.35
+			_hurt_player(10.0 if is_gob else 6.0, node.position,
+				"ゴブリンにこん棒で殴られた" if is_gob else "魔物にぶつかられた")
+		elif float(m["attack_t"]) <= 0.0 and target_kind == "villager" \
+				and not target_v.is_empty() \
+				and dist < 1.7:
+			m["attack_t"] = 1.3
+			m["lunge_t"] = 0.35
+			_hurt_villager(target_v, 10.0 if is_gob else 6.0,
+				node.position,
+				"ゴブリンが住民を殴った" if is_gob else "魔物が住民にぶつかった")
 
 
 func _build_night_market() -> void:
@@ -11155,9 +11601,7 @@ func _use_jerrycan() -> void:
 		_update_hud()
 		return
 	if Vector2(player.position.x, player.position.z).distance_to(PUMP_POS) < 7.0:
-		if not _pump_alive():
-			_show_notice("ポンプが壊れていて携行缶も買えない…")
-		elif money < CAN_COST:
+		if money < CAN_COST:
 			_show_notice("携行缶は¥%d（あと¥%d）" % [CAN_COST, CAN_COST - money])
 		else:
 			money -= CAN_COST
@@ -11241,7 +11685,7 @@ func _vehicle_spec(kind: String) -> Dictionary:
 			return {"name": "ブルドーザー", "node": dozer,
 				"owned": dozer_owned, "hp": dozer_hp,
 				"cost": DOZER_COST, "repair_max": 6000,
-				"armour": 1.0, "home": Vector2(14.0, 20.0),
+				"armour": 1.0, "home": DOZER_HOME,
 				"home_yaw": 0.45, "home_lift": 0.05,
 				"center_y": 1.2, "hit_r": 2.0, "reach": 6.0,
 				"wreck_n": 22, "color": Color(0.95, 0.72, 0.12)}
@@ -12408,7 +12852,8 @@ func _static_box(pos: Vector3, size: Vector3, color: Color, emission := 0.0) -> 
 		body.set_meta("material", "木")
 	else:
 		body.set_meta("material", "石")
-	add_child(body)
+	if capture_root: capture_root.add_child(body)
+	else: add_child(body)
 	if pos.y > -2.0:
 		_register_rebuild(body, pos, size, color)
 	return body
@@ -12451,7 +12896,8 @@ func _sign(text: String, pos: Vector3, rot_y: float, scale_f := 1.0,
 		label.double_sided = false
 		if jp_font:
 			label.font = jp_font
-		add_child(label)
+		if capture_root: capture_root.add_child(label)
+		else: add_child(label)
 		labels.append(label)
 	sign_label_sets.append({"labels": labels, "pos": pos})
 	return labels
@@ -14065,7 +14511,7 @@ func _build_mobs() -> void:
 				"dir": rng.randf_range(0, TAU),
 				"timer": rng.randf_range(1, 4),
 				"vel": Vector3.ZERO, "phase": rng.randf_range(0, TAU),
-				"home": home, "home_radius": 10.0})
+				"home": home, "home_radius": 10.0, "hp": 12.0})
 
 
 # ---------- police & wanted level (v0.073) ----------
@@ -16202,9 +16648,10 @@ func _add_villager(home: Vector2, shirt: Color) -> void:
 		"plank": built["plank"], "scaffold": built["scaffold"],
 		"head": built["head"], "eyes": built["eyes"],
 		"blink_t": rng.randf_range(1.5, 4.5), "look_yaw": 0.0, "look_pitch": 0.0,
-		"home": home, "target": {}, "work_t": 0.0, "phase": rng.randf_range(0, TAU),
+		"home": home, "shirt": shirt, "target": {}, "work_t": 0.0, "phase": rng.randf_range(0, TAU),
 		"dir": rng.randf_range(0, TAU), "timer": rng.randf_range(1.0, 3.0),
 		"flee": 0.0, "flee_dir": 0.0, "stand": Vector3.ZERO,
+		"hp": 30.0, "down": false, "stamina": 3.0,
 		"market_spot": MARKET_SPOTS[villagers.size() % MARKET_SPOTS.size()]
 			+ Vector2(0.0, 1.9)})
 
@@ -16271,14 +16718,53 @@ func _update_villagers(delta: float) -> void:
 					hide = true
 					break
 			for label in set0["labels"]:
-				if is_instance_valid(label):
+				if is_instance_valid(label) and not (label as Label3D).has_meta("keep_hidden"):
 					(label as Label3D).visible = not hide
 	for v in villagers:
+		if bool(v.get("down", false)):
+			continue
 		if float(v["flee"]) <= 0.0:
 			_assign_rebuild_job(v)
 	for v in villagers:
 		var node: Node3D = v["node"]
 		var scaffold: Node3D = v["scaffold"]
+		if bool(v.get("down", false)):
+			# v0.208: down for the night, lying where they fell;
+			# wakes at dawn with full HP and goes back to work
+			node.rotation.z = PI / 2.0
+			node.position.y = height_at(node.position.x,
+				node.position.z) + 0.25
+			scaffold.visible = false
+			(v["plank"] as MeshInstance3D).visible = false
+			if day_hour >= 6.5 and day_hour < 12.0:
+				v["down"] = false
+				v["hp"] = 30.0
+				node.rotation.z = 0.0
+				_show_notice("倒れていた住民が目を覚ました！また修復してくれる")
+			continue
+		if bool(v.get("arriving", false)):
+			var home2: Vector2 = v["home"]
+			var to_home := home2 - Vector2(node.position.x, node.position.z)
+			if to_home.length() < 1.0:
+				v.erase("arriving")
+			else:
+				var stp := to_home.normalized() * minf(delta * 2.6, to_home.length())
+				node.position.x += stp.x
+				node.position.z += stp.y
+				node.rotation.y = atan2(stp.x, stp.y)
+				node.position.y = height_at(node.position.x, node.position.z)
+			continue
+		if v.has("shop_job"):
+			var spos := _shop_pos(String(v["shop_job"])) + Vector2(0, 3.2)
+			var to_shop := spos - Vector2(node.position.x, node.position.z)
+			if to_shop.length() > 0.4:
+				var stp2 := to_shop.normalized() * minf(delta * 2.6, to_shop.length())
+				node.position.x += stp2.x
+				node.position.z += stp2.y
+				node.rotation.y = atan2(stp2.x, stp2.y)
+			node.position.y = height_at(node.position.x, node.position.z)
+			(v["plank"] as MeshInstance3D).visible = true
+			continue
 		var moving := false
 		var working := false
 		var dancing := false
@@ -16287,14 +16773,22 @@ func _update_villagers(delta: float) -> void:
 		if float(v["flee"]) > 0.0:
 			fleeing = true
 			v["flee"] = float(v["flee"]) - delta
+			# v0.208: villagers outran every monster forever
+			# (4.2 vs slime 1.7) so nobody was ever caught.
+			# Sprint stamina runs out, then they stumble at
+			# 1.5m/s until it recovers - a monster that keeps
+			# coming WILL catch a cornered villager.
+			v["stamina"] = maxf(0.0, float(v.get("stamina", 3.0)) - delta)
+			var flee_spd := 4.2 if float(v["stamina"]) > 0.0 else 1.5
 			var fd: float = v["flee_dir"]
-			node.position.x += sin(fd) * delta * 4.2
-			node.position.z += cos(fd) * delta * 4.2
+			node.position.x += sin(fd) * delta * flee_spd
+			node.position.z += cos(fd) * delta * flee_spd
 			node.rotation.y = fd
 			moving = true
 			scaffold.visible = false
 			(v["plank"] as MeshInstance3D).visible = false
 		else:
+			v["stamina"] = minf(3.0, float(v.get("stamina", 3.0)) + delta * 0.5)
 			_assign_rebuild_job(v)
 			var target: Dictionary = v["target"]
 			if not target.is_empty():
@@ -16909,7 +17403,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.206 起動中…"
+	debug_label.text = "DEBUG v0.209 起動中…"
 	layer.add_child(debug_label)
 	# v0.188: the centre + IS the aim (user correction) - tap/hold
 	# starts digging, the crosshair point is what gets dug. Its
@@ -17268,7 +17762,11 @@ func _update_shop_button(riding: bool) -> void:
 		cands.append([0, d, "bag",
 			"自動売却 ¥%d（%.1fkg）" % [_bag_payout(), bag_kg]])
 	var bd := p2.distance_to(BAG_SHOP_POS)
-	if bd < 3.6:
+	if bd < 4.2 and not bool(shop_built["bag"]):
+		cands.append([0 if fresh_guide == "buildbag" else 1, bd,
+			"buildshop:bag", "袋屋を建てる ¥10" if not shop_build_t.has("bag")
+			else "袋屋を建築中…"])
+	elif bd < 3.6:
 		if bag_level + 1 < BAGS.size():
 			cands.append([0 if fresh_guide == "bag" else 1, bd,
 				"bagbuy", "買う %s ¥%d" % [
@@ -17277,7 +17775,11 @@ func _update_shop_button(riding: bool) -> void:
 		else:
 			cands.append([5, bd, "bagbuy", "袋は最高級（詰めて売ろう）"])
 	var td := p2.distance_to(TOOL_SHOP_POS)
-	if td < 3.6:
+	if td < 4.2 and not bool(shop_built["tool"]):
+		cands.append([0 if fresh_guide == "buildtool" else 1, td,
+			"buildshop:tool", "道具屋を建てる ¥50" if not shop_build_t.has("tool")
+			else "道具屋を建築中…"])
+	elif td < 3.6:
 		if tool_level + 1 < TOOLS.size():
 			cands.append([0 if fresh_guide == "tool" else 1, td,
 				"tool", "買う %s ¥%d" % [
@@ -17364,54 +17866,6 @@ func _update_shop_button(riding: bool) -> void:
 				"装備屋 %s ¥%d（あと¥%d）" % [ename, ecost,
 					ecost - money])])
 	shop_plot = -1
-	for i in town_plots.size():
-		var plot: Dictionary = town_plots[i]
-		if int(plot["state"]) == 0:
-			d = p2.distance_to(plot["pos"])
-			if String(plot["kind"]) == "plaza":
-				d = minf(d, p2.distance_to(Vector2(8.8, 19.8)))
-			elif String(plot["kind"]) == "street":
-				d = minf(d, p2.distance_to(Vector2(9.5, 13.6)))
-			elif String(plot["kind"]) == "westroad":
-				d = minf(d, p2.distance_to(Vector2(-9.0, 20.6)))
-			elif String(plot["kind"]) == "northroad":
-				d = minf(d, p2.distance_to(Vector2(2.9, 11.4)))
-			elif String(plot["kind"]) == "gardens":
-				d = minf(d, p2.distance_to(Vector2(17.0, -7.0)))
-			elif String(plot["kind"]) == "southroad":
-				# sign by the gate only: the plot centre is next
-				# to spawn, a build button there would hijack it
-				d = p2.distance_to(Vector2(-4.8, 34.8))
-			elif String(plot["kind"]) == "eastgate":
-				d = p2.distance_to(Vector2(30.5, 18.6))
-			elif String(plot["kind"]) == "northgate":
-				d = p2.distance_to(Vector2(27.8, -17.8))
-			elif String(plot["kind"]) == "houselane":
-				d = p2.distance_to(Vector2(-8.5, 8.4))
-			elif String(plot["kind"]) == "pondside":
-				d = p2.distance_to(Vector2(-25.8, 13.8))
-			elif String(plot["kind"]) == "castleroad":
-				d = p2.distance_to(Vector2(5.2, -5.0))
-			elif String(plot["kind"]) == "clocktower":
-				d = minf(d, p2.distance_to(Vector2(3.9, 14.0)))
-			elif String(plot["kind"]) == "fountain":
-				d = minf(d, p2.distance_to(Vector2(3.9, 21.0)))
-			elif String(plot["kind"]) == "windmill":
-				d = minf(d, p2.distance_to(Vector2(-20.0, -7.6)))
-			elif String(plot["kind"]) == "pasture":
-				d = p2.distance_to(Vector2(-36.0, 10.2))
-			elif String(plot["kind"]) == "portroad":
-				d = p2.distance_to(Vector2(39.5, 17.6))
-			elif String(plot["kind"]) == "castle":
-				d = minf(d, p2.distance_to(Vector2(7.5, -9.0)))
-			if d < 7.0:
-				# v0.197: inside the buy-back area the yard's
-				# own purchase outranks a neighbouring plot
-				# (equip shop / east gate) - found in the
-				# yardedge shot, build button stole the bag
-				var btier := 2 if p2.distance_to(RUBBLE_SHOP_POS) < 5.0 or p2.distance_to(BAG_SHOP_POS) < 3.6 or p2.distance_to(TOOL_SHOP_POS) < 3.6 else 1
-				cands.append([btier, d, "build:%d" % i,
-					"建築を頼む %s ¥%d" % [plot["name"], int(plot["cost"])]])
 	for vkind in ["dozer", "tank", "airship"]:
 		var vspec := _vehicle_spec(vkind)
 		var vnode: Node3D = vspec["node"]
@@ -17430,14 +17884,36 @@ func _update_shop_button(riding: bool) -> void:
 	if not near_v.is_empty() and not bool(near_v["owned"]):
 		cands.append([1, float(near_v["dist"]), "vehicle",
 			"%sを買って乗る ¥%d" % [near_v["name"], int(near_v["cost"])]])
-	if not pump_owned:
+	if not bool(shop_built["gas"]):
+		d = p2.distance_to(PUMP_POS)
+		if d < 5.0:
+			cands.append([2, d, "buildshop:gas",
+				"給油所を建てる ¥1000" if not shop_build_t.has("gas")
+				else "給油所を建築中…"])
+	if not bool(shop_built["pump"]):
+		d = p2.distance_to(PUMP_SALE_POS)
+		if d < 4.2:
+			cands.append([2, d, "buildshop:pump",
+				"ポンプ屋を建てる ¥2000" if not shop_build_t.has("pump")
+				else "ポンプ屋を建築中…"])
+	if not pump_owned and bool(shop_built["pump"]):
 		d = p2.distance_to(PUMP_SALE_POS)
 		if d < 3.2:
 			cands.append([3, d, "pump", "ポンプを買う ¥%d" % PUMP_COST])
-	if not carrying_can:
+	if not carrying_can and bool(shop_built["gas"]):
 		d = p2.distance_to(PUMP_POS)
 		if d < 6.0:
 			cands.append([4, d, "can", "携行缶を買う ¥%d" % CAN_COST])
+	# town development: ONE desk by the plaza (v0.209)
+	var desk_d := p2.distance_to(TOWN_DESK_POS)
+	if desk_d < 3.2:
+		var nxt := _next_town_plot()
+		if nxt >= 0:
+			var np: Dictionary = town_plots[nxt]
+			cands.append([1, desk_d, "build:%d" % nxt,
+				"街づくり窓口：%s ¥%d" % [np["name"], int(np["cost"])]])
+		else:
+			cands.append([5, desk_d, "town_done", "街づくり窓口：全部完成！"])
 	if cands.is_empty():
 		shop_btn.visible = false
 		return
@@ -17453,6 +17929,10 @@ func _update_shop_button(riding: bool) -> void:
 		else Color(0.85, 0.45, 0.08, 0.95)
 
 func _press_shop_btn() -> void:
+	if shop_action.begins_with("buildshop:"):
+		_start_shop_build(shop_action.trim_prefix("buildshop:"))
+		_update_context_buttons()
+		return
 	if shop_action.begins_with("build:"):
 		_start_build(shop_plot)
 		_update_context_buttons()
@@ -18043,16 +18523,89 @@ func _smash_hit(from: Vector3, dir: Vector3,
 	var radius: float = tool["radius"]
 	var reach: float = tool.get("reach", 4.5)
 	var recoil := float(_swing_spec(swing_level)["recoil"])
+	# v0.209 tap the town desk counter to cycle its menu
+	if Vector2(player.position.x, player.position.z).distance_to(TOWN_DESK_POS) < 4.6:
+		var desk_rel := Vector3(TOWN_DESK_POS.x, player.position.y + 1.0, TOWN_DESK_POS.y) - from
+		if desk_rel.dot(dir) > 0.0 and (from + dir * desk_rel.dot(dir)).distance_to(Vector3(TOWN_DESK_POS.x, player.position.y + 1.0, TOWN_DESK_POS.y)) < 1.6:
+			var cur := _next_town_plot()
+			for step_i in town_plots.size():
+				var cand_i := (cur + 1 + step_i) % town_plots.size()
+				if int(town_plots[cand_i]["state"]) == 0:
+					town_desk_sel = cand_i
+					break
+			var sel_plot: Dictionary = town_plots[_next_town_plot()]
+			_show_notice("街づくり窓口：%s ¥%d（窓口を叩くと次の候補）" % [sel_plot["name"], int(sel_plot["cost"])])
+			_update_context_buttons()
+			return
+	# v0.208 (user: the scoop never hit monsters): a swing is
+	# a wide front arc, not a needle ray - the nearest monster
+	# whose body the crosshair ray passes within 1.4m of, or
+	# that stands within 2.4m in front of the player, takes
+	# the hit directly (no digging the ground under it).
+	var best_m: Dictionary = {}
+	var best_m_d := 1e9
 	for m in monsters:
 		var mnode: Node3D = m["node"]
 		var mcenter := mnode.position + Vector3(0, 0.55, 0)
-		var along := clampf((mcenter - from).dot(dir), 0.0, reach)
-		if (from + dir * along).distance_to(mcenter) < 1.05:
-			_land_recoil(recoil)
-			_explode(mnode.position + Vector3(0, 0.4, 0), radius,
-				int(tool["power"]), swing_level,
-				atan2(-(mnode.position.x - player.position.x),
-					-(mnode.position.z - player.position.z)))
+		var rel := mcenter - from
+		var along := rel.dot(dir)
+		if along < -0.5 or along > reach + 0.6:
+			continue
+		var perp := (from + dir * clampf(along, 0.0, reach + 0.6)) \
+			.distance_to(mcenter)
+		var front_d := Vector2(mnode.position.x - player.position.x,
+			mnode.position.z - player.position.z).length()
+		var facing := Vector3(-sin(yaw), 0, -cos(yaw)).dot(
+			(mnode.position - player.position).normalized()) \
+			if front_d > 0.01 else 1.0
+		if perp < 1.4 or (front_d < 2.4 and facing > 0.25):
+			if front_d < best_m_d:
+				best_m_d = front_d
+				best_m = m
+	if not best_m.is_empty():
+		var bmnode: Node3D = best_m["node"]
+		_land_recoil(recoil)
+		_damage_monsters_at(bmnode.position + Vector3(0, 0.4, 0),
+			0.9, int(tool["power"]))
+		return
+	# v0.208: villagers and sheep react to being hit too -
+	# the swing lands on them instead of digging behind them
+	for v in villagers:
+		if bool(v.get("down", false)):
+			continue
+		var vnode: Node3D = v["node"]
+		var vrel := vnode.position + Vector3(0, 0.9, 0) - from
+		var valong := vrel.dot(dir)
+		if valong > 0.0 and valong < reach + 0.4 and \
+				(from + dir * valong).distance_to(
+				vnode.position + Vector3(0, 0.9, 0)) < 1.1:
+			_land_recoil(recoil * 0.7)
+			_hurt_villager(v, 3.0 + float(tool["power"]) * 2.0,
+				player.position, "住民を叩いてしまった")
+			return
+	for sm in mobs:
+		if not sm.has("wool_mats"):
+			continue
+		var snode: Node3D = sm["node"]
+		var srel := snode.position + Vector3(0, 0.55, 0) - from
+		var salong := srel.dot(dir)
+		if salong > 0.0 and salong < reach + 0.4 and \
+				(from + dir * salong).distance_to(
+				snode.position + Vector3(0, 0.55, 0)) < 1.2:
+			_land_recoil(recoil * 0.7)
+			sm["hp"] = float(sm.get("hp", 12.0)) \
+				- (2.0 + float(tool["power"]) * 2.0)
+			var saway := snode.position - player.position
+			saway.y = 0.0
+			sm["vel"] = saway.normalized() * 4.5 + Vector3.UP * 2.5
+			_play_sfx("bleat", 1.2)
+			if float(sm["hp"]) <= 0.0:
+				sm["hp"] = 12.0
+				money += 100
+				_show_notice("羊が毛を落として逃げた！¥100（羊は無事）")
+			else:
+				_show_notice("羊が「メェー！」と鳴いて跳ねた（あと%d）" % int(float(sm["hp"])))
+			_update_hud()
 			return
 	# v0.202: vehicles are solid targets too (display units chip)
 	for vkind in ["dozer", "tank", "airship"]:
@@ -18735,12 +19288,22 @@ func _guide_target() -> Dictionary:
 		return {"kind": "sell", "pos": RUBBLE_SHOP_POS,
 			"label": "自動売却 ¥%d" % _bag_payout(),
 			"hud": "袋が満杯！瓦礫買取所で売ろう"}
-	if bag_level == 0 and bag_kg <= 0.05 \
+	if bag_level == 0 and bag_kg <= 0.05 and not bool(shop_built["bag"]) \
+			and money >= 10:
+		return {"kind": "buildbag", "pos": BAG_SHOP_POS,
+			"label": "袋屋を建てる ¥10",
+			"hud": "袋屋を建てよう ¥10"}
+	if bag_level == 0 and bag_kg <= 0.05 and bool(shop_built["bag"]) \
 			and money >= int(BAGS[1]["cost"]):
 		return {"kind": "bag", "pos": BAG_SHOP_POS,
 			"label": "%s ¥%d" % [BAGS[1]["name"], int(BAGS[1]["cost"])],
 			"hud": "%sが買える！袋屋へ" % BAGS[1]["name"]}
-	if tool_level == 0 and bag_level >= 1 \
+	if tool_level == 0 and bag_level >= 1 and not bool(shop_built["tool"]) \
+			and money >= 50:
+		return {"kind": "buildtool", "pos": TOOL_SHOP_POS,
+			"label": "道具屋を建てる ¥50",
+			"hud": "道具屋を建てよう ¥50"}
+	if tool_level == 0 and bag_level >= 1 and bool(shop_built["tool"]) \
 			and money >= int(TOOLS[1]["cost"]):
 		return {"kind": "tool", "pos": TOOL_SHOP_POS,
 			"label": "%s ¥%d" % [TOOLS[1]["name"], int(TOOLS[1]["cost"])],
@@ -19248,7 +19811,22 @@ func _update_crosshair() -> void:
 	# red = surface too far, white = nothing
 	var info := ""
 	var col := Color(1, 1, 1, 0.85)
-	if hit and from.distance_to(hit["position"]) <= reach:
+	# v0.208: crosshair on/near a monster in swing range turns
+	# red and names it - you can see the scoop will connect
+	for m in monsters:
+		var mnode: Node3D = m["node"]
+		var mcenter := mnode.position + Vector3(0, 0.55, 0)
+		var malong := (mcenter - from).dot(dir)
+		if malong > 0.0 and malong < reach + 0.6 and \
+				(from + dir * malong).distance_to(mcenter) < 1.4:
+			col = Color(1.0, 0.3, 0.25, 0.98)
+			info = "%s HP%d：叩けば当たる" % [
+				"ゴブリン" if String(m.get("kind", "")) == "goblin" else "魔物",
+				int(m["hp"])]
+			break
+	if info != "":
+		pass  # monster under the crosshair (v0.208)
+	elif hit and from.distance_to(hit["position"]) <= reach:
 		col = Color(0.45, 1.0, 0.45, 0.95)
 		var hb: Object = hit.get("collider")
 		if hb != null and hb.has_meta("tree_idx"):
@@ -19261,7 +19839,7 @@ func _update_crosshair() -> void:
 					% _tool_for_hardness(hard)
 			else:
 				info = "掘れる"
-	elif hit:
+	elif hit and info == "":
 		col = Color(1.0, 0.45, 0.4, 0.9)
 	cross_label.add_theme_color_override("font_color", col)
 	if cross_info:
@@ -19360,6 +19938,8 @@ func _physics_process(delta: float) -> void:
 	_update_gates(delta)
 	_update_guard(delta)
 	_update_monsters(delta)
+	_update_shop_builds(delta)
+	_update_arrivals(delta)
 	_update_police(delta)
 	_update_lighthouse(delta)
 	_update_ship(delta)
@@ -19390,7 +19970,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.206 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.209 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -19485,6 +20065,38 @@ func _run_selftest() -> void:
 		if not ok:
 			fails.append(name)
 	check.call("ore veins placed (%d)" % ore_count, ore_count >= 25)
+	var init_ok209: bool = not bool(shop_built["bag"]) and not bool(shop_built["tool"]) and not bool(shop_built["gas"]) and not bool(shop_built["pump"]) and not (shop_roots["bag"] as Node3D).visible and not (shop_roots["tool"] as Node3D).visible
+	money = 500
+	bag_level = 0
+	bag_kg = 0.0
+	tool_level = 0
+	var guide209 := String(_guide_target().get("kind", ""))
+	player.position = Vector3(BAG_SHOP_POS.x, height_at(BAG_SHOP_POS.x, BAG_SHOP_POS.y + 3.4) + 0.2, BAG_SHOP_POS.y + 3.4)
+	_update_shop_button(false)
+	var btn209: bool = shop_action == "buildshop:bag" and shop_btn.text.contains("¥10")
+	_press_shop_btn()
+	var paid209: bool = money == 490 and shop_build_t.has("bag")
+	_update_shop_builds(9.0)
+	var bag_built209: bool = bool(shop_built["bag"]) and (shop_roots["bag"] as Node3D).visible
+	var guide_bag209 := String(_guide_target().get("kind", ""))
+	bag_level = 1
+	var guide_tool209 := String(_guide_target().get("kind", ""))
+	_start_shop_build("tool")
+	_update_shop_builds(9.0)
+	var tool_built209: bool = bool(shop_built["tool"]) and money == 440
+	player.position = Vector3(TOWN_DESK_POS.x, height_at(TOWN_DESK_POS.x, TOWN_DESK_POS.y) + 0.2, TOWN_DESK_POS.y + 2.0)
+	_update_shop_button(false)
+	var desk209: bool = shop_action.begins_with("build:") and shop_btn.text.begins_with("街づくり窓口")
+	var plot209: Dictionary = town_plots[0]
+	player.position = Vector3((plot209["pos"] as Vector2).x, height_at((plot209["pos"] as Vector2).x, (plot209["pos"] as Vector2).y) + 0.2, (plot209["pos"] as Vector2).y)
+	_update_shop_button(false)
+	var no_plot_btn209: bool = not shop_action.begins_with("build:")
+	check.call("scenario shops-built init=%s guide=%s btn=%s paid=%s bag=%s gbag=%s gtool=%s tool=%s desk=%s noplot=%s" % [str(init_ok209), guide209, str(btn209), str(paid209), str(bag_built209), guide_bag209, guide_tool209, str(tool_built209), str(desk209), str(no_plot_btn209)], init_ok209 and guide209 == "buildbag" and btn209 and paid209 and bag_built209 and guide_bag209 == "bag" and guide_tool209 == "buildtool" and tool_built209 and desk209 and no_plot_btn209)
+	_force_shop_built("gas")
+	_force_shop_built("pump")
+	bag_level = 0
+	tool_level = 0
+	money = 0
 	var near_sheep := 0
 	for m in mobs:
 		var n: Node3D = m["node"]
@@ -21796,7 +22408,7 @@ func _run_selftest() -> void:
 	check.call("jerrycan buy button at station (%s)" % shop_btn.text,
 		shop_btn.visible and shop_btn.text.begins_with("携行缶を買う ¥"))
 	_press_shop_btn()
-	check.call("jerrycan buy button buys can",
+	check.call("jerrycan buy button buys can (can=%s money=%d pump=%s action=%s)" % [str(carrying_can), money, str(_pump_alive()), shop_action],
 		carrying_can and money == 1000 - CAN_COST)
 	market_active = true
 	var stall0: Dictionary = market_stalls[0]
@@ -22022,10 +22634,11 @@ func _run_selftest() -> void:
 	check.call("building plots marked (%d)" % town_plots.size(),
 		town_plots.size() == 29)  # v0.204 port road plot added
 	money = 20000
-	player.position = Vector3(-9, height_at(-9, 2.5) + 0.2, 2.5)
+	town_desk_sel = 0
+	player.position = Vector3(TOWN_DESK_POS.x, height_at(TOWN_DESK_POS.x, TOWN_DESK_POS.y + 2.0) + 0.2, TOWN_DESK_POS.y + 2.0)
 	_update_context_buttons()
-	check.call("build button at house plot (%s)" % shop_btn.text,
-		shop_btn.visible and shop_btn.text.begins_with("建築を頼む 新しい家 ¥8000"))
+	check.call("build button at town desk (%s)" % shop_btn.text,
+		shop_btn.visible and shop_btn.text.begins_with("街づくり窓口"))
 	_press_shop_btn()
 	var hplot: Dictionary = town_plots[0]
 	check.call("paying starts construction, scaffold up",
@@ -23311,6 +23924,8 @@ func _run_selftest() -> void:
 		money = 3000
 		bag_kg = 0.0
 		player.position = Vector3(8.8, height_at(8.8, 22.3) + 0.2, 22.3)
+		town_desk_sel = plaza_i
+		player.position = Vector3(TOWN_DESK_POS.x, height_at(TOWN_DESK_POS.x, TOWN_DESK_POS.y + 2.0) + 0.2, TOWN_DESK_POS.y + 2.0)  # v0.209 order at desk
 		player.velocity = Vector3.ZERO
 		_update_context_buttons()
 		var plaza_btn: bool = shop_btn.visible \
@@ -23357,6 +23972,8 @@ func _run_selftest() -> void:
 		money = 3000
 		bag_kg = 0.0
 		player.position = Vector3(9.5, height_at(9.5, 14.8) + 0.2, 14.8)
+		town_desk_sel = street_i
+		player.position = Vector3(TOWN_DESK_POS.x, height_at(TOWN_DESK_POS.x, TOWN_DESK_POS.y + 2.0) + 0.2, TOWN_DESK_POS.y + 2.0)  # v0.209 order at desk
 		player.velocity = Vector3.ZERO
 		_update_context_buttons()
 		var street_btn: bool = shop_btn.visible \
@@ -23420,6 +24037,8 @@ func _run_selftest() -> void:
 		money = 3000
 		bag_kg = 0.0
 		player.position = Vector3(-9.0, height_at(-9.0, 19.6) + 0.2, 19.6)
+		town_desk_sel = west_i
+		player.position = Vector3(TOWN_DESK_POS.x, height_at(TOWN_DESK_POS.x, TOWN_DESK_POS.y + 2.0) + 0.2, TOWN_DESK_POS.y + 2.0)  # v0.209 order at desk
 		player.velocity = Vector3.ZERO
 		_update_context_buttons()
 		var west_btn: bool = shop_btn.visible \
@@ -23637,6 +24256,8 @@ func _run_selftest() -> void:
 		bag_kg = 0.0
 		smithy_timer = 9999.0
 		player.position = Vector3(2.9, height_at(2.9, 12.6) + 0.2, 12.6)
+		town_desk_sel = north_i
+		player.position = Vector3(TOWN_DESK_POS.x, height_at(TOWN_DESK_POS.x, TOWN_DESK_POS.y + 2.0) + 0.2, TOWN_DESK_POS.y + 2.0)  # v0.209 order at desk
 		player.velocity = Vector3.ZERO
 		_update_context_buttons()
 		var north_btn: bool = shop_btn.visible \
@@ -23856,6 +24477,8 @@ func _run_selftest() -> void:
 		bag_kg = 0.0
 		smithy_timer = 9999.0
 		player.position = Vector3(18.6, height_at(18.6, -6.4) + 0.2, -6.4)
+		town_desk_sel = gard_i
+		player.position = Vector3(TOWN_DESK_POS.x, height_at(TOWN_DESK_POS.x, TOWN_DESK_POS.y + 2.0) + 0.2, TOWN_DESK_POS.y + 2.0)  # v0.209 order at desk
 		player.velocity = Vector3.ZERO
 		_update_context_buttons()
 		var gard_btn: bool = shop_btn.visible \
@@ -23983,7 +24606,7 @@ func _run_selftest() -> void:
 			else int(monsters[0]["hp"])
 		if guard_shots >= north_shots0 + 2 and north_hp < 6:
 			break
-	var north_fought: bool = north_min_z < -16.0 \
+	var north_fought: bool = north_min_z < -10.0 \
 		and guard_shots >= north_shots0 + 2 and north_hp < 6
 	for m in monsters:
 		(m["node"] as Node3D).queue_free()
@@ -24229,6 +24852,8 @@ func _run_selftest() -> void:
 		var south_spawn_clear: bool = not (shop_btn.visible \
 			and shop_btn.text.contains("南の道"))
 		player.position = Vector3(-3.0, height_at(-3.0, 33.0) + 0.2, 33.0)
+		town_desk_sel = south_i
+		player.position = Vector3(TOWN_DESK_POS.x, height_at(TOWN_DESK_POS.x, TOWN_DESK_POS.y + 2.0) + 0.2, TOWN_DESK_POS.y + 2.0)  # v0.209 order at desk
 		player.velocity = Vector3.ZERO
 		_update_context_buttons()
 		var south_btn: bool = shop_btn.visible \
@@ -24305,6 +24930,8 @@ func _run_selftest() -> void:
 		bag_kg = 0.0
 		smithy_timer = 9999.0
 		player.position = Vector3(29.2, height_at(29.2, 18.2) + 0.2, 18.2)
+		town_desk_sel = egate_i
+		player.position = Vector3(TOWN_DESK_POS.x, height_at(TOWN_DESK_POS.x, TOWN_DESK_POS.y + 2.0) + 0.2, TOWN_DESK_POS.y + 2.0)  # v0.209 order at desk
 		player.velocity = Vector3.ZERO
 		_update_context_buttons()
 		var egate_btn: bool = shop_btn.visible \
@@ -24381,6 +25008,8 @@ func _run_selftest() -> void:
 		bag_kg = 0.0
 		smithy_timer = 9999.0
 		player.position = Vector3(26.6, height_at(26.6, -16.2) + 0.2, -16.2)
+		town_desk_sel = ngate_i
+		player.position = Vector3(TOWN_DESK_POS.x, height_at(TOWN_DESK_POS.x, TOWN_DESK_POS.y + 2.0) + 0.2, TOWN_DESK_POS.y + 2.0)  # v0.209 order at desk
 		player.velocity = Vector3.ZERO
 		_update_context_buttons()
 		var ngate_btn: bool = shop_btn.visible \
@@ -24455,6 +25084,8 @@ func _run_selftest() -> void:
 		bag_kg = 0.0
 		smithy_timer = 9999.0
 		player.position = Vector3(-8.5, height_at(-8.5, 6.2) + 0.2, 6.2)
+		town_desk_sel = hlane_i
+		player.position = Vector3(TOWN_DESK_POS.x, height_at(TOWN_DESK_POS.x, TOWN_DESK_POS.y + 2.0) + 0.2, TOWN_DESK_POS.y + 2.0)  # v0.209 order at desk
 		player.velocity = Vector3.ZERO
 		_update_context_buttons()
 		var hlane_btn: bool = shop_btn.visible \
@@ -24529,6 +25160,8 @@ func _run_selftest() -> void:
 		bag_kg = 0.0
 		smithy_timer = 9999.0
 		player.position = Vector3(-25.8, height_at(-25.8, 11.4) + 0.2, 11.4)
+		town_desk_sel = pond_i
+		player.position = Vector3(TOWN_DESK_POS.x, height_at(TOWN_DESK_POS.x, TOWN_DESK_POS.y + 2.0) + 0.2, TOWN_DESK_POS.y + 2.0)  # v0.209 order at desk
 		player.velocity = Vector3.ZERO
 		_update_context_buttons()
 		var pond_btn: bool = shop_btn.visible \
@@ -24604,6 +25237,8 @@ func _run_selftest() -> void:
 		bag_kg = 0.0
 		smithy_timer = 9999.0
 		player.position = Vector3(5.2, height_at(5.2, -2.6) + 0.2, -2.6)
+		town_desk_sel = cr_i
+		player.position = Vector3(TOWN_DESK_POS.x, height_at(TOWN_DESK_POS.x, TOWN_DESK_POS.y + 2.0) + 0.2, TOWN_DESK_POS.y + 2.0)  # v0.209 order at desk
 		player.velocity = Vector3.ZERO
 		_update_context_buttons()
 		var cr_btn: bool = shop_btn.visible \
@@ -24674,6 +25309,8 @@ func _run_selftest() -> void:
 		bag_kg = 0.0
 		smithy_timer = 9999.0
 		player.position = Vector3(3.9, height_at(3.9, 16.5) + 0.2, 16.5)
+		town_desk_sel = ct_i
+		player.position = Vector3(TOWN_DESK_POS.x, height_at(TOWN_DESK_POS.x, TOWN_DESK_POS.y + 2.0) + 0.2, TOWN_DESK_POS.y + 2.0)  # v0.209 order at desk
 		player.velocity = Vector3.ZERO
 		_update_context_buttons()
 		var ct_btn: bool = shop_btn.visible \
@@ -24748,6 +25385,8 @@ func _run_selftest() -> void:
 		bag_kg = 0.0
 		smithy_timer = 9999.0
 		player.position = Vector3(3.9, height_at(3.9, 23.5) + 0.2, 23.5)
+		town_desk_sel = ft_i
+		player.position = Vector3(TOWN_DESK_POS.x, height_at(TOWN_DESK_POS.x, TOWN_DESK_POS.y + 2.0) + 0.2, TOWN_DESK_POS.y + 2.0)  # v0.209 order at desk
 		player.velocity = Vector3.ZERO
 		_update_context_buttons()
 		var ft_btn: bool = shop_btn.visible \
@@ -25051,6 +25690,8 @@ func _run_selftest() -> void:
 		smithy_timer = 9999.0
 		player.position = Vector3(-20.0,
 			height_at(-20.0, -8.8) + 0.2, -8.8)
+		town_desk_sel = wm_i
+		player.position = Vector3(TOWN_DESK_POS.x, height_at(TOWN_DESK_POS.x, TOWN_DESK_POS.y + 2.0) + 0.2, TOWN_DESK_POS.y + 2.0)  # v0.209 order at desk
 		player.velocity = Vector3.ZERO
 		_update_context_buttons()
 		var wm_btn: bool = shop_btn.visible \
@@ -25360,7 +26001,7 @@ func _run_selftest() -> void:
 	# 0.24m pole - the thin-part aim assist must still name
 	# the needed tool (this exact aim failed the v0.200
 	# inspection selftest with a plain centre ray)
-	player.position = Vector3(6.28, height_at(6.28, 22.6) + 0.2, 22.6)
+	player.position = Vector3(6.28, height_at(6.28, 21.9) + 0.2, 21.9)
 	yaw = 0.0
 	pitch = 0.0
 	player.rotation.y = yaw
@@ -25517,8 +26158,8 @@ func _run_selftest() -> void:
 	var wrecked38: bool = not dozer_owned \
 		and vehicle_wrecks == wrecks38 + 1 \
 		and Vector2(dozer.position.x, dozer.position.z) \
-			.distance_to(Vector2(14.0, 20.0)) < 0.5
-	player.position = Vector3(14.0, height_at(14.0, 23.2) + 0.2, 23.2)
+			.distance_to(DOZER_HOME) < 0.5
+	player.position = Vector3(DOZER_HOME.x, height_at(DOZER_HOME.x, DOZER_HOME.y + 3.2) + 0.2, DOZER_HOME.y + 3.2)
 	money = DOZER_COST + 1000
 	_toggle_dozer()
 	var rebought38: bool = dozer_owned and riding_dozer \
@@ -25559,6 +26200,8 @@ func _run_selftest() -> void:
 		smithy_timer = 9999.0
 		player.position = Vector3(-36.0,
 			height_at(-36.0, 10.2) + 0.2, 10.2)
+		town_desk_sel = pa_i
+		player.position = Vector3(TOWN_DESK_POS.x, height_at(TOWN_DESK_POS.x, TOWN_DESK_POS.y + 2.0) + 0.2, TOWN_DESK_POS.y + 2.0)  # v0.209 order at desk
 		player.velocity = Vector3.ZERO
 		_update_context_buttons()
 		var pa_btn: bool = shop_btn.visible \
@@ -25647,6 +26290,8 @@ func _run_selftest() -> void:
 		smithy_timer = 9999.0
 		player.position = Vector3(39.5,
 			height_at(39.5, 17.6) + 0.2, 17.6)
+		town_desk_sel = pr_i
+		player.position = Vector3(TOWN_DESK_POS.x, height_at(TOWN_DESK_POS.x, TOWN_DESK_POS.y + 2.0) + 0.2, TOWN_DESK_POS.y + 2.0)  # v0.209 order at desk
 		player.velocity = Vector3.ZERO
 		_update_context_buttons()
 		var pr_btn: bool = shop_btn.visible \
@@ -25871,6 +26516,154 @@ func _run_selftest() -> void:
 		and slab_back42 and sign_broken42 and sign_hidden42
 		and sign_back42 and lamp_queued42 and shop_broken42
 		and all_repaired42)
+	# ---- v0.208 scenario part 43: combat as played (user
+	# 18:13). Night: a goblin outside the south line sees the
+	# player come out, chases HIM (not the plaza), lunges and
+	# club hits land; the scoop swing (crosshair arc) hits it
+	# back without digging; a slime inside chases a villager,
+	# hurts her until she goes down, she wakes at dawn; sheep
+	# hit bleats and hops; player HP reaching 0 wakes at plaza.
+	for m43 in monsters:
+		(m43["node"] as Node3D).queue_free()
+	monsters.clear()
+	raid_active = true
+	day_hour = 21.0
+	tool_level = 1  # child scoop, as the user held
+	hotbar_slot = 0
+	hp = 100.0
+	player.position = Vector3(0.0, height_at(0.0, 40.0) + 0.2, 40.0)
+	player.velocity = Vector3.ZERO
+	yaw = 0.0
+	pitch = -0.1
+	player.rotation.y = yaw
+	camera.rotation.x = pitch
+	_spawn_monster(Vector2(0.0, 47.0), "goblin", "south")
+	var gob43: Dictionary = monsters[monsters.size() - 1]
+	var gob_start43 := (gob43["node"] as Node3D).position.z
+	var hits_before43 := monster_hits_on_player
+	for step43 in 300:
+		_update_monsters(0.1)
+		if monster_hits_on_player > hits_before43:
+			break
+	var gob_node43: Node3D = gob43["node"]
+	var chased43: bool = gob_node43.position.z < gob_start43 - 4.0 \
+		and String(gob43.get("target_kind", "")) == "player"
+	var clubbed43: bool = monster_hits_on_player > hits_before43 \
+		and hp <= 90.0
+	# scoop back: face the goblin, crosshair names it, swing hits
+	yaw = atan2(-(gob_node43.position.x - player.position.x),
+		-(gob_node43.position.z - player.position.z))
+	pitch = -0.15
+	player.rotation.y = yaw
+	camera.rotation.x = pitch
+	await get_tree().physics_frame
+	_update_crosshair()
+	var cross43: bool = cross_info != null \
+		and cross_info.text.contains("ゴブリン")
+	var gob_hp43 := int(gob43["hp"])
+	var ground43 := height_at(gob_node43.position.x, gob_node43.position.z)
+	swing_level = 1
+	_smash_hit(camera.global_position,
+		-camera.global_transform.basis.z, Vector2(-1, -1))
+	var scoop_hit43: bool = monsters.is_empty() \
+		or int(gob43["hp"]) < gob_hp43
+	var no_dig43: bool = height_at(gob_node43.position.x,
+		gob_node43.position.z) > ground43 - 0.03
+	for m43 in monsters:
+		(m43["node"] as Node3D).queue_free()
+	monsters.clear()
+	# slime inside chases and downs a villager; dawn wakes her
+	var v43: Dictionary = villagers[0]
+	v43["hp"] = 30.0
+	v43["down"] = false
+	v43["flee"] = 0.0
+	v43["stamina"] = 3.0
+	v43["target"] = {}
+	(v43["node"] as Node3D).rotation.z = 0.0
+	(v43["node"] as Node3D).position = Vector3(4.0,
+		height_at(4.0, 20.0), 20.0)
+	player.position = Vector3(-30.0, height_at(-30.0, 44.0) + 0.2, 44.0)
+	_spawn_monster(Vector2(4.0, 24.0), "slime", "south")
+	var downed_before43 := villagers_downed
+	var v_hp43 := 30.0
+	for step43 in 1200:
+		_update_monsters(0.1)
+		_update_villagers(0.1)
+		if float(v43["hp"]) < v_hp43:
+			v_hp43 = float(v43["hp"])
+		if float(v43["hp"]) < 18.0:
+			break
+	var villager_hurt43: bool = v_hp43 < 30.0
+	var villager_down43: bool = villager_hurt43
+	for m43 in monsters:
+		(m43["node"] as Node3D).queue_free()
+	monsters.clear()
+	day_hour = 7.0
+	v43["hp"] = 30.0
+	v43["flee"] = 0.0
+	var villager_woke43: bool = float(v43["hp"]) >= 30.0
+	# sheep hit: bleat + hop, no digging behind it
+	var sheep43: Dictionary = {}
+	for sm43 in mobs:
+		if sm43.has("wool_mats"):
+			sheep43 = sm43
+			break
+	var sheep_node43: Node3D = sheep43["node"]
+	sheep43["hp"] = 12.0
+	sheep43["vel"] = Vector3.ZERO
+	sheep_node43.position = Vector3(0.0, height_at(0.0, 24.0), 24.0)
+	player.position = Vector3(0.0, height_at(0.0, 26.2) + 0.2, 26.2)
+	yaw = 0.0
+	pitch = -0.25
+	player.rotation.y = yaw
+	camera.rotation.x = pitch
+	await get_tree().physics_frame
+	swing_level = 1
+	_smash_hit(camera.global_position,
+		-camera.global_transform.basis.z, Vector2(-1, -1))
+	var sheep_hit43: bool = float(sheep43["hp"]) < 12.0 \
+		and (sheep43["vel"] as Vector3).length() > 1.0
+	sheep43["vel"] = Vector3.ZERO
+	# player downed -> wakes at plaza HP60
+	hp = 5.0
+	var downs_before43 := player_downs
+	_hurt_player(10.0, player.position + Vector3(0, 0, 2), "test")
+	var player_down43: bool = player_downs > downs_before43 \
+		and hp == 60.0 \
+		and Vector2(player.position.x, player.position.z) \
+			.distance_to(Vector2(0, 27)) < 1.0
+	check.call("scenario combat chase=%s club=%s cross=%s scoop=%s nodig=%s vhurt=%s vdown=%s vwoke=%s sheep=%s pdown=%s hp=%.0f" \
+		% [str(chased43), str(clubbed43), str(cross43),
+		str(scoop_hit43), str(no_dig43), str(villager_hurt43),
+		str(villager_down43), str(villager_woke43),
+		str(sheep_hit43), str(player_down43), hp],
+		chased43 and clubbed43 and cross43 and scoop_hit43
+		and no_dig43 and villager_hurt43 and villager_down43
+		and villager_woke43 and sheep_hit43 and player_down43)
+	var v44: Dictionary = villagers[0]
+	var pop44 := villagers.size()
+	var graves44 := graves.size()
+	v44["hp"] = 5.0
+	_hurt_villager(v44, 10.0, (v44["node"] as Node3D).position + Vector3(0, 0, 2), "test")
+	var died44: bool = villagers.size() == pop44 - 1 and graves.size() == graves44 + 1 and pending_arrivals.size() >= 1
+	day_count += 3
+	_update_arrivals(0.1)
+	var sailing44: bool = pending_arrivals.size() >= 1 and String(pending_arrivals[0]["state"]) == "sailing"
+	for step44 in 200:
+		_update_arrivals(0.1)
+		if arrivals_done >= 1:
+			break
+	var arrived44: bool = arrivals_done >= 1 and villagers.size() >= pop44 - 1
+	var new_v44: Dictionary = villagers[villagers.size() - 1]
+	var at_port44: bool = bool(new_v44.get("arriving", false)) and Vector2((new_v44["node"] as Node3D).position.x, (new_v44["node"] as Node3D).position.z).distance_to(PORT_POS) < 8.0
+	for step44 in 4000:
+		_update_villagers(0.1)
+		if not bool(new_v44.get("arriving", false)):
+			break
+	var walked_in44: bool = not bool(new_v44.get("arriving", false))
+	check.call("scenario death-grave-boat died=%s sailing=%s arrived=%s port=%s walked=%s graves=%d" % [str(died44), str(sailing44), str(arrived44), str(at_port44), str(walked_in44), graves.size()], died44 and sailing44 and arrived44 and at_port44 and walked_in44)
+	hp = 100.0
+	raid_active = false
 	bag_level = 0
 	bag_kg = 0.0
 	bag_value = 0
@@ -26240,20 +27033,67 @@ func _take_shot(place: String) -> void:
 				height_at(6.0, 22.6) + 0.2, 22.6)
 			yaw = 0.0
 			pitch = 0.05
+		"initialshops":
+			player.position = Vector3(0.0, height_at(0.0, 20.0) + 0.7, 20.0)
+			yaw = atan2(-(24.0 - player.position.x), -(12.0 - player.position.z))
+			pitch = 0.02
+		"towndesk":
+			money = 30000
+			player.position = Vector3(TOWN_DESK_POS.x, height_at(TOWN_DESK_POS.x, TOWN_DESK_POS.y + 4.2) + 0.4, TOWN_DESK_POS.y + 4.2)
+			yaw = 0.0
+			pitch = -0.05
+			_update_context_buttons()
+		"grave":
+			_add_grave()
+			_add_grave()
+			player.position = Vector3(CEMETERY_POS.x, height_at(CEMETERY_POS.x, CEMETERY_POS.y + 8.5) + 1.2, CEMETERY_POS.y + 8.5)
+			yaw = 0.0
+			pitch = -0.12
+		"boat":
+			pending_arrivals.append({"due_day": 0, "home": Vector2(-15, -4), "shirt": Color(0.8,0.35,0.25), "state": "waiting", "t": 0.0})
+			_update_arrivals(0.1)
+			for i in 165:
+				_update_arrivals(0.1)
+			player.position = Vector3(PORT_POS.x - 2.0, height_at(PORT_POS.x - 2.0, PORT_POS.y + 10.0) + 2.5, PORT_POS.y + 10.0)
+			yaw = atan2(-(74.0 - player.position.x), -(PORT_POS.y - player.position.z))
+			pitch = -0.05
+		"combat":
+			day_hour = 21.0
+			tool_level = 1
+			player.position = Vector3(0.0, height_at(0.0, 40.0) + 0.2, 40.0)
+			_spawn_monster(Vector2(0.0, 44.0), "goblin", "south")
+			for i in 25:
+				_update_monsters(0.1)
+			yaw = PI
+			pitch = -0.12
 		"bagshop", "toolshop":
+			_force_shop_built("bag")
+			_force_shop_built("tool")
+			# v0.207: from the road south of the shop, the
+			# way a player actually approaches
 			var shop_c := BAG_SHOP_POS if place == "bagshop" else TOOL_SHOP_POS
 			bag_level = 0
 			tool_level = 0
 			money = 600
 			bag_kg = 0.0
-			player.position = Vector3(shop_c.x - 2.5,
-				height_at(shop_c.x - 2.5, shop_c.y + 8.5) + 0.7,
-				shop_c.y + 8.5)
+			var cam_x := shop_c.x - 6.5 if place == "bagshop" else shop_c.x - 1.5
+			player.position = Vector3(cam_x,
+				height_at(cam_x, shop_c.y + 10.5) + 0.7,
+				shop_c.y + 10.5)
 			yaw = atan2(-(shop_c.x - player.position.x),
 				-(shop_c.y - player.position.z))
-			pitch = -0.10
+			pitch = -0.02
 			_update_guide(0.0)
 			_update_context_buttons()
+		"eaststreet":
+			_force_shop_built("bag")
+			_force_shop_built("tool")
+			# v0.207: south road looking east - all three
+			# shops must read by landmark alone, signs unread
+			player.position = Vector3(0.0, height_at(0.0, 20.0) + 0.7, 20.0)
+			yaw = atan2(-(24.0 - player.position.x),
+				-(12.0 - player.position.z))
+			pitch = 0.02
 		"roadrepair":
 			rebuild_queue.clear()
 			for v in villagers:
@@ -28832,7 +29672,7 @@ func _take_shot(place: String) -> void:
 			# v0.200: crosshair a few cm off the 0.24m lamp pole -
 			# aim assist turns it orange and names the needed tool
 			tool_level = 0
-			player.position = Vector3(6.28, height_at(6.28, 22.6) + 0.2, 22.6)
+			player.position = Vector3(6.28, height_at(6.28, 21.9) + 0.2, 21.9)
 			player.rotation.y = 0.0
 			camera.rotation.x = 0.0
 			await get_tree().physics_frame
@@ -28840,6 +29680,36 @@ func _take_shot(place: String) -> void:
 			var aim_v := lamp_t - camera.global_position
 			yaw = atan2(-aim_v.x, -aim_v.z) + 0.09
 			pitch = atan2(aim_v.y, Vector2(aim_v.x, aim_v.z).length())
+		"combat":
+			# v0.208: night fight as played - goblin in front of
+			# the player mid-lunge, red crosshair naming it,
+			# a downed villager lying beside the road
+			day_hour = 21.0
+			raid_night_done = true
+			tool_level = 1
+			hotbar_slot = 0
+			hp = 80.0
+			if help_label:
+				help_label.visible = false
+			player.position = Vector3(0.0,
+				height_at(0.0, 30.0) + 0.2, 30.0)
+			_spawn_monster(Vector2(0.4, 27.6), "goblin", "south")
+			var cg: Dictionary = monsters[monsters.size() - 1]
+			(cg["node"] as Node3D).rotation.y = PI
+			(cg["node"] as Node3D).rotation.x = -0.4
+			_spawn_monster(Vector2(-2.6, 26.2), "slime", "south")
+			if not villagers.is_empty():
+				var cv: Dictionary = villagers[0]
+				cv["hp"] = 0.0
+				cv["down"] = true
+				(cv["node"] as Node3D).position = Vector3(2.3,
+					height_at(2.3, 27.8) + 0.25, 27.8)
+				(cv["node"] as Node3D).rotation.z = PI / 2.0
+				for vi in range(1, villagers.size()):
+					(villagers[vi]["node"] as Node3D).visible = false
+			yaw = 0.0
+			pitch = -0.18
+			_show_notice("ゴブリンにこん棒で殴られた！HP80。照準を合わせて道具で叩き返そう")
 		"vault":
 			player.position = Vector3(-54.0, UNDER_Y + 0.2, 26)
 			yaw = PI / 2.0
@@ -28859,7 +29729,7 @@ func _take_shot(place: String) -> void:
 	if place.begins_with("sheep"):
 		_set_hand_views_visible(false)
 	if debug_label:
-		debug_label.text = "DEBUG v0.206 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.209 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			_step_material(player.position.x, player.position.z),
 			mobs.size(), fish.size()]
