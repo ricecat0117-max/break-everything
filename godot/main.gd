@@ -1,4 +1,80 @@
 extends Node3D
+## v0.230 (195th, full inspection round): island + planet
+## selftests and portrait shots (spawn/spoon/guide/sheep/
+## initialshops/eaststreet/buttons/combat) rechecked.
+## Found and fixed: beside an unowned vehicle the small
+## ride button duplicated the big "buy and ride" shop
+## button; ride button now shows only for owned vehicles.
+## Planet DEBUG marker was stuck at v0.210, synced.
+## North-defence scenario: first run passed, second run
+## reproduced the v0.229 FAIL - the guard wedged at
+## (12.3,4.5), every recovery ray hit scenery, shots=0
+## while the slime reached the plaza. A guard stuck over
+## 2 s now pushes through low scenery at crawl speed
+## (ground/height checks kept), with a wedge test.
+## v0.229 (194th): sheep steer around walls/water too, and
+## turn gradually. Sheep walked positional straight lines
+## (wander, trough trip, crowded shuffle), so they crossed
+## house walls, fences and shop fronts and snapped to a new
+## random heading instantly. Island sheep now share the
+## v0.226/v0.227 steering probe (walls, sea/pond water,
+## cliffs, pits), cached at 4 Hz with the detour side held
+## until the way clears, and the heading turns at a sheep
+## pace toward it. Inside 3.5 m of the trough they go
+## straight so drinking still triggers. Underground robed
+## mobs keep their bounded straight wander (the probe reads
+## surface height, which is wrong down there).
+## v0.228 (193rd): normal villager walking avoids walls too.
+## Repair, construction, shop, market, home and stroll
+## movement was positional straight lines, so villagers
+## walked through house walls on everyday errands (only
+## fleeing steered, v0.227). All walking now shares the
+## steering probe; inside 3m of the goal they go straight
+## so stand spots beside a wall stay reachable.
+## v0.227 (192nd): fleeing villagers avoid buildings too.
+## The v0.226 ground probe ignored walls, so a fleeing
+## villager ran straight through house walls, fences and
+## shop fronts (villager movement is positional, no body
+## collision). Steer candidates now also probe nearby
+## destructible blocks at body height and veer along the
+## wall; low foundations can be stepped over and a villager
+## already inside a footprint can still run out. Steering
+## recomputes at 8Hz per villager, not every frame.
+## v0.226 (191st): fleeing villagers steer and accelerate.
+## Owner flee was a fixed straight line at instant full
+## speed (into sea, pits and cliffs), and mirror villagers
+## received the flee flag but never used it, so guests saw
+## a calm stroll. Flee now probes the ground ahead and
+## veers from water/steep drops/cliffs with a gradual
+## turn and speed ramp; mirrors run hands-up like locals.
+## v0.225 (190th, report round): guide destination beacon.
+## The dotted ring was invisible from spawn distance
+## (v0.210/v0.220 known issue), so the destination now
+## also carries a tall translucent yellow light pillar
+## (depth-test off, gentle pulse) that reads over roofs
+## from across the town; ring, label and feet arrow stay.
+## v0.224 (189th): spoon dig trace no longer reads as black
+## triangular shards. Thin soil pieces got a pyramid bulge
+## taller than their thickness, darkened-only colour and
+## full torque, so they stood on edge as dark shards and hid
+## the hollow. Chunk bulge is now capped by thickness, piece
+## colour varies lighter as well as darker, thin pieces get
+## little torque so they land flat, dug soil colour is a
+## readable brown, and the dug-terrain tint is gentler.
+## v0.223 (188th): multiplayer stage 11 - a guest island's
+## own raid now hunts the mirror villagers. Local monsters
+## pick the nearest mirror as a target like a local villager,
+## send vilflee so the owner makes that villager run, and on
+## a landed lunge send vilhit (owner applies hp/flee/death).
+## Before this, guest monsters ignored the shared residents
+## entirely and only the plaza/player drew them.
+## v0.222 (187th): multiplayer stage 10 - explosion sheep
+## launch routing. As guest, a blast near a mirror sheep
+## now sends sheepblast to the flock owner, who launches
+## the real sheep with the same velocity a local blast
+## gives and returns the launch yen to the blaster.
+## Previously the guest blast launched only its hidden
+## own flock, so mirror sheep stood through explosions.
 ## v0.221 (186th): public v0.220 verified in browser
 ## (DEBUG v0.220, HUD next = build bag shop), but the
 ## multiplayer panel stayed 切断 on broker.emqx.io with
@@ -1345,6 +1421,9 @@ var guard_shots := 0          # water-gun shots, selftest
 var guard_kills := 0          # monsters finished by the guard
 var guard_speed_now := 0.0
 var guard_stuck_t := 0.0  # v0.210 no-progress timer for detour recovery
+var guard_push_t := 0.0  # v0.230 push-through-scenery recovery window
+var guard_prog_dist := 1e9  # v0.230 best distance to current target
+var guard_prog_t := 0.0  # v0.230 time without closing on the target
 var guard_label_t := 0.0
 var guard_wheels: Array = []
 var guard_lamp_mat: StandardMaterial3D
@@ -2070,6 +2149,7 @@ const LOOK_MAX_REL := 40.0
 var guide_arrow: Node3D
 var guide_ring: Node3D
 var guide_ring_label: Label3D
+var guide_beacon: MeshInstance3D
 var guide_label: Label
 var guide_kind := ''
 
@@ -2857,8 +2937,9 @@ func _build_chunk_mesh(chunk: Dictionary) -> void:
 			# fresh scoop is visible as a smooth brown hollow
 			var dug := original_heights[idx] - h
 			if dug > 0.015 and h > -1.0:
-				col = col.lerp(Color(0.34, 0.23, 0.14),
-					clampf(dug * 11.0, 0.0, 0.95))
+				# v0.224: even a 4 cm spoon scrape shows bare soil
+				col = col.lerp(Color(0.52, 0.40, 0.26),
+					clampf(dug * 22.0, 0.0, 0.95))
 			col.a = _puddle_factor(ix, iz, h, slope, col)  # v0.139
 			colors[vi] = col
 			vi += 1
@@ -8560,6 +8641,7 @@ func _update_monsters(delta: float) -> void:
 		var target := Vector2(0.0, 14.0)
 		var target_kind := "plaza"
 		var target_v: Dictionary = {}
+		var target_vid := 0  # v0.223 mirror villager id, guest side
 		var here := Vector2(node.position.x, node.position.z)
 		var best_person_d := 14.0
 		if player and not riding_dozer and not riding_tank \
@@ -8573,19 +8655,36 @@ func _update_monsters(delta: float) -> void:
 				target_kind = "player"
 		if node.position.z < 35.0 and node.position.z > -23.0 \
 				and node.position.x < 35.0:
-			for v in villagers:
-				if mp_vil_guest:
-					break  # v0.217: mirrors are the owner's people
-				if bool(v.get("down", false)):
-					continue
-				var vn: Node3D = v["node"]
-				var dd := Vector2(vn.position.x, vn.position.z) \
-					.distance_to(here)
-				if dd < best_person_d:
-					best_person_d = dd
-					target = Vector2(vn.position.x, vn.position.z)
-					target_kind = "villager"
-					target_v = v
+			if mp_vil_guest:
+				# v0.223: our own raid hunts the shared residents
+				# too - mirrors are targets like local villagers;
+				# flee/hit route to the owner below
+				for vid223 in mp_vil_mirrors.keys():
+					var mir223: Dictionary = mp_vil_mirrors[vid223]
+					if bool(mir223.get("down", false)):
+						continue
+					var mn223: Node3D = mir223["node"]
+					var dd223 := Vector2(mn223.position.x,
+						mn223.position.z).distance_to(here)
+					if dd223 < best_person_d:
+						best_person_d = dd223
+						target = Vector2(mn223.position.x,
+							mn223.position.z)
+						target_kind = "villager"
+						target_vid = int(vid223)
+						target_v = {}
+			else:
+				for v in villagers:
+					if bool(v.get("down", false)):
+						continue
+					var vn: Node3D = v["node"]
+					var dd := Vector2(vn.position.x, vn.position.z) \
+						.distance_to(here)
+					if dd < best_person_d:
+						best_person_d = dd
+						target = Vector2(vn.position.x, vn.position.z)
+						target_kind = "villager"
+						target_v = v
 		m["target_kind"] = target_kind
 		# v0.174: a monster that reaches the defence robot
 		# mauls it instead of running past (a wreck is ignored)
@@ -8603,6 +8702,25 @@ func _update_monsters(delta: float) -> void:
 		m["attack_t"] = maxf(0.0, float(m["attack_t"]) - delta)
 		m["bite_t"] = maxf(0.0, float(m["bite_t"]) - delta)
 		# villagers run from a monster that got close
+		m["vilflee_t"] = maxf(0.0,
+			float(m.get("vilflee_t", 0.0)) - delta)
+		if mp_vil_guest and float(m["vilflee_t"]) <= 0.0:
+			# v0.223: tell the owner to make the nearest
+			# mirror villager run from this monster
+			for vid223b in mp_vil_mirrors.keys():
+				var mir223b: Dictionary = mp_vil_mirrors[vid223b]
+				if bool(mir223b.get("down", false)):
+					continue
+				var mn223b: Node3D = mir223b["node"]
+				if Vector2(mn223b.position.x - node.position.x,
+						mn223b.position.z - node.position.z) \
+						.length() < 9.0:
+					m["vilflee_t"] = 2.6
+					_mp_send({"t": "vilflee",
+						"id": int(vid223b),
+						"p": [node.position.x, node.position.y,
+							node.position.z]})
+					break
 		for v in villagers:
 			if bool(v.get("down", false)):
 				continue
@@ -8705,6 +8823,18 @@ func _update_monsters(delta: float) -> void:
 			m["lunge_t"] = 0.35
 			_hurt_player(10.0 if is_gob else 6.0, node.position,
 				"ゴブリンにこん棒で殴られた" if is_gob else "魔物にぶつかられた")
+		elif float(m["attack_t"]) <= 0.0 and target_kind == "villager" \
+				and target_vid != 0 and dist < 1.7:
+			# v0.223: lunge landed on a mirror villager; the
+			# owner applies hp/flee/death, we show the hit
+			m["attack_t"] = 1.3
+			m["lunge_t"] = 0.35
+			_mp_send({"t": "vilhit", "id": target_vid,
+				"amt": 10.0 if is_gob else 6.0,
+				"p": [node.position.x, node.position.y,
+					node.position.z]})
+			_show_notice("ゴブリンが住民を殴った！守ろう" if is_gob \
+				else "魔物が住民にぶつかった！守ろう")
 		elif float(m["attack_t"]) <= 0.0 and target_kind == "villager" \
 				and not target_v.is_empty() \
 				and dist < 1.7:
@@ -10743,7 +10873,42 @@ func _guard_drive(delta: float, target: Vector2,
 	var cur_h := height_at(p2.x, p2.y)
 	var chosen := dir
 	var found := false
-	for ang in [0.0, 0.6, -0.6, 1.2, -1.2, 1.9, -1.9]:
+	# v0.230: no-progress detection. Wedged at (12.3,4.5) the
+	# guard still found recovery candidates and oscillated, so
+	# candidate-failure timers never fired while the slime
+	# walked to the plaza unshot (north-defence FAIL). If the
+	# distance to the target has not closed by 0.5 m in 3 s,
+	# push through low scenery toward it for a while.
+	if dist > guard_prog_dist + 5.0:
+		guard_prog_dist = dist  # new target / route leg
+		guard_prog_t = 0.0
+	elif dist < guard_prog_dist - 0.5:
+		guard_prog_dist = dist
+		guard_prog_t = 0.0
+	else:
+		guard_prog_t += delta
+		if guard_prog_t > 3.0:
+			guard_push_t = 6.0
+			guard_prog_t = 0.0
+			guard_prog_dist = dist
+	guard_push_t = maxf(0.0, guard_push_t - delta)
+	if guard_push_t > 0.0:
+		# tracked robot pushes through hedges/flowerbeds at
+		# crawl speed; ground/height checks still apply
+		# (no swimming, no climbing walls), block ray waived
+		for ang in [0.0, 0.6, -0.6, 1.2, -1.2]:
+			var cand := dir.rotated(float(ang))
+			var ahead := p2 + cand * 1.05
+			if not _robot_ground_ok(ahead):
+				continue
+			var ah := height_at(ahead.x, ahead.y)
+			if ah - cur_h > 1.35 or cur_h - ah > 1.35:
+				continue
+			chosen = cand
+			found = true
+			speed *= 0.6
+			break
+	for ang in ([] if found else [0.0, 0.6, -0.6, 1.2, -1.2, 1.9, -1.9]):
 		var cand := dir.rotated(float(ang))
 		var ahead := p2 + cand * 1.05
 		if not _robot_ground_ok(ahead):
@@ -10793,7 +10958,8 @@ func _guard_drive(delta: float, target: Vector2,
 	if not found:
 		guard_speed_now = 0.0
 		return false
-	guard_stuck_t = maxf(0.0, guard_stuck_t - delta * 2.0)
+	if guard_push_t <= 0.0:
+		guard_stuck_t = maxf(0.0, guard_stuck_t - delta * 2.0)
 	var step := minf(speed * delta, dist)
 	guard.position.x += chosen.x * step
 	guard.position.z += chosen.y * step
@@ -12584,7 +12750,7 @@ func _dozer_scrape(center: Vector3) -> void:
 		sbox.size = sshape.size
 		smesh.mesh = sbox
 		var smat := _mat()
-		smat.albedo_color = Color(0.45, 0.36, 0.26)
+		smat.albedo_color = Color(0.63, 0.51, 0.37)
 		smesh.material_override = smat
 		soil.add_child(smesh)
 		add_child(soil)
@@ -17097,6 +17263,161 @@ func _finish_rebuild(target: Dictionary) -> void:
 	if blocks_rebuilt == 1:
 		_show_notice("村人が壊れた家やダムを建て直し始めた。壊し続けると追いつかない")
 
+func _flee_steer_dir(pos: Vector3, want: float,
+		goal_dist: float = 99.0, walls_only: bool = false,
+		goal_pos: Vector2 = Vector2(1e9, 1e9)) -> float:
+	# v0.226: probe the ground 2.4m ahead along candidate
+	# headings; prefer the smallest turn that stays on dry,
+	# walkable ground (no sea, pit edge or cliff face).
+	# v0.227: candidate headings also probe nearby blocks at
+	# body height, so fleeing villagers veer along house
+	# walls, fences and shop fronts instead of through them
+	var here := height_at(pos.x, pos.z)
+	var walls: Array = []  # [center Vector3, half Vector3]
+	for b in get_tree().get_nodes_in_group("destructible_blocks"):
+		var body := b as Node3D
+		if body == null or not body.visible:
+			continue
+		var bp := body.global_position
+		if Vector2(bp.x - pos.x, bp.z - pos.z).length() > 7.0:
+			continue
+		var bsize := Vector3(0.5, 0.5, 0.5)
+		if body.has_meta("rebuild"):
+			bsize = (body.get_meta("rebuild") as Dictionary)["size"]
+		else:
+			for ch in body.get_children():
+				var cs := ch as CollisionShape3D
+				if cs and cs.shape is BoxShape3D:
+					bsize = (cs.shape as BoxShape3D).size
+		var bas := body.global_transform.basis
+		var half := Vector3(
+			absf(bas.x.x) * bsize.x + absf(bas.y.x) * bsize.y
+				+ absf(bas.z.x) * bsize.z,
+			absf(bas.x.y) * bsize.x + absf(bas.y.y) * bsize.y
+				+ absf(bas.z.y) * bsize.z,
+			absf(bas.x.z) * bsize.x + absf(bas.y.z) * bsize.y
+				+ absf(bas.z.z) * bsize.z) * 0.5
+		if bp.y + half.y < pos.y + 0.45:
+			continue  # low foundation: step over it
+		if bp.y - half.y > pos.y + 1.7:
+			continue  # roof / sign overhead
+		if half.x < 0.4 and half.z < 0.4:
+			continue  # post / pole: step around, not a wall
+		if absf(pos.x - bp.x) < half.x + 0.1 \
+				and absf(pos.z - bp.z) < half.z + 0.1:
+			continue  # already inside: let them run out
+		if absf(goal_pos.x - bp.x) < half.x + 0.35 \
+				and absf(goal_pos.y - bp.z) < half.z + 0.35:
+			continue  # goal inside this footprint (home/shop)
+		walls.append([bp, half])
+	var probe_len := minf(1.4 if walls_only else 2.4,
+		maxf(1.0, goal_dist))
+	var best := want
+	var best_score := 1e9
+	for off in [0.0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2, 1.7, -1.7, 2.4, -2.4]:
+		var d: float = want + float(off)
+		var px := pos.x + sin(d) * probe_len
+		var pz := pos.z + cos(d) * probe_len
+		var ph := height_at(px, pz)
+		var score: float = absf(float(off)) * 1.6
+		if not walls_only and ph < SEA_Y + 0.15:
+			score += 30.0  # into the sea / shore water
+		for pool in (pools if not walls_only else []):
+			if float(pool.get("volume", 0.0)) <= 0.5:
+				continue
+			var pc: Vector2 = pool["center"]
+			if pool.has("rect"):
+				var pr: Vector2 = pool["rect"]
+				if absf(px - pc.x) < pr.x * 0.5 + 0.2 \
+						and absf(pz - pc.y) < pr.y * 0.5 + 0.2:
+					score += 25.0  # pond / moat water
+			elif Vector2(px, pz).distance_to(pc) \
+					< float(pool["radius"]) + 0.2:
+				score += 25.0
+		if not walls_only and ph - here > 1.1:
+			score += (ph - here - 1.1) * 6.0  # cliff face
+		if not walls_only and here - ph > 1.7:
+			score += (here - ph - 1.7) * 6.0  # pit / dug drop
+		if not walls_only and Vector2(px, pz).length() > 88.0:
+			score += 10.0  # off the island edge
+		for w in walls:
+			var wc: Vector3 = w[0]
+			var wh: Vector3 = w[1]
+			for dist in [probe_len * 0.38, probe_len * 0.7, probe_len]:
+				var qx := pos.x + sin(d) * float(dist)
+				var qz := pos.z + cos(d) * float(dist)
+				if absf(qx - wc.x) < wh.x + 0.35 \
+						and absf(qz - wc.z) < wh.z + 0.35:
+					score += 30.0 - float(dist) * 3.0
+					break
+		if score < best_score:
+			best_score = score
+			best = d
+	return best
+
+func _villager_walk(v: Dictionary, node: Node3D, goal: Vector2,
+		speed: float, delta: float) -> void:
+	# v0.228: everyday walking shares the flee steering probe
+	# (walls, water, cliffs), cached at 8Hz per villager.
+	# Inside 3m of the goal go straight: stand spots sit
+	# beside the wall being repaired, and veering there
+	# would orbit the goal forever.
+	var to := goal - Vector2(node.position.x, node.position.z)
+	if to.length() < 0.01:
+		return
+	var dir := atan2(to.x, to.y)
+	# v0.228: stuck guard - if the detour stops closing on
+	# the goal (fence line, shop row), give up steering and
+	# walk straight for a while so jobs always finish
+	var wgoal: Vector2 = v.get("walk_goal", Vector2(1e9, 1e9))
+	if wgoal.distance_to(goal) > 0.5:
+		v["walk_goal"] = goal
+		v["walk_best"] = to.length()
+		v["walk_stuck_t"] = 0.0
+		v["walk_straight_t"] = 0.0
+		v["walk_side"] = 0.0
+	if to.length() < float(v.get("walk_best", 1e9)) - 0.5:
+		v["walk_best"] = to.length()
+		v["walk_stuck_t"] = 0.0
+	else:
+		v["walk_stuck_t"] = float(v.get("walk_stuck_t", 0.0)) + delta
+		if (float(v["walk_stuck_t"]) > 6.0
+				and to.length() > float(v["walk_best"]) + 3.0) \
+				or float(v["walk_stuck_t"]) > 16.0:
+			v["walk_straight_t"] = 3.0
+			v["walk_stuck_t"] = 0.0
+			v["walk_best"] = to.length()
+			v["walk_side"] = 0.0
+	v["walk_straight_t"] = maxf(0.0,
+		float(v.get("walk_straight_t", 0.0)) - delta)
+	if to.length() > 3.0 and float(v["walk_straight_t"]) <= 0.0:
+		v["walk_steer_t"] = float(v.get("walk_steer_t", 0.0)) - delta
+		if float(v["walk_steer_t"]) <= 0.0 \
+				or not v.has("walk_steer_target"):
+			# v0.228: keep the chosen detour side until the
+			# straight path clears; without it the villager
+			# oscillates east-west along a wall face
+			var side := float(v.get("walk_side", 0.0))
+			var raw := _flee_steer_dir(
+				node.position, dir, to.length(), true, goal)
+			var diff := wrapf(raw - dir, -PI, PI)
+			if absf(diff) < 0.15:
+				v["walk_side"] = 0.0
+				v["walk_steer_target"] = raw
+			elif side == 0.0:
+				v["walk_side"] = signf(diff)
+				v["walk_steer_target"] = raw
+			else:
+				v["walk_steer_target"] = _flee_steer_dir(
+					node.position, dir + side * 0.7,
+					to.length(), true, goal)
+			v["walk_steer_t"] = 0.12
+		dir = float(v["walk_steer_target"])
+	var step_len := minf(delta * speed, to.length())
+	node.position.x += sin(dir) * step_len
+	node.position.z += cos(dir) * step_len
+	node.rotation.y = dir
+
 func _update_villagers(delta: float) -> void:
 	# broken house parts queue up; builders take the lowest ready part
 	# first (foundation, walls, then roof), walk to it, hammer a few
@@ -17153,20 +17474,14 @@ func _update_villagers(delta: float) -> void:
 			if to_home.length() < 1.0:
 				v.erase("arriving")
 			else:
-				var stp := to_home.normalized() * minf(delta * 2.6, to_home.length())
-				node.position.x += stp.x
-				node.position.z += stp.y
-				node.rotation.y = atan2(stp.x, stp.y)
+				_villager_walk(v, node, home2, 2.6, delta)
 				node.position.y = height_at(node.position.x, node.position.z)
 			continue
 		if v.has("shop_job"):
 			var spos := _shop_pos(String(v["shop_job"])) + Vector2(0, 3.2)
 			var to_shop := spos - Vector2(node.position.x, node.position.z)
 			if to_shop.length() > 0.4:
-				var stp2 := to_shop.normalized() * minf(delta * 2.6, to_shop.length())
-				node.position.x += stp2.x
-				node.position.z += stp2.y
-				node.rotation.y = atan2(stp2.x, stp2.y)
+				_villager_walk(v, node, spos, 2.6, delta)
 			node.position.y = height_at(node.position.x, node.position.z)
 			(v["plank"] as MeshInstance3D).visible = true
 			continue
@@ -17184,8 +17499,26 @@ func _update_villagers(delta: float) -> void:
 			# 1.5m/s until it recovers - a monster that keeps
 			# coming WILL catch a cornered villager.
 			v["stamina"] = maxf(0.0, float(v.get("stamina", 3.0)) - delta)
-			var flee_spd := 4.2 if float(v["stamina"]) > 0.0 else 1.5
+			var flee_top := 4.2 if float(v["stamina"]) > 0.0 else 1.5
+			# v0.226: accelerate from a startled step instead
+			# of instant full speed, and steer around water,
+			# pits and cliffs with a gradual turn
+			var flee_spd := move_toward(
+				float(v.get("flee_spd_cur", 1.6)), flee_top,
+				delta * 7.0)
+			v["flee_spd_cur"] = flee_spd
 			var fd: float = v["flee_dir"]
+			# v0.227: steering probes blocks too; 8Hz is
+			# plenty and keeps the group scan cheap
+			v["flee_steer_t"] = float(v.get("flee_steer_t", 0.0)) - delta
+			if float(v["flee_steer_t"]) <= 0.0 \
+					or not v.has("flee_steer_target"):
+				v["flee_steer_target"] = _flee_steer_dir(
+					node.position, fd)
+				v["flee_steer_t"] = 0.12
+			var steered: float = v["flee_steer_target"]
+			fd = lerp_angle(fd, steered, minf(1.0, delta * 4.0))
+			v["flee_dir"] = fd
 			node.position.x += sin(fd) * delta * flee_spd
 			node.position.z += cos(fd) * delta * flee_spd
 			node.rotation.y = fd
@@ -17193,6 +17526,7 @@ func _update_villagers(delta: float) -> void:
 			scaffold.visible = false
 			(v["plank"] as MeshInstance3D).visible = false
 		else:
+			v["flee_spd_cur"] = 1.6
 			v["stamina"] = minf(3.0, float(v.get("stamina", 3.0)) + delta * 0.5)
 			_assign_rebuild_job(v)
 			var target: Dictionary = v["target"]
@@ -17200,11 +17534,8 @@ func _update_villagers(delta: float) -> void:
 				var stand: Vector3 = v["stand"]
 				var to := Vector2(stand.x - node.position.x, stand.z - node.position.z)
 				if to.length() > 0.3:
-					var run_speed := 2.3
-					var step := to.normalized() * minf(delta * run_speed, to.length())
-					node.position.x += step.x
-					node.position.z += step.y
-					node.rotation.y = atan2(step.x, step.y)
+					_villager_walk(v, node,
+						Vector2(stand.x, stand.z), 2.3, delta)
 					moving = true
 					scaffold.visible = false
 					(v["plank"] as MeshInstance3D).visible = true
@@ -17241,10 +17572,7 @@ func _update_villagers(delta: float) -> void:
 				scaffold.visible = false
 				(v["plank"] as MeshInstance3D).visible = true
 				if to2.length() > 0.4:
-					var step4 := to2.normalized() * minf(delta * 2.6, to2.length())
-					node.position.x += step4.x
-					node.position.z += step4.y
-					node.rotation.y = atan2(step4.x, step4.y)
+					_villager_walk(v, node, stand2, 2.6, delta)
 					moving = true
 				else:
 					working = true
@@ -17259,10 +17587,7 @@ func _update_villagers(delta: float) -> void:
 					var spot: Vector2 = v["market_spot"]
 					var to_spot := spot - Vector2(node.position.x, node.position.z)
 					if to_spot.length() > 0.35:
-						var step2 := to_spot.normalized() * minf(delta * 2.0, to_spot.length())
-						node.position.x += step2.x
-						node.position.z += step2.y
-						node.rotation.y = atan2(step2.x, step2.y)
+						_villager_walk(v, node, spot, 2.0, delta)
 						moving = true
 					else:
 						dancing = true
@@ -17272,10 +17597,7 @@ func _update_villagers(delta: float) -> void:
 					var home2: Vector2 = v["home"]
 					var to_home := home2 - Vector2(node.position.x, node.position.z)
 					if to_home.length() > 0.6:
-						var step3 := to_home.normalized() * minf(delta * 1.4, to_home.length())
-						node.position.x += step3.x
-						node.position.z += step3.y
-						node.rotation.y = atan2(step3.x, step3.y)
+						_villager_walk(v, node, home2, 1.4, delta)
 						moving = true
 				else:
 					# idle: stroll around home, pause, stroll again
@@ -17288,9 +17610,11 @@ func _update_villagers(delta: float) -> void:
 							if back.length() > 7.0 else rng.randf_range(0, TAU)
 					if float(v["timer"]) > 1.2:
 						var d: float = v["dir"]
-						node.position.x += sin(d) * delta * 1.1
-						node.position.z += cos(d) * delta * 1.1
-						node.rotation.y = d
+						_villager_walk(v, node,
+							Vector2(node.position.x,
+								node.position.z)
+							+ Vector2(sin(d), cos(d)) * 8.0,
+							1.1, delta)
 						moving = true
 		# height: ground, or the scaffold deck for high parts
 		var gy := height_at(node.position.x, node.position.z)
@@ -17390,6 +17714,46 @@ func _update_villagers(delta: float) -> void:
 # Walk (diagonal trot), graze head-down, watch a close player,
 # step away when crowded. Extracted from _process so the
 # selftest can step it deterministically.
+func _sheep_move_dir(m: Dictionary, node: Node3D, want: float,
+		delta: float, goal_pos: Vector2 = Vector2(1e9, 1e9),
+		straight_within: float = 0.0, prefix: String = "") -> float:
+	# v0.229: smoothed, steered movement heading for a sheep.
+	# The probe is cached 0.25 s (45 sheep scanning every
+	# block each frame would cost more than the walk), the
+	# detour side is held until the straight way clears, and
+	# the heading itself turns gradually instead of snapping.
+	if not m.has(prefix + "heading"):
+		m[prefix + "heading"] = node.rotation.y
+	var here := Vector2(node.position.x, node.position.z)
+	var target := want
+	if straight_within <= 0.0 or here.distance_to(goal_pos) > straight_within:
+		m[prefix + "steer_t"] = float(m.get(prefix + "steer_t", 0.0)) - delta
+		var want_changed := absf(wrapf(want
+			- float(m.get(prefix + "steer_want", want)), -PI, PI)) > 1.0
+		if float(m[prefix + "steer_t"]) <= 0.0 or want_changed \
+				or not m.has(prefix + "steer_target"):
+			var raw := _flee_steer_dir(node.position, want,
+				99.0, false, goal_pos)
+			var diff := wrapf(raw - want, -PI, PI)
+			var side := float(m.get(prefix + "steer_side", 0.0))
+			if absf(diff) < 0.15:
+				m[prefix + "steer_side"] = 0.0
+				m[prefix + "steer_target"] = raw
+			elif side == 0.0 or want_changed:
+				m[prefix + "steer_side"] = signf(diff)
+				m[prefix + "steer_target"] = raw
+			else:
+				m[prefix + "steer_target"] = _flee_steer_dir(
+					node.position, want + side * 0.7,
+					99.0, false, goal_pos)
+			m[prefix + "steer_want"] = want
+			m[prefix + "steer_t"] = 0.25
+		target = float(m[prefix + "steer_target"])
+	var turn := clampf(wrapf(target - float(m[prefix + "heading"]),
+		-PI, PI), -2.2 * delta, 2.2 * delta)
+	m[prefix + "heading"] = float(m[prefix + "heading"]) + turn
+	return float(m[prefix + "heading"])
+
 func _update_sheep(delta: float, tsec: float) -> void:
 	for m in mobs:
 		if mp_vil_guest and m.has("wool_mats"):
@@ -17474,21 +17838,33 @@ func _update_sheep(delta: float, tsec: float) -> void:
 				spd = 1.15
 				var ddir := atan2(PASTURE_POS.x - here2.x,
 					PASTURE_POS.y - here2.y)
+				# v0.229: steer around walls/water on the way,
+				# straight for the last stretch to the trough
+				ddir = _sheep_move_dir(m, node, ddir, delta,
+					PASTURE_POS, 3.5)
 				node.position.x += sin(ddir) * delta * spd
 				node.position.z += cos(ddir) * delta * spd
 				node.rotation.y = ddir
 		elif mode == "walk":
 			spd = float(m.get("speed", 1.1))
 			var dir: float = m["dir"]
+			if m.has("wool_mats"):
+				# v0.229: island sheep veer around walls,
+				# water and drops, turning gradually
+				dir = _sheep_move_dir(m, node, dir, delta)
 			node.position.x += sin(dir) * delta * spd
 			node.position.z += cos(dir) * delta * spd
 			node.rotation.y = dir
 		elif mode == "look" and player_dist < 1.6 and player_dist > 0.01:
-			# crowded: shuffle away, still facing the player
+			# crowded: shuffle away, still facing the player;
+			# v0.229: the shuffle itself veers off walls/water
 			spd = 0.8
 			var away := -to_player / player_dist
-			node.position.x += away.x * delta * spd
-			node.position.z += away.z * delta * spd
+			var adir := _sheep_move_dir(m, node,
+				atan2(away.x, away.z), delta,
+				Vector2(1e9, 1e9), 0.0, "look_")
+			node.position.x += sin(adir) * delta * spd
+			node.position.z += cos(adir) * delta * spd
 		if m.has("bounds"):
 			var b: Rect2 = m["bounds"]
 			node.position.x = clampf(node.position.x, b.position.x, b.position.x + b.size.x)
@@ -17750,7 +18126,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.221 起動中…"
+	debug_label.text = "DEBUG v0.230 起動中…"
 	layer.add_child(debug_label)
 	# v0.188: the centre + IS the aim (user correction) - tap/hold
 	# starts digging, the crosshair point is what gets dug. Its
@@ -18117,10 +18493,14 @@ func _update_context_buttons() -> void:
 			if ride_prompt: ride_prompt.visible = false
 		else:
 			var near := _nearest_vehicle()
-			ride_btn.visible = not near.is_empty()
+			# v0.230 inspection: an unowned vehicle already gets
+			# the big shop button "Xを買って乗る ¥N"; the small
+			# ride button duplicated it. Ride button is only for
+			# owned vehicles (and 降りる while riding).
+			ride_btn.visible = not near.is_empty() \
+				and bool(near["owned"])
 			if not near.is_empty():
-				ride_btn.text = "乗る" if bool(near["owned"]) else \
-					"乗る ¥%d" % int(near["cost"])
+				ride_btn.text = "乗る"
 				if ride_prompt:
 					var n: Node3D = near["node"]
 					ride_prompt.visible = true
@@ -18665,7 +19045,10 @@ func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3,
 # lumpy clods instead of flat plates. Collision/weight unchanged.
 func _chunk_mesh(size: Vector3) -> ArrayMesh:
 	var h := size * 0.5
-	var bulge := minf(size.x, size.z) * 0.55
+	# v0.224: bulge capped by thickness - a thin soil flake
+	# must stay a low clod, not a pyramid shard taller than
+	# it is thick (the black triangles over a spoon hollow)
+	var bulge := minf(minf(size.x, size.z) * 0.35, size.y * 0.9)
 	var c: Array[Vector3] = []
 	for sx in [-1.0, 1.0]:
 		for sy in [-1.0, 1.0]:
@@ -18675,9 +19058,9 @@ func _chunk_mesh(size: Vector3) -> ArrayMesh:
 				v.z += rng.randf_range(-0.22, 0.22) * size.z
 				v.y += rng.randf_range(-0.15, 0.15) * size.y
 				if sy > 0.0:
-					v.y += rng.randf_range(0.55, 1.0) * bulge
-					v.x *= rng.randf_range(0.55, 0.9)
-					v.z *= rng.randf_range(0.55, 0.9)
+					v.y += rng.randf_range(0.4, 0.85) * bulge
+					v.x *= rng.randf_range(0.72, 0.95)
+					v.z *= rng.randf_range(0.72, 0.95)
 				c.append(v)
 	# index: sx outer, sy, sz inner -> c[(sx+1)/2*4+(sy+1)/2*2+(sz+1)/2]
 	var quads := [
@@ -18697,7 +19080,13 @@ func _chunk_mesh(size: Vector3) -> ArrayMesh:
 			n = n.normalized() if n.length() > 0.0001 else Vector3.UP
 			for v in tri:
 				verts.append(v)
-				normals.append(n)
+				# v0.224: blend face normal toward the corner
+				# direction so a clod shades round; a flipped
+				# piece no longer shows one pure-dark face
+				var corner := Vector3(v.x / maxf(size.x, 0.01),
+					v.y / maxf(size.y, 0.01),
+					v.z / maxf(size.z, 0.01)).normalized()
+				normals.append((n * 0.45 + corner * 0.55).normalized())
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = verts
@@ -18751,6 +19140,8 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 			n = 4
 		if size[axis] < 0.45:
 			n = mini(n, 2)
+		if axis == 1 and size.y < 0.22:
+			n = 1  # v0.224 thin soil stays chunky, no plates
 		var pts := [0.0]
 		for i in range(1, n):
 			pts.append(clampf(float(i) / n + rng.randf_range(-0.14, 0.14), 0.12, 0.88))
@@ -18782,8 +19173,15 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 				var pmesh := MeshInstance3D.new()
 				pmesh.mesh = _chunk_mesh(psize)  # v0.192 clod, not plate
 				var pmat := _mat()
-				pmat.albedo_color = color.darkened(rng.randf_range(0.0, 0.18))
+				var shade224 := rng.randf_range(0.92, 1.16)
+				pmat.albedo_color = Color(
+					clampf(color.r * shade224, 0.0, 1.0),
+					clampf(color.g * shade224, 0.0, 1.0),
+					clampf(color.b * shade224, 0.0, 1.0))
 				pmat.roughness = 0.95
+				pmat.emission_enabled = true
+				pmat.emission = pmat.albedo_color
+				pmat.emission_energy_multiplier = 0.18
 				pmesh.material_override = pmat
 				piece.add_child(pmesh)
 				piece.transform = Transform3D(xf.basis, xf * local)
@@ -18791,7 +19189,8 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 				var away := (xf * local - center)
 				away.y = absf(away.y) * 0.6 + 0.35
 				piece.apply_central_impulse(away.normalized() * rng.randf_range(1.2, 3.2) * piece.mass + Vector3.UP * 0.7 * piece.mass)
-				piece.apply_torque_impulse(Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)) * 0.05 * piece.mass)
+				var flat224 := clampf(psize.y * 3.0, 0.2, 1.0)
+				piece.apply_torque_impulse(Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)) * 0.05 * piece.mass * flat224)
 				# the piece itself is the rubble: weight from its real
 				# volume, value from what it broke off (v0.057)
 				var kg := clampf(psize.x * psize.y * psize.z * kg_per_m3, 0.2, 80.0)
@@ -19290,7 +19689,7 @@ func _explode(center: Vector3, radius: float, power: int = 99,
 		sbox.size = sshape.size
 		smesh.mesh = sbox
 		var smat := _mat()
-		smat.albedo_color = Color(0.45, 0.36, 0.26)
+		smat.albedo_color = Color(0.63, 0.51, 0.37)
 		smesh.material_override = smat
 		soil.add_child(smesh)
 		add_child(soil)
@@ -19746,6 +20145,14 @@ func _explode_blocks(center: Vector3, radius: float, power: int = 99,
 		if node.position.distance_to(center) < radius + 3.0:
 			m["vel"] = (node.position - center).normalized() * 9.0 + Vector3.UP * 8.0
 			money += 120
+	# v0.222: as guest our own flock is hidden; route the
+	# blast to the flock owner so mirror sheep really fly
+	if mp_vil_guest and mp_room != "":
+		for sid in mp_sheep_mirrors.keys():
+			var mnode: Node3D = mp_sheep_mirrors[sid]["node"]
+			if mnode.position.distance_to(center) < radius + 3.0:
+				_mp_send({"t": "sheepblast", "id": int(sid),
+					"p": [center.x, center.y, center.z]})
 	_update_hud()
 	for ig in ignitions:
 		_ignite(ig[0], 9.0 if ig[1] else 5.0, ig[1])
@@ -19849,6 +20256,29 @@ func _build_guide() -> void:
 	guide_ring_label.position = Vector3(0, 2.6, 0)
 	if jp_font: guide_ring_label.font = jp_font
 	guide_ring.add_child(guide_ring_label)
+	# v0.225: tall light pillar so the destination reads from
+	# spawn distance / over roofs; the dotted ring alone was
+	# invisible until close. Translucent, depth-test off.
+	var bmat := _mat()
+	bmat.albedo_color = Color(1.0, 0.72, 0.05, 0.52)
+	bmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	bmat.emission_enabled = true
+	bmat.emission = yellow
+	bmat.emission_energy_multiplier = 1.7
+	bmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bmat.no_depth_test = true
+	bmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	guide_beacon = MeshInstance3D.new()
+	var bmesh := CylinderMesh.new()
+	bmesh.top_radius = 0.32
+	bmesh.bottom_radius = 0.55
+	bmesh.height = 16.0
+	bmesh.radial_segments = 12
+	guide_beacon.mesh = bmesh
+	guide_beacon.material_override = bmat
+	guide_beacon.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	guide_beacon.position = Vector3(0, 8.0, 0)
+	guide_ring.add_child(guide_beacon)
 	guide_ring.visible = false
 	add_child(guide_ring)
 
@@ -19871,6 +20301,9 @@ func _update_guide(_delta: float) -> void:
 		height_at(target.x, target.y) + 0.12 + sin(t * 3.0) * 0.08,
 		target.y)
 	guide_ring.rotation.y = t * 0.7
+	if guide_beacon:
+		var pulse := 1.0 + sin(t * 2.6) * 0.18
+		guide_beacon.scale = Vector3(pulse, 1.0, pulse)
 	guide_ring_label.text = g["label"]
 	if dist > 5.0:
 		# arrow at the feet, ahead toward the destination
@@ -20451,7 +20884,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.221 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.230 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -20956,12 +21389,18 @@ func _mp_receive(json_text: String, peer_id: String) -> void:
 			_mp_apply_vils(peer_id, msg.get("list", []))
 		"vilhit":
 			_mp_apply_vil_hit(msg)
+		"vilflee":
+			_mp_apply_vil_flee(msg)
 		"sheep":
 			_mp_apply_sheep(peer_id, msg.get("list", []))
 		"sheephit":
 			_mp_apply_sheep_hit(msg, peer_id)
 		"sheepwool":
 			_mp_apply_sheep_wool(msg)
+		"sheepblast":
+			_mp_apply_sheep_blast(msg, peer_id)
+		"sheepblastyen":
+			_mp_apply_sheep_blast_yen(msg)
 		"rebuilt":
 			_mp_apply_rebuilt(msg)
 		"rub":
@@ -21360,6 +21799,15 @@ func _mp_tick_villagers(delta: float) -> void:
 			(arms[1] as Node3D).rotation.x = 0.0
 		else:
 			node.rotation.z = 0.0
+			if bool(mir.get("flee", false)):
+				# v0.226: mirrors flee like locals - hands up,
+				# legs pumping (flag was received but unused)
+				(legs[0] as Node3D).rotation.x = sin(ph * 1.7) * 0.85
+				(legs[1] as Node3D).rotation.x = -sin(ph * 1.7) * 0.85
+				(arms[0] as Node3D).rotation.x = -2.6 + sin(ph * 1.7) * 0.3
+				(arms[1] as Node3D).rotation.x = -2.6 - sin(ph * 1.7) * 0.3
+				(mir["plank"] as MeshInstance3D).visible = false
+				continue
 			(legs[0] as Node3D).rotation.x = sin(ph) * 0.6 * amp
 			(legs[1] as Node3D).rotation.x = sin(ph + PI) * 0.6 * amp
 			(arms[0] as Node3D).rotation.x = sin(ph + PI) * 0.45 * amp
@@ -21419,6 +21867,24 @@ func _mp_apply_vils(peer_id: String, list: Array) -> void:
 			(mir2["node"] as Node3D).queue_free()
 			(mir2["scaffold"] as Node3D).queue_free()
 			mp_vil_mirrors.erase(vid)
+
+func _mp_apply_vil_flee(msg: Dictionary) -> void:
+	# v0.223 owner side: a guest island's monster got close
+	# to one of our villagers; make them run from it
+	if mp_vil_guest:
+		return
+	for v in villagers:
+		if int(v.get("mp_vid", 0)) == int(msg.get("id", 0)):
+			if bool(v.get("down", false)):
+				return
+			var pa: Array = msg.get("p", [0, 0, 0])
+			var node: Node3D = v["node"]
+			var away := Vector2(node.position.x - float(pa[0]),
+				node.position.z - float(pa[2]))
+			if float(v["flee"]) <= 0.0:
+				v["flee"] = 2.6
+				v["flee_dir"] = atan2(away.x, away.y)
+			return
 
 func _mp_apply_vil_hit(msg: Dictionary) -> void:
 	# owner side: a guest swung at one of our villagers
@@ -21537,6 +22003,35 @@ func _mp_apply_sheep_wool(msg: Dictionary) -> void:
 		return
 	money += 100
 	_show_notice("羊が毛を落として逃げた！¥100（羊は無事）")
+	_update_hud()
+
+func _mp_apply_sheep_blast(msg: Dictionary, from_peer: String) -> void:
+	# v0.222 owner side: a guest blast caught one of our sheep;
+	# launch it exactly like a local blast and pay the blaster
+	if mp_vil_guest:
+		return
+	for m in mobs:
+		if not m.has("wool_mats"):
+			continue
+		if int(m.get("mp_sid", 0)) != int(msg.get("id", 0)):
+			continue
+		var node: Node3D = m["node"]
+		var pa: Array = msg.get("p", [0, 0, 0])
+		var center := Vector3(float(pa[0]), float(pa[1]),
+			float(pa[2]))
+		m["vel"] = (node.position - center).normalized() * 9.0 \
+			+ Vector3.UP * 8.0
+		_play_sfx("bleat", 1.2)
+		_mp_send({"t": "sheepblastyen", "to": from_peer})
+		return
+
+func _mp_apply_sheep_blast_yen(msg: Dictionary) -> void:
+	# v0.222: our blast launched a mirror sheep; yen lands here
+	_mp_ensure_id()
+	if String(msg.get("to", "")) != mp_id:
+		return
+	money += 120
+	_show_notice("爆発で羊が吹き飛んだ！¥120（羊は無事）")
 	_update_hud()
 
 func _mp_broadcast_rebuilt(target: Dictionary) -> void:
@@ -21784,11 +22279,35 @@ func _handle_dev_args() -> void:
 	if "--planet" in args:
 		get_tree().change_scene_to_file("res://planet.tscn")
 		return
+	if "--walktest" in args:
+		_run_walk_test()
 	if "--selftest" in args:
 		_run_selftest()
 	for a in args:
 		if a.begins_with("--shot="):
 			_take_shot(a.trim_prefix("--shot="))
+
+func _run_walk_test() -> void:
+	# v0.228 dev: villager detour trace around a test wall
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var wall := _block(Vector3(0.0, height_at(0.0, -42.0) + 1.4, -42.0),
+		Vector3(5.0, 2.8, 0.5), Color(0.8, 0.7, 0.6))
+	var v: Dictionary = villagers[0]
+	var n: Node3D = v["node"]
+	n.position = Vector3(0.0, height_at(0.0, -45.5), -45.5)
+	v.erase("walk_steer_target")
+	v["walk_side"] = 0.0
+	v.erase("walk_goal")
+	for i in 900:
+		_villager_walk(v, n, Vector2(0.0, -37.0), 2.3, 1.0 / 60.0)
+		if i % 60 == 0:
+			print("WALK t=%.1f pos=(%.2f,%.2f) side=%.0f steer=%.2f" % [
+				i / 60.0, n.position.x, n.position.z,
+				float(v.get("walk_side", 0.0)),
+				float(v.get("walk_steer_target", 0.0))])
+	print("WALK END pos=(%.2f,%.2f)" % [n.position.x, n.position.z])
+	get_tree().quit()
 
 func _run_selftest() -> void:
 	await get_tree().physics_frame
@@ -21813,6 +22332,28 @@ func _run_selftest() -> void:
 		broker_seq.append(_mp_current_url())
 	mp_broker_idx = 0
 	check.call("v0.221 broker rotation %s" % str(broker_seq), broker_seq[0].contains("emqx") and broker_seq[1].contains("hivemq") and broker_seq[2].contains("mosquitto") and broker_seq[3] == broker_seq[0])
+	# v0.222: guest blast routes to flock owner, sheep flies,
+	# launch yen returns to the blaster
+	var blast_sheep222: Dictionary = {}
+	for m222 in mobs:
+		if m222.has("wool_mats"):
+			blast_sheep222 = m222
+			break
+	var blast_node222: Node3D = blast_sheep222["node"]
+	blast_sheep222["vel"] = Vector3.ZERO
+	var outbox222 := mp_outbox.size()
+	_mp_apply_sheep_blast({"id": int(blast_sheep222["mp_sid"]),
+		"p": [blast_node222.position.x - 2.0,
+			blast_node222.position.y, blast_node222.position.z]},
+		"guest222")
+	var blast_vel222: Vector3 = blast_sheep222["vel"]
+	check.call("v0.222 sheep blast launch (vel %.1f,%.1f)" % [blast_vel222.x, blast_vel222.y], blast_vel222.x > 3.0 and blast_vel222.y > 5.0 and mp_outbox.size() > outbox222)
+	_mp_ensure_id()
+	var money222 := money
+	_mp_apply_sheep_blast_yen({"to": mp_id})
+	check.call("v0.222 sheep blast yen to blaster", money == money222 + 120)
+	blast_sheep222["vel"] = Vector3.ZERO
+	money = 500
 	player.position = Vector3(BAG_SHOP_POS.x, height_at(BAG_SHOP_POS.x, BAG_SHOP_POS.y + 3.4) + 0.2, BAG_SHOP_POS.y + 3.4)
 	_update_shop_button(false)
 	var btn209: bool = shop_action == "buildshop:bag" and shop_btn.text.contains("¥10")
@@ -23213,7 +23754,15 @@ func _run_selftest() -> void:
 		var vn2: Node3D = v["node"]
 		if Vector2(vn2.position.x, vn2.position.z).distance_to(v["home"]) < 1.2:
 			back_home += 1
-	check.call("villagers stay home in the dark (%d/3)" % back_home, back_home == 3)
+	var home_dbg := ""
+	for v in villagers:
+		var vn3: Node3D = v["node"]
+		home_dbg += " [%.0f,%.0f->%s d=%.1f job=%s build=%s]" % [
+			vn3.position.x, vn3.position.z, str(v["home"]),
+			Vector2(vn3.position.x, vn3.position.z).distance_to(v["home"]),
+			str(not (v["target"] as Dictionary).is_empty()),
+			str(v.get("build", -1))]
+	check.call("villagers stay home in the dark (%d/3)%s" % [back_home, home_dbg], back_home == 3)
 	# fund houses (v0.072): after every lamp spot, ¥12,000 builds a
 	# new breakable house and a fourth villager moves in; the sign
 	# then points at the next house
@@ -23872,10 +24421,17 @@ func _run_selftest() -> void:
 		and can_btn == null)
 	player.position = dozer.position + Vector3(3.0, 0.5, 3.0)
 	_update_context_buttons()
-	check.call("ride button appears beside vehicle",
-		ride_btn.visible and ride_btn.text.begins_with("乗る")
-		and ride_prompt.visible)
+	# v0.230: unowned vehicle = big buy button only, no
+	# duplicate small ride button beside it
+	check.call("unowned vehicle: buy button only, no ride dup",
+		not ride_btn.visible and ride_prompt.visible
+		and shop_btn.visible
+		and shop_btn.text.begins_with("ブルドーザーを買って乗る ¥"))
 	dozer_owned = true
+	_update_context_buttons()
+	check.call("ride button appears beside owned vehicle",
+		ride_btn.visible and ride_btn.text == "乗る"
+		and ride_prompt.visible)
 	_toggle_dozer()
 	_update_context_buttons()
 	check.call("exit button only while riding",
@@ -25188,7 +25744,7 @@ func _run_selftest() -> void:
 	check.call("sign fit + guide ring dots (px %.5f dots %d r %.2f)"
 		% [fit_px, guide_ring.get_child_count(), ring_dot_r],
 		fit_px < 0.0045 * 0.46 and fit_px * 128.0 * 18.0 <= 4.05
-		and guide_ring.get_child_count() == 25 and ring_dot_r <= 0.12)
+		and guide_ring.get_child_count() == 26 and ring_dot_r <= 0.12)  # 24 dots + label + v0.225 beacon
 	player.position = Vector3(RUBBLE_SHOP_POS.x + 2.0,
 		height_at(RUBBLE_SHOP_POS.x + 2.0, RUBBLE_SHOP_POS.y) + 0.2,
 		RUBBLE_SHOP_POS.y)
@@ -26379,6 +26935,19 @@ func _run_selftest() -> void:
 		guard_shots - north_shots0, north_hp, str(north_back),
 		guard.position.x, guard.position.z, north_at_min.x, north_at_min.y],
 		north_poor and north_bought and north_fought and north_back)
+	# v0.230: wedged guard recovery - from the exact spot the
+	# north scenario wedged in, a long-stuck guard must move
+	guard.position = Vector3(12.3, height_at(12.3, 4.5) + 0.03, 4.5)
+	guard_stuck_t = 3.0
+	var wedge_from := Vector2(guard.position.x, guard.position.z)
+	for i in 900:
+		_guard_drive(1.0 / 30.0, Vector2(0.0, 26.0), 0.6, 2.4)
+	var wedge_moved := wedge_from.distance_to(
+		Vector2(guard.position.x, guard.position.z))
+	check.call("v0.230 wedged guard pushes free (moved %.1fm to %.1f,%.1f)"
+		% [wedge_moved, guard.position.x, guard.position.z],
+		wedge_moved > 3.0)
+	guard_stuck_t = 0.0
 	# ---- v0.173 scenario part 15: drone helper as played.
 	# Beside the Lv1 robot -> drone button -> too poor -> pay
 	# -> rotors appear, button gone -> piece lying in the pond
@@ -28695,8 +29264,210 @@ func _run_selftest() -> void:
 		float(v217["hp"]) == 25.0 and float(v217["flee"]) > 0.0)
 	v217["hp"] = 30.0
 	v217["flee"] = 0.0
+	# v0.223: vilflee from a guest raid makes owner villager run
+	_mp_receive(JSON.stringify({"t": "vilflee",
+		"id": int(v217["mp_vid"]),
+		"p": [(v217["node"] as Node3D).position.x,
+			(v217["node"] as Node3D).position.y,
+			(v217["node"] as Node3D).position.z + 3.0]}), "zzzzzz")
+	check.call("v0.223 vilflee makes owner villager run",
+		float(v217["flee"]) > 0.0)
+	v217["flee"] = 0.0
 	_mp_receive(JSON.stringify({"t": "leave"}), "zzzzzz")
 	mp_room = saved_room217
+	# v0.223: guest raid hunts mirror villagers - a local
+	# monster beside a mirror targets it, sends vilflee,
+	# and its lunge sends vilhit to the owner
+	var saved_room223 := mp_room
+	mp_room = "TEST223"
+	mp_id = "zzzz223"
+	for pid223 in mp_peers.keys():
+		_mp_remove_peer(pid223)
+	_mp_set_vil_guest(false)
+	monsters.clear()
+	raid_active = false
+	day_hour = 21.0  # night, else dawn-flee skips targeting
+	raid_night_done = true
+	_mp_receive(JSON.stringify({"t": "pos",
+		"p": [8.0, height_at(8.0, 23.4) + 0.2, 23.4],
+		"yaw": 3.0, "pitch": 0.0, "tool": 0}), "aaaa223")
+	_mp_tick_villagers(0.016)
+	_mp_receive(JSON.stringify({"t": "vils", "list": [
+		{"id": 7, "p": [0.6, height_at(0.6, 22.0), 22.0],
+			"rot": 0.0, "shirt": [0.3, 0.65, 0.35], "hp": 30.0,
+			"down": false, "flee": false, "job": false,
+			"plank": false}]}), "aaaa223")
+	player.position = Vector3(14.0, height_at(14.0, 30.0) + 0.2, 30.0)
+	_spawn_monster(Vector2(0.6, 23.2), "goblin", "south")
+	var gob223: Dictionary = monsters[monsters.size() - 1]
+	(gob223["node"] as Node3D).position = Vector3(0.6,
+		height_at(0.6, 23.2), 23.2)
+	gob223["vel"] = Vector3.ZERO
+	gob223["attack_t"] = 0.0
+	var out223 := mp_outbox.size()
+	for i223 in 30:
+		_update_monsters(0.1)
+	var sent_flee223 := false
+	var sent_hit223 := false
+	for oi223 in range(out223, mp_outbox.size()):
+		var t223 := String(JSON.parse_string(
+			String(mp_outbox[oi223])).get("t", ""))
+		if t223 == "vilflee":
+			sent_flee223 = true
+		if t223 == "vilhit":
+			sent_hit223 = true
+	check.call("v0.223 guest monster hunts mirror villager (kind=%s flee=%s hit=%s)" % [String(gob223.get("target_kind", "")), str(sent_flee223), str(sent_hit223)],
+		String(gob223.get("target_kind", "")) == "villager"
+		and sent_flee223 and sent_hit223)
+	for m223 in monsters:
+		(m223["node"] as Node3D).queue_free()
+	monsters.clear()
+	raid_active = false
+	_mp_receive(JSON.stringify({"t": "leave"}), "aaaa223")
+	_mp_tick_villagers(0.016)
+	day_hour = 10.0
+	mp_room = saved_room223
+	# v0.224: a thin spoon-soil piece is a low clod, not a
+	# pyramid shard - mesh height stays near its thickness
+	var clod224 := _chunk_mesh(Vector3(0.18, 0.05, 0.27))
+	var cv224: PackedVector3Array = clod224.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
+	var top224 := -9.0
+	var bot224 := 9.0
+	for v224 in cv224:
+		top224 = maxf(top224, v224.y)
+		bot224 = minf(bot224, v224.y)
+	check.call("v0.224 thin soil clod stays low (h=%.3f)" % (top224 - bot224),
+		top224 - bot224 < 0.11)
+	# v0.225: guide beacon pillar exists, tall, depth-test off,
+	# and rides the ring (hidden with it when no guide)
+	var bmesh225 := guide_beacon.mesh as CylinderMesh if guide_beacon else null
+	check.call("v0.225 guide beacon pillar (h=%.0f)" % (bmesh225.height if bmesh225 else 0.0),
+		guide_beacon != null and guide_beacon.get_parent() == guide_ring
+		and bmesh225 != null and bmesh225.height >= 12.0
+		and (guide_beacon.material_override as BaseMaterial3D).no_depth_test)
+	# v0.226: flee steering veers off the sea, keeps a dry
+	# heading, and a fleeing mirror runs hands-up
+	var shore226 := Vector3(POND_POS.x, 0, POND_POS.y + 3.2)
+	shore226.y = height_at(shore226.x, shore226.z)
+	var sea_dir226 := _flee_steer_dir(shore226, PI)
+	var probe226 := Vector2(shore226.x + sin(sea_dir226) * 2.4,
+		shore226.z + cos(sea_dir226) * 2.4)
+	var dry226 := _flee_steer_dir(Vector3(0, height_at(0, 27), 27), 0.0)
+	mp_id = "zzzz226"
+	mp_room = "TEST226"
+	_mp_receive(JSON.stringify({"t": "pos",
+		"p": [1.7, height_at(1.7, 23.4) + 0.2, 23.4],
+		"yaw": 3.0, "pitch": 0.0, "tool": 1}), "aaaa226")
+	_mp_tick_villagers(0.016)
+	_mp_receive(JSON.stringify({"t": "vils", "list": [
+		{"id": 3, "p": [0.0, height_at(0, 24), 24.0],
+			"rot": 3.14, "shirt": [0.3, 0.65, 0.35],
+			"hp": 20.0, "down": false, "flee": true,
+			"job": false, "plank": true}]}), "aaaa226")
+	for i226 in 20:
+		_mp_tick_villagers(1.0 / 60.0)
+	var mir226: Dictionary = mp_vil_mirrors.get(3, {})
+	var arm226 := -9.0
+	if not mir226.is_empty():
+		arm226 = (mir226["arms"][0] as Node3D).rotation.x
+	check.call("v0.226 flee steer+mirror (pond_dir=%.2f probe_d=%.1f dry=%.2f arm=%.2f)" % [sea_dir226, probe226.distance_to(POND_POS), dry226, arm226],
+		absf(wrapf(sea_dir226 - PI, -PI, PI)) > 0.4
+		and probe226.distance_to(POND_POS) > 1.55
+		and absf(wrapf(dry226, -PI, PI)) < 0.1
+		and arm226 < -2.0)
+	_mp_receive(JSON.stringify({"t": "leave"}), "aaaa226")
+	_mp_tick_villagers(0.016)
+	mp_room = ""
+	# v0.227: flee steering veers around a wall at body
+	# height instead of running through it
+	var wall227 := _block(Vector3(0.0,
+		height_at(0.0, 29.0) + 1.4, 29.0),
+		Vector3(5.0, 2.8, 0.5), Color(0.8, 0.7, 0.6))
+	var dir227 := _flee_steer_dir(
+		Vector3(0.0, height_at(0.0, 27.0), 27.0), 0.0)
+	var probe227 := Vector2(sin(dir227) * 2.4,
+		27.0 + cos(dir227) * 2.4)
+	check.call("v0.227 flee veers around wall (dir=%.2f probe=%s)" % [dir227, str(probe227)],
+		absf(wrapf(dir227, -PI, PI)) > 0.4
+		and (probe227.y < 28.75  # stops before the wall face
+			or absf(probe227.x) > 2.6))
+	wall227.remove_from_group("destructible_blocks")
+	wall227.queue_free()
+	# v0.228: everyday walking veers around a wall and still
+	# reaches past it; near goals are walked to straight
+	var wall228 := _block(Vector3(0.0,
+		height_at(0.0, -42.0) + 1.4, -42.0),
+		Vector3(5.0, 2.8, 0.5), Color(0.8, 0.7, 0.6))
+	var v228: Dictionary = villagers[0]
+	var n228: Node3D = v228["node"]
+	var saved228 := n228.position
+	n228.position = Vector3(0.0, height_at(0.0, -45.5), -45.5)
+	v228.erase("walk_steer_target")
+	v228.erase("walk_goal")
+	v228["walk_side"] = 0.0
+	var inside228 := false
+	for i228 in 900:
+		_villager_walk(v228, n228, Vector2(0.0, -37.0),
+			2.3, 1.0 / 60.0)
+		if absf(n228.position.x) < 2.5 \
+				and absf(n228.position.z + 42.0) < 0.25:
+			inside228 = true
+	var past228 := n228.position.z
+	n228.position = Vector3(0.0, height_at(0.0, -45.5), -45.5)
+	v228.erase("walk_goal")
+	for i228b in 120:
+		_villager_walk(v228, n228, Vector2(0.0, -42.6),
+			2.3, 1.0 / 60.0)
+	var near228 := Vector2(n228.position.x,
+		n228.position.z).distance_to(Vector2(0.0, -42.6))
+	check.call("v0.228 walk veers around wall (inside=%s past_z=%.1f near=%.2f)" % [str(inside228), past228, near228],
+		not inside228 and past228 > -40.5 and near228 < 0.35)
+	n228.position = saved228
+	v228.erase("walk_steer_target")
+	wall228.remove_from_group("destructible_blocks")
+	wall228.queue_free()
+	# v0.229: a wandering sheep veers around a wall instead
+	# of through it, turning gradually, and gets past it
+	var wall229 := _block(Vector3(0.0,
+		height_at(0.0, -42.0) + 1.4, -42.0),
+		Vector3(5.0, 2.8, 0.5), Color(0.8, 0.7, 0.6))
+	var sheep229: Dictionary = {}
+	for m229 in mobs:
+		if m229.has("wool_mats"):
+			sheep229 = m229
+			break
+	var sn229: Node3D = sheep229["node"]
+	var saved229 := sn229.position
+	var saved_player229 := player.position
+	player.position = Vector3(0.0, height_at(0.0, 27.0) + 0.4, 27.0)
+	sn229.position = Vector3(0.0, height_at(0.0, -45.5), -45.5)
+	sn229.rotation.y = 0.0
+	sheep229["mode"] = "walk"
+	sheep229["timer"] = 999.0
+	sheep229["dir"] = 0.0
+	sheep229["vel"] = Vector3.ZERO
+	sheep229.erase("heading")
+	sheep229.erase("steer_target")
+	sheep229["steer_side"] = 0.0
+	var inside229 := false
+	var max_turn229 := 0.0
+	var prev_rot229 := sn229.rotation.y
+	for i229 in 900:
+		_update_sheep(1.0 / 60.0, float(i229) / 60.0)
+		max_turn229 = maxf(max_turn229, absf(wrapf(
+			sn229.rotation.y - prev_rot229, -PI, PI)))
+		prev_rot229 = sn229.rotation.y
+		if absf(sn229.position.x) < 2.5 \
+				and absf(sn229.position.z + 42.0) < 0.35:
+			inside229 = true
+	check.call("v0.229 sheep veers around wall (inside=%s past_z=%.1f maxturn=%.3f)" % [str(inside229), sn229.position.z, max_turn229],
+		not inside229 and sn229.position.z > -40.5
+		and max_turn229 < 0.05)
+	sn229.position = saved229
+	player.position = saved_player229
+	sheep229["timer"] = 1.0
+	wall229.remove_from_group("destructible_blocks")
+	wall229.queue_free()
 	# v0.218: shared rubble - announce own, mirror peer's,
 	# collect mirror into bag, rubgone removes/shrinks,
 	# remote dig makes no duplicate pile, leave clears
@@ -28987,6 +29758,103 @@ func _take_shot(place: String) -> void:
 			player.position = Vector3(0, height_at(0, 27) + 0.4, 27)
 			yaw = 0.0
 			pitch = -0.12
+		"fleewall":
+			# v0.227: a villager fleeing at the south wall of
+			# the house at (-4,10) veers along it, not through
+			if not villagers.is_empty():
+				var fv: Dictionary = villagers[0]
+				(fv["node"] as Node3D).position = Vector3(-4.0,
+					height_at(-4.0, 15.8), 15.8)
+				fv["flee"] = 3.0
+				fv["flee_dir"] = PI
+				fv["stamina"] = 3.0
+				for i227s in 80:
+					_update_villagers(1.0 / 60.0)
+				_show_notice("住民が家の壁を避けて逃げる")
+			player.position = Vector3(1.6,
+				height_at(1.6, 19.5) + 0.9, 19.5)
+			yaw = atan2(-(-4.0 - player.position.x),
+				-(13.5 - player.position.z))
+			pitch = -0.16
+		"walkwall":
+			# v0.228: a villager walking to a goal beyond the
+			# house at (-4,10) veers along its wall, plank in
+			# hand, instead of through it
+			if not villagers.is_empty():
+				var wv: Dictionary = villagers[0]
+				(wv["node"] as Node3D).position = Vector3(-4.0,
+					height_at(-4.0, 15.8), 15.8)
+				wv.erase("walk_steer_target")
+				for i228s in 110:
+					_villager_walk(wv, wv["node"],
+						Vector2(-4.0, 4.0), 2.3, 1.0 / 60.0)
+				(wv["plank"] as MeshInstance3D).visible = true
+				_show_notice("住民が家の壁を避けて歩く")
+			player.position = Vector3(1.6,
+				height_at(1.6, 19.5) + 0.9, 19.5)
+			yaw = atan2(-(-4.0 - player.position.x),
+				-(13.5 - player.position.z))
+			pitch = -0.16
+		"sheepwall":
+			# v0.229: a sheep wandering at the south wall of
+			# the house at (-4,10) veers along it, not through
+			var sm229: Dictionary = {}
+			for m229s in mobs:
+				if m229s.has("wool_mats"):
+					sm229 = m229s
+					break
+			if not sm229.is_empty():
+				var sn229s: Node3D = sm229["node"]
+				sn229s.position = Vector3(-4.0,
+					height_at(-4.0, 16.5), 16.5)
+				sn229s.rotation.y = PI
+				sm229["mode"] = "walk"
+				sm229["timer"] = 999.0
+				sm229["dir"] = PI
+				sm229["vel"] = Vector3.ZERO
+				sm229.erase("heading")
+				sm229.erase("steer_target")
+				sm229["steer_side"] = 0.0
+				for other229 in mobs:
+					if other229 != sm229:
+						(other229["node"] as Node3D).visible = false
+				for i229s in 170:
+					_update_sheep(1.0 / 60.0,
+						float(i229s) / 60.0)
+				_show_notice("羊が家の壁を避けて歩く")
+			player.position = Vector3(1.6,
+				height_at(1.6, 19.5) + 0.9, 19.5)
+			yaw = atan2(-(-4.0 - player.position.x),
+				-(13.5 - player.position.z))
+			pitch = -0.16
+		"mpvilraid":
+			# v0.223: guest view at night - our own goblin
+			# lunging at a mirror villager, 2P beside them
+			mp_id = "zzzz223"
+			mp_room = "TEST223"
+			day_hour = 21.0
+			raid_night_done = true
+			_mp_receive(JSON.stringify({"t": "pos",
+				"p": [1.9, height_at(1.9, 23.4) + 0.2, 23.4],
+				"yaw": 3.0, "pitch": 0.0, "tool": 1}), "aaaa223")
+			_mp_tick_villagers(0.016)
+			_mp_receive(JSON.stringify({"t": "vils", "list": [
+				{"id": 7, "p": [-1.2, height_at(-1.2, 22.2), 22.2],
+					"rot": 3.4, "shirt": [0.3, 0.65, 0.35],
+					"hp": 20.0, "down": false, "flee": true,
+					"job": false, "plank": false}]}), "aaaa223")
+			for i223s in 30:
+				_mp_tick_villagers(1.0 / 60.0)
+			_spawn_monster(Vector2(-0.1, 23.7), "goblin", "south")
+			var gob223s: Dictionary = monsters[monsters.size() - 1]
+			(gob223s["node"] as Node3D).position = Vector3(-0.1,
+				height_at(-0.1, 23.7), 23.7)
+			(gob223s["node"] as Node3D).rotation.y = PI
+			(gob223s["node"] as Node3D).rotation.x = -0.4
+			_show_notice("ゴブリンが住民を殴った！守ろう")
+			player.position = Vector3(0.4, height_at(0.4, 27) + 0.4, 27)
+			yaw = 0.05
+			pitch = -0.14
 		"mpmon":
 			# v0.216: 2P beside shared monsters - a slime and
 			# a goblin mirror from the peer's raid, notice up
@@ -29516,6 +30384,8 @@ func _take_shot(place: String) -> void:
 			var dig_at := Vector3(-3.4, height_at(-3.4, 24.6), 24.6)  # v0.190 clear west grass (fountain pad covered old spot)
 			_explode(dig_at, float(TOOLS[tool_level]["radius"]),
 				int(TOOLS[tool_level]["power"]), tool_level, 0.0)
+			for i224 in 130:
+				await get_tree().physics_frame
 			player.position = Vector3(-3.15,
 				height_at(-3.15, 25.95) + 0.2, 25.95)
 			yaw = 0.15
@@ -32061,7 +32931,7 @@ func _take_shot(place: String) -> void:
 	if place.begins_with("sheep"):
 		_set_hand_views_visible(false)
 	if debug_label:
-		debug_label.text = "DEBUG v0.221 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.230 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			_step_material(player.position.x, player.position.z),
 			mobs.size(), fish.size()]
