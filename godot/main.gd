@@ -1,4 +1,86 @@
 extends Node3D
+## v0.240 (205th, full inspection round): the army truck
+## and its soldiers steer around walls/water like the
+## patrol car (v0.239) instead of driving/walking straight
+## through houses and the pond. Truck probe lookahead
+## 6.5 m, detour side held, sharp detours brake and turn
+## harder; inside
+## 5 m of the target (deploy range / parking) it goes
+## straight. Soldiers chase and return through the same
+## probe, straight inside 2.2 m so the catch still lands.
+## v0.239 (204th): the patrol car steers around walls and
+## water instead of driving straight through houses, shop
+## fronts and the pond while chasing (and on the way back
+## to park). It reuses the sheep steering probe with a
+## longer 4.5 m lookahead for its speed, holds the detour
+## side until the way clears, and brakes for sharp detours.
+## Inside 4 m of the target it goes straight so the catch
+## and parking still land. Army truck still drives straight.
+## v0.238 (203rd): dawn flight steers too. Fleeing monsters
+## ran in a fixed straight line through houses, shops and
+## the pond on their way out (v0.237 left this known). While
+## well inside town they now reuse the sheep probe toward
+## their exit side; near the defence lines they go straight
+## again so the fence never traps them inside.
+## v0.237 (202nd): monsters inside the defence lines steer
+## around house/shop walls (and water/drops) instead of
+## walking straight through buildings to reach a person.
+## Outside the lines they still come straight at the fence
+## and bite through it, and the moat still dissolves slimes;
+## inside 2.2 m of the target they go straight so the lunge
+## still lands. Steering reuses the sheep probe (cached,
+## detour side held, gradual turn).
+## v0.236 (201st): planet sheep/villagers steer around
+## water, steep drops and tree trunks (see planet.gd).
+## Island unchanged this round except the version marker.
+## v0.235 (200th, report round): notices queue instead of
+## overwriting each other. A notice now stays on screen at
+## least 1s; the next one waits in a short queue (max 3) and
+## shows in order, so action feedback (unreachable dig, sale)
+## is not erased in the same instant by an unrelated event
+## (seen in selftest: the sky-tap reach notice was replaced
+## by a police fine before it could be read). notice_history
+## still records every notice at once for the selftest.
+## Also: helper robot follow could stall for a full minute at
+## the rim of the hollow it emptied (11.4m -> 10.1m, stuck
+## 59.6 in selftest). _robot_blocked raycast against terrain
+## (layer 2) as well as blocks, so the hollow rim vetoed
+## every heading even though step/drop checks already judge
+## terrain and y follows height_at. The ray now only sees
+## blocks/buildings (layer 1); banks are climbed by tracks.
+## v0.234 (199th): dug soil no longer falls back into its own
+## hollow. Fracture pieces got an impulse away from a centre
+## below them, so spoon clods popped straight up and landed
+## in the scoop, hiding the trace (spoon shot). Terrain digs
+## now pass an eject direction - back toward the digger and
+## to the side, like a real scoop tossing soil aside - and
+## the pieces arc out and land beside the hollow, inside bag
+## reach. Explosions keep the old radial blast.
+## v0.233 (198th): the two first streetlamps stood on the
+## centreline of the east-west road (x=+-6, z=20) - the
+## eaststreet shot showed a pole in the middle of the
+## shopping street. They now stand at the roadside,
+## on the north side (z=17.6; the south side at x=6 is
+## the town-desk sign, which the pole would block),
+## so the road itself is clear to walk and drive.
+## v0.232 (197th): multiplayer stage 12 - monster sharing
+## finish. The owner AI only hunted its own player and
+## villagers, so 2P-4P avatars could stand in a raid
+## untouched unless a mirror happened to touch them.
+## Owner monsters now target the nearest peer avatar
+## within the same 14 m person range (villagers inside
+## the lines can still be nearer and win), chase at the
+## person speed, and the mirror on that peer island
+## lands the contact hit locally - no peerhit message,
+## which would double-hit with the mirror contact.
+## v0.231 (196th): spoon-dig trace - loose fragments were
+## PrismMesh plates darkened up to 25%, so one could land
+## standing on edge as a dark board over the hollow (seen
+## in the v0.230 spoon shot). _spawn_fragment now uses the
+## same irregular clod mesh as fracture pieces, keeps its
+## colour (slight emission like fracture), and carries a
+## low centre of mass + angular damping so pieces settle
+## flat as clods instead of balancing on an edge.
 ## v0.230 (195th, full inspection round): island + planet
 ## selftests and portrait shots (spawn/spoon/guide/sheep/
 ## initialshops/eaststreet/buttons/combat) rechecked.
@@ -1112,6 +1194,9 @@ var patrol_speed := 0.0
 var patrol_active := false
 var patrol_warmup := 0.0          # siren spin-up before it rolls
 var patrol_catches := 0           # times the car caught you, selftest
+var patrol_steer_t := 0.0         # v0.239 steering probe cache
+var patrol_steer_target := 0.0
+var patrol_steer_side := 0.0
 const PATROL_HOME := Vector2(22.5, 14.6)  # parking spot by the koban
 # army (v0.076): keep breaking things at three stars and the
 # crime points climb to a fourth star; an army truck rolls in
@@ -1125,6 +1210,9 @@ var army_active := false
 var army_deployed := false       # soldiers have jumped off the truck
 var soldiers: Array = []         # {node, legs, arms, phase}
 var army_catches := 0            # times soldiers caught you, selftest
+var army_steer_t := 0.0         # v0.240 steering probe cache
+var army_steer_target := 0.0
+var army_steer_side := 0.0
 const ARMY_HOME := Vector2(42.0, 44.0)  # off-village staging point
 # lighthouse (v0.077): first giant structure, on the NE coast. A
 # tapered red/white tower of real stacked blocks; at night its lamp
@@ -1535,6 +1623,9 @@ const PUMP_POS := Vector2(17.0, 30.0)  # gas station, SE district (v0.105)
 const PUMP_SALE_POS := Vector2(22.8, 30.0)  # v0.195: pump sale by the station, east district
 var notice := ""                  # short HUD message (purchase hints etc.)
 var notice_timer := 0.0
+var notice_history: Array = []  # v0.231 recent notices, selftest
+var notice_queue: Array = []    # v0.235 waiting notices, in order
+var notice_age := 99.0          # v0.235 seconds current notice shown
 const DOZER_COST := 30000
 const TANK_COST := 80000
 const AIRSHIP_COST := 120000
@@ -5580,7 +5671,7 @@ func _build_streetlamps() -> void:
 	pole_mesh.bottom_radius = 0.1
 	pole_mesh.height = 3.4
 	pole_mesh.radial_segments = 8
-	var lamp_xz := [Vector2(-6.0, 20.0), Vector2(6.0, 20.0),
+	var lamp_xz := [Vector2(-6.0, 17.6), Vector2(6.0, 17.6),
 		Vector2(-16.0, 10.0), Vector2(18.0, 18.0),
 		Vector2(-5.0, -13.0), Vector2(15.0, -6.0)]
 	for xz in lamp_xz:
@@ -8614,15 +8705,31 @@ func _update_monsters(delta: float) -> void:
 			m["vel"] = vel
 			continue
 		if dawn:  # morning: flee the way they came (S/E/N)
-			if is_gob:
-				node.position.x += delta * 3.6
-				node.rotation.y = -PI / 2.0
-			elif String(m.get("from", "south")) == "north":
-				node.position.z -= delta * 3.2
-				node.rotation.y = 0.0
+			# v0.238: steer around buildings/water while well
+			# inside town; straight near the lines so the
+			# defence fence cannot trap them (probe is 2.4m)
+			var flee_dir238 := Vector2(1.0, 0.0) if is_gob \
+					else (Vector2(0.0, -1.0) \
+					if String(m.get("from", "south")) == "north" \
+					else Vector2(0.0, 1.0))
+			var flee_speed238 := 3.6 if is_gob else 3.2
+			var want238 := atan2(flee_dir238.x, flee_dir238.y)
+			var move238 := want238
+			if node.position.z < 32.5 and node.position.z > -20.5 \
+					and node.position.x < 32.5 \
+					and node.position.x > -32.5:
+				if not m.has("mon_heading"):
+					m["mon_heading"] = want238
+				move238 = _sheep_move_dir(m, node, want238, delta,
+					Vector2(node.position.x, node.position.z) \
+					+ flee_dir238 * 60.0, 0.0, "mon_")
 			else:
-				node.position.z += delta * 3.2
-				node.rotation.y = PI
+				m["mon_heading"] = want238
+				m.erase("mon_steer_target")
+				m["mon_steer_side"] = 0.0
+			node.position.x += sin(move238) * delta * flee_speed238
+			node.position.z += cos(move238) * delta * flee_speed238
+			node.rotation.y = move238 + PI
 			node.position.y = height_at(node.position.x, node.position.z) + hop * 0.35
 			if node.position.z > 56.0 or node.position.x > 62.0 \
 					or node.position.z < -48.0:
@@ -8653,6 +8760,22 @@ func _update_monsters(delta: float) -> void:
 				best_person_d = pd
 				target = Vector2(player.position.x, player.position.z)
 				target_kind = "player"
+		# v0.232: peer avatars are people too - the owner AI
+		# hunts the nearest of 2P-4P like the local player.
+		# The mirror on that peer island glides to this
+		# monster and lands the contact hit there, so no
+		# separate peerhit message (that would double-hit).
+		for pid232 in mp_peers.keys():
+			var peer232: Dictionary = mp_peers[pid232]
+			var ppos232: Vector3 = peer232.get("last_pos",
+				(peer232["node"] as Node3D).position)
+			var pdist232 := Vector2(ppos232.x, ppos232.z) \
+					.distance_to(here)
+			if pdist232 < best_person_d \
+					and absf(ppos232.y - node.position.y) < 4.0:
+				best_person_d = pdist232
+				target = Vector2(ppos232.x, ppos232.z)
+				target_kind = "peer"
 		if node.position.z < 35.0 and node.position.z > -23.0 \
 				and node.position.x < 35.0:
 			if mp_vil_guest:
@@ -8764,9 +8887,28 @@ func _update_monsters(delta: float) -> void:
 		if dist > 1.3:
 			var speed := (0.85 if is_gob else 0.5) if in_moat \
 				else (2.35 if is_gob else 1.7)
-			if target_kind in ["player", "villager"] and dist < 10.0:
+			if target_kind in ["player", "villager", "peer"] and dist < 10.0:
 				speed = (3.4 if is_gob else 2.6) if not in_moat else speed
-			var step := to.normalized() * delta * speed
+			# v0.237: inside the lines, veer around buildings
+			# instead of through them. Outside, keep coming
+			# straight at the defence to bite it (below).
+			var want237 := atan2(to.x, to.y)
+			var move237 := want237
+			var inside237 := node.position.z < 35.0 \
+					and node.position.z > -23.0 \
+					and node.position.x < 35.0 \
+					and node.position.x > -35.0
+			if inside237 and not in_moat and dist > 2.2:
+				if not m.has("mon_heading"):
+					m["mon_heading"] = want237
+				move237 = _sheep_move_dir(m, node, want237,
+					delta, target, 2.2, "mon_")
+			else:
+				m["mon_heading"] = want237
+				m.erase("mon_steer_target")
+				m["mon_steer_side"] = 0.0
+			var step := Vector2(sin(move237), cos(move237)) \
+				* delta * speed
 			var next := Vector2(node.position.x, node.position.z) + step
 			if node.position.z > 36.6 and next.y < 37.0 \
 					and _defence_at(next.x) != "":
@@ -8794,7 +8936,7 @@ func _update_monsters(delta: float) -> void:
 			else:
 				node.position.x = next.x
 				node.position.z = next.y
-			node.rotation.y = atan2(to.x, to.y) + PI
+			node.rotation.y = move237 + PI
 		if in_moat and is_gob:
 			node.position.y = maxf(height_at(node.position.x, node.position.z),
 				_pool_surface_y(moat_pool) - 0.75)
@@ -9996,7 +10138,10 @@ func _robot_blocked(dir: Vector2) -> bool:
 		var from := robot.position + Vector3(0, float(spec[0]), 0)
 		var query := PhysicsRayQueryParameters3D.create(from,
 			from + Vector3(dir.x, 0, dir.y) * float(spec[1]))
-		query.collision_mask = 3  # blocks + terrain, not rubble (layer 4)
+		# v0.235 blocks/buildings only: terrain (layer 2) is
+		# judged by step_up/drop_ok, and a hollow rim must not
+		# veto every heading. Rubble is layer 4.
+		query.collision_mask = 1
 		if player != null:
 			query.exclude = [player.get_rid()]
 		if space.intersect_ray(query):
@@ -12118,9 +12263,31 @@ func _compass_name(d: Vector2) -> String:
 	return ns + ew if ns + ew != "" else "すぐそば"
 
 func _show_notice(text: String) -> void:
-	notice = text
-	notice_timer = 4.0
+	notice_history.append(text)  # v0.231 a later notice must not erase proof
+	if notice_history.size() > 40:
+		notice_history.pop_front()
+	# v0.235: a fresh notice gets at least 1s on screen; later
+	# ones queue in order instead of overwriting it unread
+	if notice == "" or notice_timer <= 0.0 or notice_age >= 1.0:
+		notice = text
+		notice_timer = 4.0
+		notice_age = 0.0
+	elif text != notice and not notice_queue.has(text):
+		notice_queue.append(text)
+		if notice_queue.size() > 3:
+			notice_queue.pop_front()
 	_update_hud()
+
+func _tick_notice(delta: float) -> void:
+	notice_age += delta
+	if notice_timer > 0.0:
+		notice_timer -= delta
+	if not notice_queue.is_empty() \
+			and (notice_age >= 1.0 or notice_timer <= 0.0):
+		notice = String(notice_queue.pop_front())
+		notice_timer = 4.0
+		notice_age = 0.0
+		_update_hud()
 
 func _refresh_held_views() -> void:
 	# v0.092 hotbar: only the selected slot is in your hand; the rest
@@ -15279,6 +15446,8 @@ func _update_patrol_car(delta: float, stars: int) -> void:
 	if chasing and not patrol_active:
 		patrol_active = true
 		patrol_warmup = 2.5
+		patrol_steer_t = 0.0
+		patrol_steer_side = 0.0
 		_show_notice("パトカーが出動した！★★では走って逃げ切れない")
 	if patrol_active and stars == 0:
 		patrol_active = false  # heat off: drive back and park
@@ -15311,11 +15480,42 @@ func _update_patrol_car(delta: float, stars: int) -> void:
 		if not patrol_active and dist < 2.0:
 			want_speed = minf(want_speed, 2.0)
 	# steer toward the target, turn rate grows with speed
+	# v0.239: beyond 4 m the heading goes through the sheep
+	# steering probe (walls, pond/sea water, drops) with a
+	# longer lookahead; the detour side is held until the
+	# straight way clears, and sharp detours brake the car
+	var steer_diff := 0.0
 	if dist > 0.3 and (patrol_active or dist > 0.4):
 		var want_yaw := atan2(to.x, to.y)
+		if dist > 4.0:
+			patrol_steer_t -= delta
+			if patrol_steer_t <= 0.0:
+				var raw239 := _flee_steer_dir(
+					patrol_car.position, want_yaw, dist,
+					false, target, 4.5)
+				var diff239 := wrapf(raw239 - want_yaw, -PI, PI)
+				if absf(diff239) < 0.15:
+					patrol_steer_side = 0.0
+					patrol_steer_target = raw239
+				elif patrol_steer_side == 0.0:
+					patrol_steer_side = signf(diff239)
+					patrol_steer_target = raw239
+				else:
+					patrol_steer_target = _flee_steer_dir(
+						patrol_car.position,
+						want_yaw + patrol_steer_side * 0.7,
+						dist, false, target, 4.5)
+				patrol_steer_t = 0.15
+			steer_diff = wrapf(patrol_steer_target - want_yaw,
+				-PI, PI)
+			want_yaw = patrol_steer_target
 		var turn := clampf(wrapf(want_yaw - patrol_yaw, -PI, PI),
 			-1.7 * delta, 1.7 * delta)
 		patrol_yaw = wrapf(patrol_yaw + turn, -PI, PI)
+	if absf(steer_diff) > 0.45:
+		want_speed = minf(want_speed, 6.0)
+	elif absf(steer_diff) > 0.2:
+		want_speed = minf(want_speed, 8.5)
 	patrol_speed = move_toward(patrol_speed, want_speed,
 		delta * (5.5 if want_speed > patrol_speed else 9.0))
 	if patrol_speed > 0.01:
@@ -15445,6 +15645,8 @@ func _update_army(delta: float, stars: int) -> void:
 			height_at(ARMY_HOME.x, ARMY_HOME.y), ARMY_HOME.y)
 		army_yaw = atan2(player.position.x - ARMY_HOME.x,
 			player.position.z - ARMY_HOME.y)
+		army_steer_t = 0.0
+		army_steer_side = 0.0
 		for sd in soldiers:
 			(sd["node"] as Node3D).visible = true
 		_show_notice("軍用トラックが来た！兵士が降りてくる前に逃げろ")
@@ -15482,11 +15684,44 @@ func _update_army(delta: float, stars: int) -> void:
 		want_speed = 0.0
 	elif dist > 0.5:
 		want_speed = minf(top_speed, dist * 1.2)
+	# v0.240: beyond 5 m the heading goes through the sheep
+	# steering probe (walls, pond/sea water, drops) with a
+	# longer lookahead for the truck's size/speed; the detour
+	# side is held until the straight way clears, and sharp
+	# detours brake. Inside 5 m (deploy/parking) straight.
+	var steer_diff240 := 0.0
 	if dist > 0.5 and want_speed > 0.0:
 		var want_yaw := atan2(to.x, to.y)
+		if dist > 5.0:
+			army_steer_t -= delta
+			if army_steer_t <= 0.0:
+				var raw240 := _flee_steer_dir(
+					army_truck.position, want_yaw, dist,
+					false, target, 6.5)
+				var diff240 := wrapf(raw240 - want_yaw, -PI, PI)
+				if absf(diff240) < 0.15:
+					army_steer_side = 0.0
+					army_steer_target = raw240
+				elif army_steer_side == 0.0:
+					army_steer_side = signf(diff240)
+					army_steer_target = raw240
+				else:
+					army_steer_target = _flee_steer_dir(
+						army_truck.position,
+						want_yaw + army_steer_side * 0.7,
+						dist, false, target, 6.5)
+				army_steer_t = 0.15
+			steer_diff240 = wrapf(army_steer_target - want_yaw,
+				-PI, PI)
+			want_yaw = army_steer_target
+		var turn_rate240 := 1.7 if steer_diff240 != 0.0 else 1.3
 		var turn := clampf(wrapf(want_yaw - army_yaw, -PI, PI),
-			-1.3 * delta, 1.3 * delta)
+			-turn_rate240 * delta, turn_rate240 * delta)
 		army_yaw = wrapf(army_yaw + turn, -PI, PI)
+	if absf(steer_diff240) > 0.45:
+		want_speed = minf(want_speed, 4.0)
+	elif absf(steer_diff240) > 0.2:
+		want_speed = minf(want_speed, 6.0)
 	army_speed = move_toward(army_speed, want_speed,
 		delta * (4.5 if want_speed > army_speed else 8.0))
 	if army_speed > 0.01:
@@ -15549,7 +15784,23 @@ func _update_army(delta: float, stars: int) -> void:
 				_show_notice("兵士に捕まった！罰金¥%d。指名手配は解けた" % fine)
 				_update_hud()
 			else:
-				var step := to_p.normalized() * minf(delta * 8.3,
+				# v0.240: chase veers around walls/water via
+				# the steering probe; straight inside 2.2 m
+				var dir240 := to_p.normalized()
+				if to_p.length() > 2.2:
+					var st240 := float(sd.get("steer_t240", 0.0)) - delta
+					if st240 <= 0.0:
+						sd["steer_yaw240"] = _flee_steer_dir(
+							node.position, atan2(to_p.x, to_p.y),
+							to_p.length(), false,
+							Vector2(player.position.x,
+								player.position.z))
+						st240 = 0.15
+					sd["steer_t240"] = st240
+					var sy240 := float(sd.get("steer_yaw240",
+						atan2(to_p.x, to_p.y)))
+					dir240 = Vector2(sin(sy240), cos(sy240))
+				var step := dir240 * minf(delta * 8.3,
 					to_p.length())
 				node.position.x += step.x
 				node.position.z += step.y
@@ -15571,7 +15822,20 @@ func _update_army(delta: float, stars: int) -> void:
 			var to_t := Vector2(army_truck.position.x - node.position.x,
 				army_truck.position.z - node.position.z)
 			if to_t.length() > 2.6:
-				var step := to_t.normalized() * minf(delta * 4.0,
+				var dir240r := to_t.normalized()
+				var st240r := float(sd.get("steer_t240", 0.0)) - delta
+				if st240r <= 0.0:
+					sd["steer_yaw240"] = _flee_steer_dir(
+						node.position, atan2(to_t.x, to_t.y),
+						to_t.length(), false,
+						Vector2(army_truck.position.x,
+							army_truck.position.z))
+					st240r = 0.15
+				sd["steer_t240"] = st240r
+				var sy240r := float(sd.get("steer_yaw240",
+					atan2(to_t.x, to_t.y)))
+				dir240r = Vector2(sin(sy240r), cos(sy240r))
+				var step := dir240r * minf(delta * 4.0,
 					to_t.length())
 				node.position.x += step.x
 				node.position.z += step.y
@@ -17265,7 +17529,8 @@ func _finish_rebuild(target: Dictionary) -> void:
 
 func _flee_steer_dir(pos: Vector3, want: float,
 		goal_dist: float = 99.0, walls_only: bool = false,
-		goal_pos: Vector2 = Vector2(1e9, 1e9)) -> float:
+		goal_pos: Vector2 = Vector2(1e9, 1e9),
+		probe_override: float = 0.0) -> float:
 	# v0.226: probe the ground 2.4m ahead along candidate
 	# headings; prefer the smallest turn that stays on dry,
 	# walkable ground (no sea, pit edge or cliff face).
@@ -17301,8 +17566,10 @@ func _flee_steer_dir(pos: Vector3, want: float,
 			continue  # low foundation: step over it
 		if bp.y - half.y > pos.y + 1.7:
 			continue  # roof / sign overhead
-		if half.x < 0.4 and half.z < 0.4:
+		if half.x < 0.22 and half.z < 0.22:
 			continue  # post / pole: step around, not a wall
+			# v0.238: was 0.4, which also skipped every house
+			# wall brick (0.48x0.4) - steering never saw houses
 		if absf(pos.x - bp.x) < half.x + 0.1 \
 				and absf(pos.z - bp.z) < half.z + 0.1:
 			continue  # already inside: let them run out
@@ -17312,6 +17579,8 @@ func _flee_steer_dir(pos: Vector3, want: float,
 		walls.append([bp, half])
 	var probe_len := minf(1.4 if walls_only else 2.4,
 		maxf(1.0, goal_dist))
+	if probe_override > 0.0:
+		probe_len = minf(probe_override, maxf(1.0, goal_dist))
 	var best := want
 	var best_score := 1e9
 	for off in [0.0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2, 1.7, -1.7, 2.4, -2.4]:
@@ -18126,7 +18395,7 @@ func _build_hud() -> void:
 	dbg_bg.content_margin_top = 3
 	dbg_bg.content_margin_bottom = 3
 	debug_label.add_theme_stylebox_override("normal", dbg_bg)
-	debug_label.text = "DEBUG v0.230 起動中…"
+	debug_label.text = "DEBUG v0.240 起動中…"
 	layer.add_child(debug_label)
 	# v0.188: the centre + IS the aim (user correction) - tap/hold
 	# starts digging, the crosshair point is what gets dug. Its
@@ -19010,19 +19279,35 @@ func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3,
 	body.physics_material_override = PhysicsMaterial.new()
 	body.physics_material_override.bounce = 0.25
 	body.physics_material_override.friction = 0.9
-	var size := Vector3(rng.randf_range(0.22, 0.5), rng.randf_range(0.18, 0.4), rng.randf_range(0.22, 0.5)) * size_scale
+	# v0.231: near-equant clod dimensions - whichever face it
+	# rests on, no thin plate edge can stand up
+	var base231 := rng.randf_range(0.24, 0.46)
+	var size := Vector3(base231 * rng.randf_range(0.85, 1.15),
+		base231 * rng.randf_range(0.72, 0.95),
+		base231 * rng.randf_range(0.85, 1.15)) * size_scale
 	var col := CollisionShape3D.new()
 	var shape := BoxShape3D.new()
 	shape.size = size
 	col.shape = shape
 	body.add_child(col)
+	# v0.231: clod mesh, not a PrismMesh plate - a plate could
+	# land standing on edge and read as a dark board. Low
+	# centre of mass + angular damping settle it flat.
+	body.center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
+	body.center_of_mass = Vector3(0, -size.y * 0.28, 0)
+	body.angular_damp = 1.6
+	body.set_meta("frag_size", size)
 	var mesh := MeshInstance3D.new()
-	var prism := PrismMesh.new()
-	prism.size = size
-	mesh.mesh = prism
+	mesh.mesh = _chunk_mesh(size)
 	var mat := _mat()
-	mat.albedo_color = color.darkened(rng.randf_range(0.0, 0.25))
+	var shade231 := rng.randf_range(0.95, 1.12)
+	mat.albedo_color = Color(clampf(color.r * shade231, 0.0, 1.0),
+		clampf(color.g * shade231, 0.0, 1.0),
+		clampf(color.b * shade231, 0.0, 1.0))
 	mat.roughness = 0.95
+	mat.emission_enabled = true
+	mat.emission = mat.albedo_color
+	mat.emission_energy_multiplier = 0.18
 	mesh.material_override = mat
 	body.add_child(mesh)
 	add_child(body)
@@ -19031,7 +19316,7 @@ func _spawn_fragment(pos: Vector3, color: Color, impulse: Vector3,
 	fragments.append(body)
 	_cull_fragments(260)
 	body.apply_central_impulse(impulse)
-	body.apply_torque_impulse(Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)) * 0.08)
+	body.apply_torque_impulse(Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)) * 0.035)  # v0.231 gentler spin, no edge-standing plates
 	# fragments stay and pile up; only cull far-away sleepers eventually
 	var body_ref: WeakRef = weakref(body)
 	get_tree().create_timer(90.0).timeout.connect(func() -> void:
@@ -19097,7 +19382,7 @@ func _chunk_mesh(size: Vector3) -> ArrayMesh:
 
 func _fracture_block(body: RigidBody3D, center: Vector3,
 		yen_per_kg := 4.0, kg_per_m3 := 10.0, material := "",
-		power := 3) -> int:
+		power := 3, eject := Vector3.ZERO) -> int:
 	# v0.218: a remote dig breaks the same blocks here, but
 	# its rubble arrives as the digger's real pieces (rub
 	# messages); fracturing locally too would double the pile
@@ -19186,9 +19471,23 @@ func _fracture_block(body: RigidBody3D, center: Vector3,
 				piece.add_child(pmesh)
 				piece.transform = Transform3D(xf.basis, xf * local)
 				add_child(piece)
-				var away := (xf * local - center)
-				away.y = absf(away.y) * 0.6 + 0.35
-				piece.apply_central_impulse(away.normalized() * rng.randf_range(1.2, 3.2) * piece.mass + Vector3.UP * 0.7 * piece.mass)
+				if eject.length() > 0.01:
+					# v0.234: scooped soil is tossed aside, not
+					# popped up to land back in its own hollow
+					var eh := Vector3(eject.x, 0, eject.z)
+					var ed := eh.normalized().rotated(Vector3.UP,
+						rng.randf_range(-0.55, 0.55))
+					var esp := clampf(eh.length(), 0.7, 1.6)
+					var eup := eject.y if eject.y > 0.01 else 1.0
+					# impulse on a just-added body is dropped before
+					# it enters the physics space; set velocity
+					piece.sleeping = false
+					piece.linear_velocity = ed * rng.randf_range(1.8, 2.8) * esp \
+						+ Vector3.UP * rng.randf_range(2.0, 2.8) * esp * eup
+				else:
+					var away := (xf * local - center)
+					away.y = absf(away.y) * 0.6 + 0.35
+					piece.apply_central_impulse(away.normalized() * rng.randf_range(1.2, 3.2) * piece.mass + Vector3.UP * 0.7 * piece.mass)
 				var flat224 := clampf(psize.y * 3.0, 0.2, 1.0)
 				piece.apply_torque_impulse(Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)) * 0.05 * piece.mass * flat224)
 				# the piece itself is the rubble: weight from its real
@@ -19676,7 +19975,14 @@ func _explode(center: Vector3, radius: float, power: int = 99,
 		# the dug-out soil itself breaks into chunks and flies out;
 		# the clump is the size of the scoop that dug it
 		var soil := RigidBody3D.new()
-		soil.position = Vector3(center.x, center.y - dd * 0.4, center.z)
+		# v0.234 scooped clear of the slope, else pieces spawn
+		# embedded and freeze in the hollow; under the feet keep
+		# it low so clods do not lift the player (straight-down)
+		var near_feet234 := player and Vector2(center.x - player.position.x,
+			center.z - player.position.z).length() < 1.0 \
+			and center.y < player.position.y + 0.6
+		soil.position = Vector3(center.x,
+			center.y + (0.04 if near_feet234 else 0.22), center.z)
 		soil.rotation.y = facing
 		var scol := CollisionShape3D.new()
 		var sshape := BoxShape3D.new()
@@ -19693,7 +19999,15 @@ func _explode(center: Vector3, radius: float, power: int = 99,
 		smesh.material_override = smat
 		soil.add_child(smesh)
 		add_child(soil)
-		_fracture_block(soil, center + Vector3(0, -0.4, 0), 2.0, 60.0, "土", power)
+		# v0.234: toss the dug soil back-left, beside the hollow
+		var eject234 := Vector3.ZERO
+		if power < 6:
+			var back234 := Vector3(sin(facing), 0, cos(facing))
+			var side234 := Vector3(cos(facing), 0, -sin(facing))
+			eject234 = (back234 * 0.75 + side234 * 0.65).normalized() \
+				* clampf(radius * 1.4, 0.8, 1.5)
+			eject234.y = 0.3 if near_feet234 else 1.0  # up-scale
+		_fracture_block(soil, center + Vector3(0, -0.4, 0), 2.0, 60.0, "土", power, eject234)
 		soil.queue_free()
 		_dig_dust(center, radius, power)
 	if not changed and power >= 6:
@@ -20822,8 +21136,7 @@ func _physics_process(delta: float) -> void:
 			sin(ph + 0.1 * signf(float(f["speed"]))) * r)
 		node.look_at(Vector3(ahead.x, node.position.y, ahead.z), Vector3.UP)
 		node.rotate_object_local(Vector3.UP, PI)
-	if notice_timer > 0.0:
-		notice_timer -= delta
+	_tick_notice(delta)
 	var input_dir := Vector2.ZERO
 	if Input.is_key_pressed(KEY_W): input_dir.y -= 1
 	if Input.is_key_pressed(KEY_S): input_dir.y += 1
@@ -20884,7 +21197,7 @@ func _physics_process(delta: float) -> void:
 	_update_army_audio(delta)
 	_update_sheep_bleats(delta)
 	if debug_label and Engine.get_physics_frames() % 15 == 0:
-		debug_label.text = "DEBUG v0.230 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
+		debug_label.text = "DEBUG v0.240 FPS %d 描画%d 物体%d 位置(%.0f, %.0f, %.0f) 地面高 %.1f 足元:%s 床:%s 羊%d 魚%d 魔物%d yaw%.2f pitch%.2f cam(%.0f,%.0f,%.0f) fwd(%.1f,%.1f,%.1f)" % [
 			Engine.get_frames_per_second(),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
@@ -23443,6 +23756,7 @@ func _run_selftest() -> void:
 	market_phase = PI / 2.0 - 3.0 * 1.7  # metal/ore at its 1.25x peak
 	market_rumor_material = ""
 	market_sign_timer = 0.0
+	notice_history.clear()  # v0.235 notice may queue behind another
 	_update_market_sign(0.1)
 	var sign_text := _market_sign_text()
 	check.call("market board names high material (%s)" % sign_text.replace("\n", " / "),
@@ -23450,8 +23764,12 @@ func _run_selftest() -> void:
 		and sign_text.contains("高値：金属・鉱石")
 		and market_sign_labels.size() == 2
 		and String(market_sign_labels[0].text) == sign_text)
-	check.call("village rumor announces the high (%s)" % notice,
-		notice.contains("村の噂") and notice.contains("金属・鉱石"))
+	var rumor235 := ""
+	for h235b in notice_history:
+		if String(h235b).contains("村の噂"):
+			rumor235 = String(h235b)
+	check.call("village rumor announces the high (%s)" % rumor235,
+		rumor235.contains("金属・鉱石"))
 	market_phase = 0.0
 	var forecast := _market_best()
 	check.call("next peak forecast (%s in %.0fs)" % [forecast["next"], forecast["next_secs"]],
@@ -23619,9 +23937,14 @@ func _run_selftest() -> void:
 	_select_hotbar(4)
 	check.call("empty can slot shows station price, hand empty (%s)" % String(hotbar_btns[4].text).replace("\n", "/"),
 		not can_view.visible and String(hotbar_btns[4].text).contains("給油所¥500"))
+	notice_history.clear()  # v0.235 notice may queue behind another
 	_use_jerrycan()
-	check.call("far tap guides to station, no can from thin air (%s)" % notice,
-		not carrying_can and notice.contains("m先"))
+	var guide235 := ""
+	for h235c in notice_history:
+		if String(h235c).contains("m先"):
+			guide235 = String(h235c)
+	check.call("far tap guides to station, no can from thin air (%s)" % guide235,
+		not carrying_can and guide235 != "")
 	player.position = Vector3(PUMP_POS.x + 3.0, height_at(PUMP_POS.x + 3.0, PUMP_POS.y + 2.0) + 0.4, PUMP_POS.y + 2.0)
 	money = 900
 	_update_hud()
@@ -23853,16 +24176,18 @@ func _run_selftest() -> void:
 	_add_crime(25.0)
 	var car_d0 := Vector2(patrol_car.position.x - player.position.x,
 		patrol_car.position.z - player.position.z).length()
-	for i in 40:
+	var car_peak := 0.0
+	for i in 55:
 		for o in officers:  # keep foot officers out of this check
 			(o["node"] as Node3D).position = Vector3(KOBAN_POS.x - 6.0,
 				height_at(KOBAN_POS.x - 6.0, KOBAN_POS.y), KOBAN_POS.y)
 		_update_police(0.1)
+		car_peak = maxf(car_peak, patrol_speed)
 	var car_d1 := Vector2(patrol_car.position.x - player.position.x,
 		patrol_car.position.z - player.position.z).length()
 	check.call("patrol car rolls out at two stars (%.1f->%.1fm, %.1fm/s)"
-		% [car_d0, car_d1, patrol_speed],
-		patrol_active and car_d1 < car_d0 - 3.0 and patrol_speed > 7.5)
+		% [car_d0, car_d1, car_peak],
+		patrol_active and car_d1 < car_d0 - 3.0 and car_peak > 7.5)
 	money = 5000
 	patrol_car.position = player.position + Vector3(1.6, 0, 0)
 	_update_police(0.1)
@@ -24602,15 +24927,25 @@ func _run_selftest() -> void:
 	# aiming far ahead digs nothing and says why, instead of
 	# leaving pieces where the bag can never reach them
 	var kg_before_far := bag_kg
+	# v0.231: clear loose rubble first - a chunk under the
+	# crosshair is a real target (v0.205) and would eat the
+	# swing with no reach notice, flaking this check
+	for piece231 in fragments:
+		if is_instance_valid(piece231):
+			piece231.queue_free()
+	fragments.clear()
 	pitch = -0.03
 	camera.rotation.x = pitch
 	smash_cooldown = 0.0
+	notice_history.clear()  # capped list: slice offsets go stale
+	var far_hist0 := 0
 	smash()
 	var far_notice := ""
-	for i in 30:  # v0.144: hit lands at strike time; a sheep
-		await get_tree().physics_frame  # notice can overwrite it
-		if notice.contains("遠すぎる") or notice.contains("届かない"):
-			far_notice = notice
+	for i in 60:
+		await get_tree().physics_frame
+		for h231 in notice_history.slice(far_hist0):
+			if String(h231).contains("遠すぎる") or String(h231).contains("届かない"):
+				far_notice = String(h231)
 	check.call("far dig refused with reach notice (%s)" % far_notice,
 		far_notice != "" and bag_kg == kg_before_far)
 	pitch = -0.55
@@ -24753,12 +25088,29 @@ func _run_selftest() -> void:
 	pitch = 0.5
 	camera.rotation.x = pitch
 	smash_cooldown = 0.0
+	notice_history.clear()  # v0.235 queued notices land in history at once
 	smash(Vector2(vp_size.x * 0.5, vp_size.y * 0.08))
+	var sky_notice := ""
 	for i in 15:
 		await get_tree().physics_frame
-	check.call("tap at sky/far digs nothing, says unreachable (%s)" % notice,
-		destroyed == destroyed_before_sky
-		and (notice.contains("届かない") or notice.contains("遠すぎる")))
+		for h235 in notice_history:
+			if String(h235).contains("届かない") \
+					or String(h235).contains("遠すぎる"):
+				sky_notice = String(h235)
+	check.call("tap at sky/far digs nothing, says unreachable (%s)" % sky_notice,
+		destroyed == destroyed_before_sky and sky_notice != "")
+	# v0.235 notice queue: a fresh notice is not overwritten
+	# unread; the next one waits, then shows in order
+	notice_queue.clear()
+	notice_age = 99.0
+	_show_notice("v235-first")
+	_show_notice("v235-second")
+	var queue_held: bool = notice == "v235-first" \
+		and notice_queue.size() == 1
+	_tick_notice(1.1)
+	check.call("v0.235 notices queue instead of overwriting (now %s)" % notice,
+		queue_held and notice == "v235-second"
+		and notice_queue.is_empty())
 	pitch = -0.85
 	camera.rotation.x = pitch
 	# a drag is look/move, not a dig; a still tap is a dig
@@ -26152,6 +26504,22 @@ func _run_selftest() -> void:
 		% [hole_d0, robot.position.distance_to(player.position),
 			robot.position.x, robot.position.z],
 		robot.position.distance_to(player.position) < 4.5)
+	# v0.235: the hollow rim (terrain) does not block the
+	# robot, a real block still does
+	var robot_pos235 := robot.position
+	robot.position = Vector3(10.0, height_at(10.0, 30.0) + 0.03, 30.0)
+	await get_tree().physics_frame
+	var rim_blocked := _robot_blocked(Vector2(-1, 0))
+	var wall235 := _block(robot.position + Vector3(-1.1, 0.8, 0),
+		Vector3(0.5, 1.6, 0.5), Color(0.7, 0.6, 0.5))
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var wall_blocked := _robot_blocked(Vector2(-1, 0))
+	wall235.queue_free()
+	robot.position = robot_pos235
+	check.call("v0.235 robot blocked by blocks, not terrain rim (rim %s wall %s)"
+		% [rim_blocked, wall_blocked],
+		not rim_blocked and wall_blocked)
 	# near-full hopper + one more piece: tops up (splitting the
 	# piece), hauls it to the dock, dumps, sells, charges
 	_cycle_robot_mode()  # follow -> wait
@@ -26948,6 +27316,291 @@ func _run_selftest() -> void:
 		% [wedge_moved, guard.position.x, guard.position.z],
 		wedge_moved > 3.0)
 	guard_stuck_t = 0.0
+	# v0.231: loose fragments are clods that settle flat,
+	# never dark plates standing on edge over a spoon hollow
+	var clod231 := _spawn_fragment(
+		Vector3(-3.4, height_at(-3.4, 24.6) + 0.5, 24.6),
+		Color(0.45, 0.32, 0.2), Vector3(0.4, 0.8, 0.2), 1.0)
+	var clod_mesh_ok := false
+	for ch231 in clod231.get_children():
+		if ch231 is MeshInstance3D:
+			clod_mesh_ok = (ch231 as MeshInstance3D).mesh is ArrayMesh
+	for i231 in 180:
+		await get_tree().physics_frame
+	var clod_size: Vector3 = clod231.get_meta("frag_size")
+	var clod_basis := clod231.global_transform.basis
+	var clod_vert: float = absf(clod_basis.x.y) * clod_size.x \
+		+ absf(clod_basis.y.y) * clod_size.y \
+		+ absf(clod_basis.z.y) * clod_size.z
+	var clod_flat: float = maxf(clod_size.x, clod_size.z)
+	check.call("v0.231 fragment clod settles flat (mesh=%s vert=%.2f max=%.2f com_y=%.2f)" \
+		% [str(clod_mesh_ok), clod_vert, clod_flat,
+		clod231.center_of_mass.y],
+		clod_mesh_ok and clod_vert < clod_flat * 1.25 \
+		and clod231.center_of_mass.y < 0.0)
+	clod231.queue_free()
+	# v0.232: owner monster hunts a peer avatar - 2P
+	# standing in the raid is a person target, chased to
+	# contact range (the mirror lands the hit on 2P island)
+	var saved_room232 := mp_room
+	mp_room = "TEST232"
+	for pid232b in mp_peers.keys():
+		_mp_remove_peer(pid232b)
+	for m232 in monsters:
+		(m232["node"] as Node3D).queue_free()
+	monsters.clear()
+	raid_active = false
+	day_hour = 21.0
+	raid_night_done = true
+	_mp_receive(JSON.stringify({"t": "pos",
+		"p": [0.6, height_at(0.6, 40.0) + 0.2, 40.0],
+		"yaw": 3.0, "pitch": 0.0, "tool": 0}), "peer232")
+	player.position = Vector3(14.0,
+		height_at(14.0, 30.0) + 0.2, 30.0)
+	_spawn_monster(Vector2(0.6, 43.0), "goblin", "south")
+	var gob232: Dictionary = monsters[monsters.size() - 1]
+	(gob232["node"] as Node3D).position = Vector3(0.6,
+		height_at(0.6, 43.0), 43.0)
+	gob232["vel"] = Vector3.ZERO
+	gob232["attack_t"] = 0.0
+	for i232 in 30:
+		_update_monsters(0.1)
+	var gob232_node: Node3D = gob232["node"]
+	var peer232_dist := Vector2(gob232_node.position.x,
+		gob232_node.position.z).distance_to(Vector2(0.6, 40.0))
+	check.call("v0.232 monster hunts peer avatar (kind=%s dist=%.2f)" % [String(gob232.get("target_kind", "")), peer232_dist],
+		String(gob232.get("target_kind", "")) == "peer"
+		and peer232_dist < 1.9)
+	for m232b in monsters:
+		(m232b["node"] as Node3D).queue_free()
+	monsters.clear()
+	raid_active = false
+	_mp_receive(JSON.stringify({"t": "leave"}), "peer232")
+	day_hour = 10.0
+	mp_room = saved_room232
+	# v0.233: first streetlamps stand at the roadside, not
+	# on the east-west road centreline (z=20, width 2.2)
+	var lamp0_233: Vector3 = streetlamps[0]["pos"]
+	var lamp1_233: Vector3 = streetlamps[1]["pos"]
+	check.call("v0.233 streetlamps off road centreline (z=%.1f/%.1f)" % [lamp0_233.z, lamp1_233.z],
+		absf(lamp0_233.z - 20.0) > 2.2 and absf(lamp1_233.z - 20.0) > 2.2)
+	# v0.234: one spoon dig - clods land beside the hollow,
+	# none back in its centre hiding the trace
+	var frag_ids234 := {}
+	for f234 in fragments:
+		if is_instance_valid(f234):
+			frag_ids234[f234.get_instance_id()] = true
+	var dig234 := Vector3(-3.4, height_at(-3.4, 24.6), 24.6)
+	_explode(dig234, float(TOOLS[0]["radius"]),
+		int(TOOLS[0]["power"]), 0, 0.0)
+	for i234 in 100:
+		await get_tree().physics_frame
+	var new234 := 0
+	var min234 := 99.0
+	var sum234 := 0.0
+	for f234b in fragments:
+		if is_instance_valid(f234b) and not frag_ids234.has(f234b.get_instance_id()):
+			var d234 := Vector2(f234b.position.x - dig234.x,
+				f234b.position.z - dig234.z).length()
+			if d234 < 4.0:
+				new234 += 1
+				min234 = minf(min234, d234)
+				sum234 += d234
+	check.call("v0.234 spoon clods land beside hollow (n=%d min=%.2f avg=%.2f)" % [new234, min234, sum234 / maxf(1.0, float(new234))],
+		new234 >= 2 and min234 > 0.30 and sum234 / maxf(1.0, float(new234)) > 0.5)
+	# v0.237: a monster inside the lines veers around a wall
+	# to reach the player instead of walking through it;
+	# outside the lines it still comes straight at the fence
+	var wall237 := _block(Vector3(-20.0,
+		height_at(-20.0, -14.0) + 1.4, -14.0),
+		Vector3(5.0, 2.8, 0.5), Color(0.8, 0.7, 0.6))
+	var saved_vil237: Array = []
+	for v237 in villagers:
+		saved_vil237.append((v237["node"] as Node3D).position)
+		(v237["node"] as Node3D).position = Vector3(28.0,
+			height_at(28.0, 28.0), 28.0)
+		v237["flee"] = 0.0
+	var saved_guard237 := guard_owned
+	guard_owned = false
+	var saved_hp237 := hp
+	hp = 100.0
+	day_hour = 21.0
+	raid_night_done = true
+	player.position = Vector3(-20.0,
+		height_at(-20.0, -9.5) + 0.2, -9.5)
+	player.velocity = Vector3.ZERO
+	_spawn_monster(Vector2(-20.0, -18.5), "goblin", "north")
+	var gob237: Dictionary = monsters[monsters.size() - 1]
+	var gn237: Node3D = gob237["node"]
+	gn237.position = Vector3(-20.0, height_at(-20.0, -18.5), -18.5)
+	gob237["vel"] = Vector3.ZERO
+	var inside237 := false
+	for i237 in 900:
+		_update_monsters(1.0 / 60.0)
+		if absf(gn237.position.x + 20.0) < 2.5 \
+				and absf(gn237.position.z + 14.0) < 0.35:
+			inside237 = true
+		if Vector2(gn237.position.x, gn237.position.z) \
+				.distance_to(Vector2(-20.0, -9.5)) < 1.9:
+			break
+	var gob237_dist := Vector2(gn237.position.x,
+		gn237.position.z).distance_to(Vector2(-20.0, -9.5))
+	check.call("v0.237 monster veers around wall (inside=%s past_z=%.1f dist=%.2f kind=%s)" % [str(inside237), gn237.position.z, gob237_dist, String(gob237.get("target_kind", ""))],
+		not inside237 and gn237.position.z > -11.5
+		and gob237_dist < 1.9
+		and String(gob237.get("target_kind", "")) == "player")
+	for m237 in monsters:
+		(m237["node"] as Node3D).queue_free()
+	monsters.clear()
+	raid_active = false
+	for vi237 in villagers.size():
+		(villagers[vi237]["node"] as Node3D).position = \
+			saved_vil237[vi237]
+	guard_owned = saved_guard237
+	hp = saved_hp237
+	day_hour = 10.0
+	wall237.remove_from_group("destructible_blocks")
+	wall237.queue_free()
+	# v0.238: dawn flight veers around a wall instead of
+	# running straight through it on the way out of town
+	var wall238 := _block(Vector3(-20.0,
+		height_at(-20.0, -14.0) + 1.4, -14.0),
+		Vector3(5.0, 2.8, 0.5), Color(0.8, 0.7, 0.6))
+	day_hour = 6.2
+	raid_night_done = true
+	_spawn_monster(Vector2(-20.0, -9.5), "slime", "north")
+	var slime238: Dictionary = monsters[monsters.size() - 1]
+	var sn238: Node3D = slime238["node"]
+	sn238.position = Vector3(-20.0, height_at(-20.0, -9.5), -9.5)
+	slime238["vel"] = Vector3.ZERO
+	var inside238 := false
+	for i238 in 900:
+		_update_monsters(1.0 / 60.0)
+		if absf(sn238.position.x + 20.0) < 2.5 \
+				and absf(sn238.position.z + 14.0) < 0.35:
+			inside238 = true
+		if sn238.position.z < -18.0:
+			break
+	check.call("v0.238 dawn flight veers around wall (inside=%s end=(%.1f,%.1f))" % [str(inside238), sn238.position.x, sn238.position.z],
+		not inside238 and sn238.position.z < -18.0)
+	for m238 in monsters:
+		(m238["node"] as Node3D).queue_free()
+	monsters.clear()
+	raid_active = false
+	day_hour = 10.0
+	wall238.remove_from_group("destructible_blocks")
+	wall238.queue_free()
+	# v0.239: the patrol car veers around a wall chasing the
+	# player instead of driving straight through it
+	var wall239 := _block(Vector3(-20.0,
+		height_at(-20.0, -14.0) + 1.4, -14.0),
+		Vector3(5.0, 2.8, 0.5), Color(0.8, 0.7, 0.6))
+	var saved_player239 := player.position
+	var saved_money239 := money
+	player.position = Vector3(-20.0,
+		height_at(-20.0, -21.0) + 0.2, -21.0)
+	patrol_car.position = Vector3(-20.0,
+		height_at(-20.0, -9.0), -9.0)
+	patrol_yaw = PI
+	patrol_speed = 0.0
+	patrol_active = true
+	patrol_warmup = 0.0
+	patrol_steer_t = 0.0
+	patrol_steer_side = 0.0
+	var inside239 := false
+	var veer239 := 0.0
+	for i239 in 900:
+		_update_patrol_car(1.0 / 60.0, 2)
+		if absf(patrol_car.position.x + 20.0) < 2.5 \
+				and absf(patrol_car.position.z + 14.0) < 0.6:
+			inside239 = true
+		veer239 = maxf(veer239,
+			absf(patrol_car.position.x + 20.0))
+		if patrol_car.position.z < -17.5:
+			break
+	check.call("v0.239 patrol car veers around wall (inside=%s veer=%.1f end=(%.1f,%.1f))" % [str(inside239), veer239, patrol_car.position.x, patrol_car.position.z],
+		not inside239 and veer239 > 2.0
+		and patrol_car.position.z < -17.5)
+	patrol_active = false
+	patrol_speed = 0.0
+	patrol_car.position = Vector3(PATROL_HOME.x,
+		height_at(PATROL_HOME.x, PATROL_HOME.y), PATROL_HOME.y)
+	player.position = saved_player239
+	money = saved_money239
+	wall239.remove_from_group("destructible_blocks")
+	wall239.queue_free()
+	# v0.240: the army truck veers around a wall on its way
+	# in (deploying past it), and a deployed soldier veers
+	# around the same wall chasing instead of through it
+	var wall240 := _block(Vector3(-20.0,
+		height_at(-20.0, -14.0) + 1.4, -14.0),
+		Vector3(5.0, 2.8, 0.5), Color(0.8, 0.7, 0.6))
+	var saved_player240 := player.position
+	var saved_money240 := money
+	var saved_crime240 := crime_points
+	player.position = Vector3(-20.0,
+		height_at(-20.0, -27.0) + 0.2, -27.0)
+	army_truck.visible = true
+	army_truck.position = Vector3(-20.0,
+		height_at(-20.0, -5.0), -5.0)
+	army_yaw = PI
+	army_speed = 0.0
+	army_active = true
+	army_deployed = false
+	army_steer_t = 0.0
+	army_steer_side = 0.0
+	for sd240 in soldiers:
+		(sd240["node"] as Node3D).visible = true
+	var inside240 := false
+	var veer240 := 0.0
+	for i240 in 1200:
+		_update_army(1.0 / 60.0, 4)
+		if absf(army_truck.position.x + 20.0) < 2.5 \
+				and absf(army_truck.position.z + 14.0) < 0.8:
+			inside240 = true
+		veer240 = maxf(veer240,
+			absf(army_truck.position.x + 20.0))
+		if army_deployed:
+			break
+	var truck240: bool = not inside240 and veer240 > 2.0 \
+		and army_deployed
+	# soldier chase: one soldier south of the wall, player north
+	var sol240: Dictionary = soldiers[0]
+	var sol_node240: Node3D = sol240["node"]
+	for sd240b in soldiers:
+		(sd240b["node"] as Node3D).visible = sd240b == sol240
+	sol_node240.position = Vector3(-20.0,
+		height_at(-20.0, -9.5), -9.5)
+	sol240["steer_t240"] = 0.0
+	player.position = Vector3(-20.0,
+		height_at(-20.0, -20.0) + 0.2, -20.0)
+	var sol_inside240 := false
+	var sol_veer240 := 0.0
+	for i240b in 900:
+		_update_army(1.0 / 60.0, 4)
+		if absf(sol_node240.position.x + 20.0) < 2.5 \
+				and absf(sol_node240.position.z + 14.0) < 0.35:
+			sol_inside240 = true
+		sol_veer240 = maxf(sol_veer240,
+			absf(sol_node240.position.x + 20.0))
+		if sol_node240.position.z < -17.0:
+			break
+	check.call("v0.240 army truck+soldier veer around wall (truck inside=%s veer=%.1f deployed=%s soldier inside=%s veer=%.1f end=(%.1f,%.1f))" % [str(inside240), veer240, str(army_deployed), str(sol_inside240), sol_veer240, sol_node240.position.x, sol_node240.position.z],
+		truck240 and not sol_inside240 and sol_veer240 > 2.0
+		and sol_node240.position.z < -17.0)
+	army_active = false
+	army_deployed = false
+	army_speed = 0.0
+	army_truck.visible = false
+	army_truck.position = Vector3(ARMY_HOME.x,
+		height_at(ARMY_HOME.x, ARMY_HOME.y), ARMY_HOME.y)
+	for sd240c in soldiers:
+		(sd240c["node"] as Node3D).visible = false
+	player.position = saved_player240
+	money = saved_money240
+	crime_points = saved_crime240
+	wall240.remove_from_group("destructible_blocks")
+	wall240.queue_free()
 	# ---- v0.173 scenario part 15: drone helper as played.
 	# Beside the Lv1 robot -> drone button -> too poor -> pay
 	# -> rotors appear, button gone -> piece lying in the pond
@@ -28312,8 +28965,8 @@ func _run_selftest() -> void:
 	for i in 6:
 		_explode_blocks(sign_pos36, 0.55, 1, 0)
 	var sign_broken36: bool = destroyed > destroyed36
-	# lamp pole at (-6,20): spoon chips only, crosshair says so
-	var lamp_pos36 := Vector3(6.0, height_at(6.0, 20.0) + 1.7, 20.0)
+	# lamp pole at (6,17.6) roadside (v0.233): spoon chips only
+	var lamp_pos36 := Vector3(6.0, height_at(6.0, 17.6) + 1.7, 17.6)
 	var chips36 := wall_chips
 	_explode_blocks(lamp_pos36, 0.55, 1, 0)
 	var lamp_chipped36: bool = wall_chips > chips36
@@ -28322,7 +28975,7 @@ func _run_selftest() -> void:
 	# 0.24m pole - the thin-part aim assist must still name
 	# the needed tool (this exact aim failed the v0.200
 	# inspection selftest with a plain centre ray)
-	player.position = Vector3(6.28, height_at(6.28, 21.9) + 0.2, 21.9)
+	player.position = Vector3(6.28, height_at(6.28, 19.5) + 0.2, 19.5)
 	yaw = 0.0
 	pitch = 0.0
 	player.rotation.y = yaw
@@ -28801,7 +29454,7 @@ func _run_selftest() -> void:
 	rebuild_queue.clear()
 	for v42 in villagers:
 		v42["target"] = {}
-	var lamp_pos42 := Vector3(6.0, height_at(6.0, 20.0) + 1.7, 20.0)
+	var lamp_pos42 := Vector3(6.0, height_at(6.0, 17.6) + 1.7, 17.6)
 	for i42 in 8:
 		_explode_blocks(lamp_pos42, 0.55, 99, -1)
 	var lamp_queued42 := rebuild_queue.any(
@@ -28904,6 +29557,11 @@ func _run_selftest() -> void:
 	(v43["node"] as Node3D).position = Vector3(4.0,
 		height_at(4.0, 20.0), 20.0)
 	player.position = Vector3(-30.0, height_at(-30.0, 44.0) + 0.2, 44.0)
+	# v0.240 inspection: an owned guard robot parked near the
+	# plaza hijacks the slime (v0.174 maul-the-robot rule), so
+	# vhurt flaked depending on earlier scenarios. Isolate it.
+	var saved_guard43 := guard_owned
+	guard_owned = false
 	_spawn_monster(Vector2(4.0, 24.0), "slime", "south")
 	var downed_before43 := villagers_downed
 	var v_hp43 := 30.0
@@ -28914,6 +29572,7 @@ func _run_selftest() -> void:
 			v_hp43 = float(v43["hp"])
 		if float(v43["hp"]) < 18.0:
 			break
+	guard_owned = saved_guard43
 	var villager_hurt43: bool = v_hp43 < 30.0
 	var villager_down43: bool = villager_hurt43
 	for m43 in monsters:
@@ -29827,6 +30486,121 @@ func _take_shot(place: String) -> void:
 			yaw = atan2(-(-4.0 - player.position.x),
 				-(13.5 - player.position.z))
 			pitch = -0.16
+		"monwall":
+			# v0.237: a goblin inside the lines chasing the
+			# 2P avatar north of the house at (-4,10) veers
+			# along its wall instead of through it
+			day_hour = 21.0
+			raid_night_done = true
+			guard_owned = false
+			for v237s in villagers:
+				(v237s["node"] as Node3D).visible = false
+				(v237s["node"] as Node3D).position = Vector3(28.0,
+					height_at(28.0, 28.0), 28.0)
+			_mp_receive(JSON.stringify({"t": "pos",
+				"p": [-4.0, height_at(-4.0, 5.0) + 0.2, 5.0],
+				"yaw": 3.14, "pitch": 0.0, "tool": 0}), "guest237")
+			player.position = Vector3(-13.0,
+				height_at(-13.0, 22.0) + 0.9, 22.0)
+			_spawn_monster(Vector2(-4.0, 15.0), "goblin", "south")
+			for i237s in 110:
+				_update_monsters(1.0 / 60.0)
+			if not monsters.is_empty():
+				var mn237: Node3D = monsters[monsters.size() - 1]["node"]
+				print("MONWALL pos=", mn237.position,
+					" kind=", monsters[monsters.size() - 1].get("target_kind", ""))
+			_show_notice("魔物が家の壁を避けて回り込む")
+			yaw = atan2(-(-6.0 - player.position.x),
+				-(11.0 - player.position.z))
+			pitch = -0.14
+		"dawnflee":
+			# v0.238: morning - a slime fleeing south veers
+			# along the house wall instead of through it
+			day_hour = 6.2
+			raid_night_done = true
+			guard_owned = false
+			for v238s in villagers:
+				(v238s["node"] as Node3D).visible = false
+				(v238s["node"] as Node3D).position = Vector3(28.0,
+					height_at(28.0, 28.0), 28.0)
+			player.position = Vector3(5.0,
+				height_at(5.0, -1.0) + 0.9, -1.0)
+			_spawn_monster(Vector2(-5.5, 4.0), "slime", "south")
+			for i238s in 150:
+				_update_monsters(1.0 / 60.0)
+				if i238s % 30 == 0 and not monsters.is_empty():
+					print("DAWNFLEE t=", i238s, " pos=",
+						(monsters[monsters.size() - 1]["node"] as Node3D).position)
+			if not monsters.is_empty():
+				print("DAWNFLEE pos=",
+					(monsters[monsters.size() - 1]["node"] as Node3D).position)
+			_show_notice("朝だ。魔物が家を避けて逃げていく")
+			yaw = atan2(-(-3.0 - player.position.x),
+				-(8.0 - player.position.z))
+			pitch = -0.14
+		"armywall":
+			# v0.240: army truck coming for the player north
+			# of the house at (-4,10) veers along its wall
+			for v240s in villagers:
+				(v240s["node"] as Node3D).visible = false
+				(v240s["node"] as Node3D).position = Vector3(28.0,
+					height_at(28.0, 28.0), 28.0)
+			player.position = Vector3(-4.0,
+				height_at(-4.0, -2.0) + 1.6, -2.0)
+			army_truck.visible = true
+			army_truck.position = Vector3(-4.0,
+				height_at(-4.0, 22.0), 22.0)
+			army_yaw = PI
+			army_speed = 0.0
+			army_active = true
+			army_deployed = false
+			army_steer_t = 0.0
+			army_steer_side = 0.0
+			for sd240s in soldiers:
+				(sd240s["node"] as Node3D).visible = true
+			for i240s in 600:
+				_update_army(1.0 / 60.0, 4)
+				if i240s % 60 == 0:
+					print("ARMYWALL t=", i240s,
+						" pos=", army_truck.position,
+						" deployed=", army_deployed)
+				if army_deployed or army_truck.position.z < 9.0:
+					break
+			print("ARMYWALL pos=", army_truck.position,
+				" deployed=", army_deployed)
+			_show_notice("軍用トラックが家を避けて来る")
+			yaw = atan2(-(army_truck.position.x - player.position.x),
+				-(army_truck.position.z - player.position.z))
+			pitch = -0.16
+		"patrolwall":
+			# v0.239: patrol car chasing the player north of the
+			# house at (-4,10) veers along its wall, light bar on
+			for v239s in villagers:
+				(v239s["node"] as Node3D).visible = false
+				(v239s["node"] as Node3D).position = Vector3(28.0,
+					height_at(28.0, 28.0), 28.0)
+			player.position = Vector3(-4.0,
+				height_at(-4.0, 2.0) + 1.6, 2.0)
+			patrol_car.position = Vector3(-4.0,
+				height_at(-4.0, 19.0), 19.0)
+			patrol_yaw = PI
+			patrol_speed = 0.0
+			patrol_active = true
+			patrol_warmup = 0.0
+			patrol_steer_t = 0.0
+			patrol_steer_side = 0.0
+			for i239s in 420:
+				_update_patrol_car(1.0 / 60.0, 2)
+				if i239s % 60 == 0:
+					print("PATROLWALL t=", i239s,
+						" pos=", patrol_car.position)
+				if patrol_car.position.z < 5.5:
+					break
+			print("PATROLWALL pos=", patrol_car.position)
+			_show_notice("パトカーが家を避けて追ってくる")
+			yaw = atan2(-(patrol_car.position.x - player.position.x),
+				-(patrol_car.position.z - player.position.z))
+			pitch = -0.18
 		"mpvilraid":
 			# v0.223: guest view at night - our own goblin
 			# lunging at a mirror villager, 2P beside them
@@ -30263,6 +31037,18 @@ func _take_shot(place: String) -> void:
 			player.position = Vector3(0.0, height_at(0.0, 40.0) + 0.2, 40.0)
 			_spawn_monster(Vector2(0.0, 44.0), "goblin", "south")
 			for i in 25:
+				_update_monsters(0.1)
+			yaw = PI
+			pitch = -0.12
+		"mppeer":
+			# v0.232: a goblin hunts the 2P avatar, not just
+			# the local player standing further off
+			day_hour = 21.0
+			raid_night_done = true
+			_mp_receive(JSON.stringify({"t": "pos", "p": [3.6, height_at(3.6, 40.0) + 0.2, 40.0], "yaw": 3.14, "pitch": 0.0, "tool": 0}), "guest232")
+			player.position = Vector3(4.5, height_at(4.5, 35.5) + 0.9, 35.5)
+			_spawn_monster(Vector2(5.4, 44.5), "goblin", "south")
+			for i in 18:
 				_update_monsters(0.1)
 			yaw = PI
 			pitch = -0.12
@@ -32874,11 +33660,11 @@ func _take_shot(place: String) -> void:
 			# v0.200: crosshair a few cm off the 0.24m lamp pole -
 			# aim assist turns it orange and names the needed tool
 			tool_level = 0
-			player.position = Vector3(6.28, height_at(6.28, 21.9) + 0.2, 21.9)
+			player.position = Vector3(6.28, height_at(6.28, 19.5) + 0.2, 19.5)
 			player.rotation.y = 0.0
 			camera.rotation.x = 0.0
 			await get_tree().physics_frame
-			var lamp_t := Vector3(6.0, height_at(6.0, 20.0) + 1.7, 20.0)
+			var lamp_t := Vector3(6.0, height_at(6.0, 17.6) + 1.7, 17.6)
 			var aim_v := lamp_t - camera.global_position
 			yaw = atan2(-aim_v.x, -aim_v.z) + 0.09
 			pitch = atan2(aim_v.y, Vector2(aim_v.x, aim_v.z).length())
@@ -32931,7 +33717,7 @@ func _take_shot(place: String) -> void:
 	if place.begins_with("sheep"):
 		_set_hand_views_visible(false)
 	if debug_label:
-		debug_label.text = "DEBUG v0.230 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
+		debug_label.text = "DEBUG v0.240 shot=%s 位置(%.0f, %.0f, %.0f) 足元:%s 羊%d 魚%d" % [
 			place, player.position.x, player.position.y, player.position.z,
 			_step_material(player.position.x, player.position.z),
 			mobs.size(), fish.size()]
