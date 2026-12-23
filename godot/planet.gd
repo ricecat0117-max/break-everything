@@ -1,4 +1,17 @@
 extends Node3D
+## v0.240 (205th, full inspection): island army truck/
+## soldiers steer around walls (see main.gd). Planet
+## unchanged this round except the version marker.
+## v0.237 (202nd): island monsters steer around buildings
+## (see main.gd); planet version marker only.
+## v0.236 (201st): planet sheep and villagers steer around
+## water, steep drops and tree trunks instead of walking
+## straight through (island sheep got this in v0.229; the
+## planet mobs still moved on a straight great circle).
+## A probe 1.8 m ahead rejects headings whose ground is
+## under the original sea/lake water, drops or rises
+## sharply (dug pits included), or passes through a trunk;
+## the nearest clear heading wins, cached per mob at 4 Hz.
 ## v0.230 (195th inspection): DEBUG marker synced from
 ## v0.210; planet otherwise unchanged this round.
 ## v0.179 pondside scenery (see main.gd); v0.178 housing-lane scenery (see main.gd); v0.177 north-gate-road scenery (see main.gd); v0.176 east-gate-road scenery (see main.gd); v0.175 south-road scenery (see main.gd); v0.174 guard damage+repair (see main.gd); planet
@@ -2339,6 +2352,39 @@ func _place_mob(mob: Dictionary) -> void:
 	node.transform = Transform3D(Basis(right, dir, -heading),
 		dir * ground_radius(dir))
 
+func _mob_heading_clear(dir: Vector3, heading: Vector3) -> bool:
+	var axis := dir.cross(heading).normalized()
+	var ahead := dir.rotated(axis, 1.8 / radius).normalized()
+	var lvl := water_level_h(ahead)
+	if lvl > -900.0 and terrain_h(ahead) < lvl - 0.05:
+		return false
+	if absf(ground_radius(ahead) - ground_radius(dir)) > 0.85:
+		return false
+	for rec in planet_trees:
+		if int(rec.get("state", 0)) < 2 \
+				and ahead.angle_to(rec["dir"]) * radius < 0.75:
+			return false
+	return true
+
+func _mob_steer(mob: Dictionary, dir: Vector3,
+		heading: Vector3, delta: float) -> Vector3:
+	mob["steer_t"] = float(mob.get("steer_t", 0.0)) - delta
+	if float(mob["steer_t"]) > 0.0 and mob.has("steer_dir"):
+		var cached: Vector3 = mob["steer_dir"]
+		cached = cached - dir * cached.dot(dir)
+		if cached.length() > 0.01:
+			return cached.normalized()
+	mob["steer_t"] = 0.25
+	var best := heading
+	if not _mob_heading_clear(dir, heading):
+		for off in [0.5, -0.5, 1.0, -1.0, 1.6, -1.6, 2.4, -2.4]:
+			var cand := heading.rotated(dir, off).normalized()
+			if _mob_heading_clear(dir, cand):
+				best = cand
+				break
+	mob["steer_dir"] = best
+	return best
+
 func _update_mobs(delta: float) -> void:
 	# v0.151: island v0.143 gait & gaze on the sphere. Sheep
 	# graze head-down, watch a close player, shuffle away still
@@ -2402,6 +2448,9 @@ func _update_mobs(delta: float) -> void:
 						mob["heading"] = heading
 			if mob["state"] == "walk":
 				speed = 0.85
+				var steered := _mob_steer(mob, dir, heading, delta)
+				heading = heading.slerp(steered,
+					clampf(delta * 3.0, 0.0, 1.0)).normalized()
 				move_dir = heading
 			elif mob["state"] == "look" and pdist < 1.6:
 				# crowded: shuffle away, body still facing him
@@ -2463,6 +2512,10 @@ func _update_mobs(delta: float) -> void:
 						var want := toward.normalized()
 						heading = heading.slerp(want,
 							clampf(delta * 2.5, 0.0, 1.0)).normalized()
+						if dist_m > 2.5:
+							var vsteered := _mob_steer(mob, dir, heading, delta)
+							heading = heading.slerp(vsteered,
+								clampf(delta * 3.0, 0.0, 1.0)).normalized()
 					speed = 1.6
 					move_dir = heading
 			for ai in (mob["arms"] as Array).size():
@@ -4448,7 +4501,7 @@ func _update_hud() -> void:
 			shop_btn.text = "建築を頼む 家 ¥8,000"
 		else:
 			shop_btn.visible = false
-	debug_label.text = "DEBUG v0.230 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s 足元:%s" % [
+	debug_label.text = "DEBUG v0.240 planet R=%d 中心から%.1fm 上=(%.2f,%.2f,%.2f) 層=%s 足元:%s" % [
 		int(radius), player_pos.length(), dir.x, dir.y, dir.z, LAYERS[lay]["name"], foot_material]
 	var open_n := 0
 	for cave in caves:
@@ -5971,6 +6024,24 @@ func _run_selftest() -> void:
 		(slegs[2] as Node3D).rotation.x, (slegs[3] as Node3D).rotation.x],
 		(slegs[0] as Node3D).rotation.x * (slegs[3] as Node3D).rotation.x > 0.0
 		and (slegs[0] as Node3D).rotation.x * (slegs[1] as Node3D).rotation.x < 0.0)
+	# v0.236 planet mob steering: heading into the lake is
+	# rejected and the sheep veers to a dry heading instead
+	var lake_edge := _dir_at(lake_dir(), -9.0, 0.0)
+	var into_lake := (lake_dir() - lake_edge
+		* lake_edge.dot(lake_dir())).normalized()
+	sheep0["dir"] = lake_edge
+	sheep0["heading"] = into_lake
+	sheep0.erase("steer_dir")
+	sheep0["steer_t"] = 0.0
+	var veered := _mob_steer(sheep0, lake_edge, into_lake, 1.0 / 60.0)
+	var veer_ang := absf(into_lake.signed_angle_to(veered, lake_edge))
+	check.call("v0.236 planet sheep veers from lake (veer %.2f rad, dry %s)"
+		% [veer_ang, str(_mob_heading_clear(lake_edge, veered))],
+		not _mob_heading_clear(lake_edge, into_lake)
+		and veer_ang > 0.3
+		and _mob_heading_clear(lake_edge, veered))
+	sheep0["state"] = "graze"
+	sheep0["timer"] = 99.0
 	# villager paused at a stop turns to a nearby player, blinks
 	var vdir: Vector3 = vill["dir"]
 	vill["route"] = [vdir]
